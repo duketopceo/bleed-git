@@ -1,0 +1,74 @@
+namespace git_core
+
+fn first_slash(text: str) -> Option<u64> {
+    try {
+        .Some(std.text.find(text, "/")?)
+    } catch {
+        std.NotFound { .. } => .None
+    }
+}
+
+fn validate_tree_blob(git_dir: str, entry: IndexEntry) needs { std.sys.Fs } fails { GitError } {
+    if mode_is_gitlink(entry.mode) {
+        return ()
+    }
+    if mode_is_tree(entry.mode) {
+        fail .Message("invalid object ${format_mode6(entry.mode)} ${entry.oid} for '${entry.name}'")
+    }
+    let meta = try {
+        read_meta(git_dir, entry.oid)?
+    } catch {
+        GitError.Message(_) => fail .Message("invalid object ${format_mode6(entry.mode)} ${entry.oid} for '${entry.name}'")
+    }
+    if meta.kind != "blob" {
+        fail .Message("invalid object ${format_mode6(entry.mode)} ${entry.oid} for '${entry.name}'")
+    }
+}
+
+fn build_tree_at(git_dir: str, entries: Vec<IndexEntry>, prefix_len: u64) -> str needs { std.sys.Fs } fails { GitError } {
+    let tree_entries: Vec<TreeEntry> = []
+    let i = 0u64
+    while i < entries.len() {
+        let entry = entries[i].clone()
+        let remaining = entry.name[prefix_len..entry.name.len()].clone()
+        let slash = first_slash(remaining)
+        if slash is .None {
+            validate_tree_blob(git_dir, entry)?
+            tree_entries.push(TreeEntry {
+                mode: entry.mode,
+                name: remaining,
+                oid: entry.oid.clone(),
+            })
+            i = i + 1u64
+        } else {
+            let slash_pos = match slash {
+                .Some(pos) => pos,
+                .None => 0u64,
+            }
+            let segment = remaining[0..slash_pos].clone()
+            let dir_path = entry.name[0..prefix_len + slash_pos + 1u64].clone()
+            let child: Vec<IndexEntry> = []
+            while i < entries.len() {
+                let candidate = entries[i].clone()
+                if candidate.name.starts_with(dir_path) {
+                    child.push(candidate)
+                    i = i + 1u64
+                } else {
+                    break
+                }
+            }
+            let child_oid = build_tree_at(git_dir, child, prefix_len + slash_pos + 1u64)?
+            tree_entries.push(TreeEntry {
+                mode: MODE_TREE,
+                name: segment,
+                oid: child_oid,
+            })
+        }
+    }
+    let data = encode_tree(tree_entries)?
+    write(git_dir, "tree", data)?
+}
+
+pub fn write_root_tree(git_dir: str, entries: Vec<IndexEntry>) -> str needs { std.sys.Fs } fails { GitError } {
+    build_tree_at(git_dir, entries, 0u64)?
+}

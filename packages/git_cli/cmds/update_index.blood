@@ -1,0 +1,383 @@
+namespace git_cli
+
+struct CacheInfoRequest {
+    mode: u32,
+    oid: str,
+    path: str,
+}
+
+struct UpdateIndexOptions {
+    add: bool,
+    remove: bool,
+    refresh: bool,
+    quiet: bool,
+    chmod: Option<str>,
+    index_info: bool,
+    cacheinfos: Vec<CacheInfoRequest>,
+    paths: Vec<str>,
+}
+
+fn update_index_usage() -> str {
+    "usage: git update-index [--add] [--remove] [--refresh] [--chmod=(+|-)x] [--cacheinfo <mode>,<object>,<path>] [--index-info] [<file>...]\n"
+}
+
+fn update_index_parse_chmod(value: str) -> Option<str> {
+    if value == "+x" || value == "-x" {
+        return Option.Some(value.clone())
+    }
+    Option.None
+}
+
+fn update_index_find_comma(text: str, from: u64) -> Option<u64> {
+    let i = from
+    while i < text.len() {
+        if text.byte(i) == 44u8 {
+            return Option.Some(i)
+        }
+        i = i + 1u64
+    }
+    Option.None
+}
+
+fn update_index_parse_cacheinfo_comma(raw: str) -> CacheInfoRequest fails { CliError } {
+    let first = match update_index_find_comma(raw, 0u64) {
+        .Some(pos) => pos,
+        .None => fail .CommandUsage("error: invalid --cacheinfo format\n${update_index_usage()}"),
+    }
+    let second = match update_index_find_comma(raw, first + 1u64) {
+        .Some(pos) => pos,
+        .None => fail .CommandUsage("error: invalid --cacheinfo format\n${update_index_usage()}"),
+    }
+    let mode_text = raw[0..first].clone()
+    let oid_text = raw[first + 1u64..second].clone()
+    let path_text = raw[second + 1u64..raw.len()].clone()
+    update_index_make_cacheinfo(mode_text, oid_text, path_text)?
+}
+
+fn update_index_make_cacheinfo(mode_text: str, oid_text: str, path_text: str) -> CacheInfoRequest fails { CliError } {
+    let mode = match parse_repo_mode(mode_text) {
+        .Some(value) => value,
+        .None => fail .Fatal("fatal: invalid mode '$mode_text'\n"),
+    }
+    if !git_core.is_hex_oid(oid_text) || path_text.len() == 0u64 {
+        fail .Fatal("fatal: invalid --cacheinfo argument\n")
+    }
+    CacheInfoRequest { mode: mode, oid: oid_text.clone(), path: path_text.clone() }
+}
+
+fn update_index_parse(args: Vec<str>) -> UpdateIndexOptions fails { CliError } {
+    let add = false
+    let remove = false
+    let refresh = false
+    let quiet = false
+    let chmod: Option<str> = .None
+    let index_info = false
+    let cacheinfos: Vec<CacheInfoRequest> = []
+    let paths: Vec<str> = []
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && arg == "--add" {
+            add = true
+        } else if !end_opts && arg == "--remove" {
+            remove = true
+        } else if !end_opts && arg == "--refresh" {
+            refresh = true
+        } else if !end_opts && arg == "-q" {
+            quiet = true
+        } else if !end_opts && arg == "--index-info" {
+            index_info = true
+        } else if !end_opts && arg.starts_with("--chmod=") {
+            let value = arg[8..arg.len()].clone()
+            match update_index_parse_chmod(value) {
+                .Some(parsed) => chmod = .Some(parsed),
+                .None => fail .CommandUsage("error: option `--chmod' expects '+x' or '-x'\n${update_index_usage()}"),
+            }
+        } else if !end_opts && arg == "--chmod" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `--chmod' requires a value\n${update_index_usage()}")
+            }
+            let value = args[i].clone()
+            match update_index_parse_chmod(value) {
+                .Some(parsed) => chmod = .Some(parsed),
+                .None => fail .CommandUsage("error: option `--chmod' expects '+x' or '-x'\n${update_index_usage()}"),
+            }
+        } else if !end_opts && arg == "--cacheinfo" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `--cacheinfo' requires a value\n${update_index_usage()}")
+            }
+            let first = args[i].clone()
+            if first.contains(",") {
+                cacheinfos.push(update_index_parse_cacheinfo_comma(first)?)
+            } else {
+                if i + 2u64 >= args.len() {
+                    fail .CommandUsage("error: option `--cacheinfo' requires three values\n${update_index_usage()}")
+                }
+                let oid_text = args[i + 1u64].clone()
+                let path_text = args[i + 2u64].clone()
+                cacheinfos.push(update_index_make_cacheinfo(first, oid_text, path_text)?)
+                i = i + 2u64
+            }
+        } else if !end_opts && arg.starts_with("-") && arg != "-" {
+            fail .CommandUsage("error: unknown option `$arg'\n${update_index_usage()}")
+        } else {
+            paths.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    UpdateIndexOptions {
+        add: add,
+        remove: remove,
+        refresh: refresh,
+        quiet: quiet,
+        chmod: chmod,
+        index_info: index_info,
+        cacheinfos: cacheinfos,
+        paths: paths,
+    }
+}
+
+fn update_index_without(entries: Vec<git_core.IndexEntry>, name: str) -> Vec<git_core.IndexEntry> {
+    let kept: Vec<git_core.IndexEntry> = []
+    for entry in entries {
+        if entry.name != name {
+            kept.push(entry.clone())
+        }
+    }
+    kept
+}
+
+fn update_index_has_stage0(entries: Vec<git_core.IndexEntry>, name: str) -> bool {
+    for entry in entries {
+        if entry.name == name && git_core.entry_stage(entry) == 0u8 {
+            return true
+        }
+    }
+    false
+}
+
+fn update_index_is_zero_oid(oid: str) -> bool {
+    if oid.len() != 40u64 {
+        return false
+    }
+    let i = 0u64
+    while i < 40u64 {
+        if oid.byte(i) != 48u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+fn update_index_split_fields(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i <= text.len() {
+        if i == text.len() || text.byte(i) == 32u8 {
+            if i > start {
+                out.push(text[start..i].clone())
+            }
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+fn update_index_parse_stage(text: str) -> Option<u8> {
+    if text.len() != 1u64 {
+        return Option.None
+    }
+    let b = text.byte(0u64)
+    if b < 48u8 || b > 51u8 {
+        return Option.None
+    }
+    Option.Some(b - 48u8)
+}
+
+fn update_index_find_tab(line: str) -> Option<u64> {
+    let i = 0u64
+    while i < line.len() {
+        if line.byte(i) == 9u8 {
+            return Option.Some(i)
+        }
+        i = i + 1u64
+    }
+    Option.None
+}
+
+fn update_index_apply_info(mut entries: Vec<git_core.IndexEntry>, raw: [u8]) -> Vec<git_core.IndexEntry> fails { CliError } {
+    let text = bytes_to_utf8(raw, "index info")?
+    for line in text.split("\n") {
+        if line.len() == 0u64 {
+            continue
+        }
+        let tab = match update_index_find_tab(line) {
+            .Some(pos) => pos,
+            .None => fail .Fatal("fatal: malformed index info\n"),
+        }
+        let left = line[0..tab].clone()
+        let path = line[tab + 1u64..line.len()].clone()
+        if path.len() == 0u64 {
+            fail .Fatal("fatal: malformed index info\n")
+        }
+        let parts = update_index_split_fields(left)
+        if parts.len() < 2u64 || parts.len() > 4u64 {
+            fail .Fatal("fatal: malformed index info\n")
+        }
+        let mode_text = parts[0].clone()
+        let oid_text = if parts.len() == 3u64 && parts[1].len() == 40u64 && git_core.is_hex_oid(parts[1].clone()) {
+            parts[1].clone()
+        } else if parts.len() >= 3u64 {
+            parts[2].clone()
+        } else {
+            parts[1].clone()
+        }
+        let stage = if parts.len() == 4u64 {
+            match update_index_parse_stage(parts[3].clone()) {
+                .Some(value) => value,
+                .None => fail .Fatal("fatal: malformed index info\n"),
+            }
+        } else if parts.len() == 3u64 && oid_text == parts[1] {
+            match update_index_parse_stage(parts[2].clone()) {
+                .Some(value) => value,
+                .None => fail .Fatal("fatal: malformed index info\n"),
+            }
+        } else {
+            0u8
+        }
+        let mode = match parse_repo_mode(mode_text) {
+            .Some(value) => value,
+            .None => fail .Fatal("fatal: malformed index info\n"),
+        }
+        if !git_core.is_hex_oid(oid_text) {
+            fail .Fatal("fatal: malformed index info\n")
+        }
+        let remove_entry = mode == 0u32 || update_index_is_zero_oid(oid_text)
+        if remove_entry || stage == 0u8 {
+            entries = update_index_without(entries, path)
+        } else {
+            let kept: Vec<git_core.IndexEntry> = []
+            for existing in entries {
+                if existing.name == path && git_core.entry_stage(existing) == stage {
+                    continue
+                }
+                kept.push(existing.clone())
+            }
+            entries = kept
+        }
+        if !remove_entry {
+            entries.push(git_core.zero_stat_entry(path, oid_text, mode, stage))
+        }
+    }
+    entries.clone()
+}
+
+fn update_index_write_path(entries: Vec<git_core.IndexEntry>, parsed: UpdateIndexOptions, repo: WorkRepo, display: str) -> Vec<git_core.IndexEntry> needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let name = match index_name_for_path(repo.work_tree, repo.cwd, display) {
+        .Some(value) => value,
+        .None => fail .Fatal("fatal: '$display' is outside repository\n"),
+    }
+    let absolute = if std.path.is_abs(display) { display.clone() } else { std.path.join(repo.cwd, display) }
+    let exists = try {
+        let _st = std.sys.Fs.lstat(absolute)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let tracked = update_index_has_stage0(entries, name)
+    if !exists {
+        if parsed.remove {
+            return update_index_without(entries, name)
+        }
+        write_stderr("error: ${display}: does not exist and --remove not passed\n")
+        fail .Fatal("fatal: Unable to process path ${display}\n")
+    }
+    if !tracked && !parsed.add {
+        if parsed.remove {
+            return entries.clone()
+        }
+        write_stderr("error: ${display}: cannot add to the index - missing --add option?\n")
+        fail .Fatal("fatal: Unable to process path ${display}\n")
+    }
+    let staged = git_core.stage_worktree_entry(repo.git_dir, absolute, name, parsed.chmod)
+    match staged {
+        .Some(entry) => {
+            let next = update_index_without(entries, name)
+            next.push(entry)
+            next
+        }
+        .None => fail .Fatal("fatal: Unable to process path ${display}\n"),
+    }
+}
+
+fn update_index_execute(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let parsed = update_index_parse(opts.command_args)?
+    let repo = open_work_repo(opts)?
+    let index = read_index_or_error(repo.git_dir)?
+    let entries = index.entries.clone()
+    let has_other_ops = parsed.index_info || !parsed.cacheinfos.is_empty() || !parsed.paths.is_empty()
+    if parsed.refresh {
+        let mtime = git_core.index_mtime_sec(repo.git_dir)
+        let result = git_core.refresh_index(repo.git_dir, repo.work_tree, index, mtime)
+        let refreshed_entries = result.index.entries.clone()
+        let refreshed = git_core.Index { version: result.index.version, entries: refreshed_entries.clone() }
+        write_index_or_error(repo.git_dir, refreshed)?
+        for name in result.needs_update {
+            write_stdout("${name}: needs update\n")
+        }
+        if !result.needs_update.is_empty() {
+            return 1u8
+        }
+        if !has_other_ops {
+            return EXIT_OK
+        }
+        let updated = update_index_apply_all(refreshed_entries, parsed, repo)?
+        write_index_or_error(repo.git_dir, git_core.Index { version: 2u32, entries: updated } )?
+        return EXIT_OK
+    }
+    let updated = update_index_apply_all(entries, parsed, repo)?
+    if has_other_ops {
+        write_index_or_error(repo.git_dir, git_core.Index { version: 2u32, entries: updated } )?
+    }
+    EXIT_OK
+}
+
+fn update_index_apply_all(entries: Vec<git_core.IndexEntry>, parsed: UpdateIndexOptions, repo: WorkRepo) -> Vec<git_core.IndexEntry> needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let updated = entries.clone()
+    for request in parsed.cacheinfos {
+        let exists = update_index_has_stage0(updated, request.path)
+        if !exists && !parsed.add {
+            write_stderr("error: ${request.path}: cannot add to the index - missing --add option?\n")
+            fail .Fatal("fatal: git update-index: --cacheinfo cannot add ${request.path}\n")
+        }
+        updated = update_index_without(updated, request.path)
+        updated.push(git_core.zero_stat_entry(request.path, request.oid, request.mode, 0u8))
+    }
+    if parsed.index_info {
+        let raw = read_stdin_bytes()?
+        updated = update_index_apply_info(mut updated, raw)?
+    }
+    for path in parsed.paths {
+        updated = update_index_write_path(updated, parsed, repo, path)?
+    }
+    updated.clone()
+}
+
+pub fn run_update_index(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        update_index_execute(opts)?
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

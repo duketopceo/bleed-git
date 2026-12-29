@@ -1,0 +1,36 @@
+namespace git_cli
+
+fn read_tree_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    if opts.command_args.len() != 1u64 {
+        fail .CommandUsage("usage: git read-tree <tree-ish>\n")
+    }
+    let repo = open_git_repo(opts)?
+    let spec = opts.command_args[0].clone()
+    let oid = match git_core.resolve_revision(repo.git_dir, spec) {
+        .Some(value) => value,
+        .None => fail .Fatal("fatal: Not a valid object name ${spec}\n"),
+    }
+    let tree_oid = try {
+        git_core.peel_to_tree(repo.git_dir, oid)?
+    } catch {
+        git_core.GitError.Message(text) => fail fatal_git_error(text)
+    }
+    let entries = try {
+        git_core.flatten_tree(repo.git_dir, tree_oid)?
+    } catch {
+        git_core.GitError.Message(text) => fail fatal_git_error(text)
+    }
+    write_index_or_error(repo.git_dir, git_core.Index { version: 2u32, entries: entries })?
+}
+
+pub fn run_read_tree(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        read_tree_execute(opts)?
+        EXIT_OK
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

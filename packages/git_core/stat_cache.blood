@@ -1,0 +1,172 @@
+namespace git_core
+
+pub struct RefreshResult {
+    pub index: Index,
+    pub needs_update: Vec<str>,
+}
+
+fn timestamp_sec(ts: std.time.Timestamp) -> u32 {
+    let ns = ts.ns
+    if ns <= 0i64 {
+        return 0u32
+    }
+    (ns / 1_000_000_000i64).to_u32()
+}
+
+fn timestamp_nsec(ts: std.time.Timestamp) -> u32 {
+    let ns = ts.ns
+    if ns <= 0i64 {
+        return 0u32
+    }
+    (ns % 1_000_000_000i64).to_u32()
+}
+
+pub fn mode_from_stat(st: std.sys.Stat) -> u32 {
+    if st.kind is .Symlink {
+        return MODE_SYMLINK
+    }
+    if st.kind is .File && (st.mode & 73u16) != 0u16 {
+        return MODE_EXECUTABLE
+    }
+    MODE_REGULAR
+}
+
+pub fn fill_entry_stat(entry: IndexEntry, st: std.sys.Stat, mode: u32) -> IndexEntry {
+    IndexEntry {
+        ctime_sec: timestamp_sec(st.changed),
+        ctime_nsec: timestamp_nsec(st.changed),
+        mtime_sec: timestamp_sec(st.modified),
+        mtime_nsec: timestamp_nsec(st.modified),
+        dev: st.dev.to_u32(),
+        ino: st.inode.to_u32(),
+        mode: mode,
+        uid: 0u32,
+        gid: 0u32,
+        file_size: st.len.to_u32(),
+        oid: entry.oid.clone(),
+        flags: entry.flags,
+        name: entry.name.clone(),
+    }
+}
+
+fn entry_stat_matches(entry: IndexEntry, st: std.sys.Stat, mode: u32) -> bool {
+    entry.ctime_sec == timestamp_sec(st.changed)
+        && entry.ctime_nsec == timestamp_nsec(st.changed)
+        && entry.mtime_sec == timestamp_sec(st.modified)
+        && entry.mtime_nsec == timestamp_nsec(st.modified)
+        && entry.dev == st.dev.to_u32()
+        && entry.ino == st.inode.to_u32()
+        && entry.mode == mode
+        && entry.file_size == st.len.to_u32()
+}
+
+pub fn index_mtime_sec(git_dir: str) -> u32 needs { std.sys.Fs } {
+    let path = index_path(git_dir)
+    try {
+        let st = std.sys.Fs.lstat(path)?
+        timestamp_sec(st.modified)
+    } catch {
+        std.sys.IoError { .. } => 0u32
+    }
+}
+
+pub fn hash_worktree_path(git_dir: str, path: str, kind: std.sys.FileKind) -> Option<str> needs { std.sys.Fs } {
+    let data = if kind is .Symlink {
+        try {
+            let target = std.sys.Fs.read_link(path)?
+            std.bytes.of_str(target)
+        } catch {
+            std.sys.IoError { .. } => return Option.None
+        }
+    } else {
+        try {
+            std.sys.Fs.read(path)?
+        } catch {
+            std.sys.IoError { .. } => return Option.None
+        }
+    }
+    try {
+        .Some(write(git_dir, "blob", data)?)
+    } catch {
+        GitError.Message(_) => Option.None
+    }
+}
+
+pub fn refresh_index(git_dir: str, work_tree: str, index: Index, index_mtime: u32) -> RefreshResult needs { std.sys.Fs } {
+    let updated: Vec<IndexEntry> = []
+    let needs_update: Vec<str> = []
+    for entry in index.entries {
+        if entry_stage(entry) != 0u8 {
+            updated.push(entry.clone())
+            continue
+        }
+        let path = std.path.join(work_tree, entry.name)
+        let st = try {
+            std.sys.Fs.lstat(path)?
+        } catch {
+            std.sys.IoError { .. } => {
+                needs_update.push(entry.name.clone())
+                updated.push(entry.clone())
+                continue
+            }
+        }
+        let mode = mode_from_stat(st)
+        let stat_same = entry_stat_matches(entry, st, mode)
+        let is_racy = entry.mtime_sec >= index_mtime
+        if stat_same && !is_racy {
+            updated.push(entry.clone())
+            continue
+        }
+        let current_oid = hash_worktree_path(git_dir, path, st.kind)
+        match current_oid {
+            .Some(oid) => {
+                if oid == entry.oid {
+                    updated.push(fill_entry_stat(entry, st, mode))
+                } else {
+                    needs_update.push(entry.name.clone())
+                    updated.push(entry.clone())
+                }
+            }
+            .None => {
+                needs_update.push(entry.name.clone())
+                updated.push(entry.clone())
+            }
+        }
+    }
+    RefreshResult {
+        index: Index { version: index.version, entries: updated },
+        needs_update: needs_update,
+    }
+}
+
+pub fn apply_chmod_mode(mode: u32, chmod: Option<str>) -> u32 {
+    match chmod {
+        .Some(spec) => {
+            if mode_is_symlink(mode) || mode_is_gitlink(mode) || mode_is_tree(mode) {
+                mode
+            } else if spec == "+x" {
+                MODE_EXECUTABLE
+            } else if spec == "-x" {
+                MODE_REGULAR
+            } else {
+                mode
+            }
+        }
+        .None => mode,
+    }
+}
+
+pub fn stage_worktree_entry(git_dir: str, work_path: str, index_name: str, chmod: Option<str>) -> Option<IndexEntry> needs { std.sys.Fs } {
+    let st = try {
+        std.sys.Fs.lstat(work_path)?
+    } catch {
+        std.sys.IoError { .. } => return Option.None
+    }
+    let oid = match hash_worktree_path(git_dir, work_path, st.kind) {
+        .Some(value) => value,
+        .None => return Option.None,
+    }
+    let mode = apply_chmod_mode(mode_from_stat(st), chmod)
+    let base = zero_stat_entry(index_name, oid, mode, 0u8)
+    Option.Some(fill_entry_stat(base, st, mode))
+}

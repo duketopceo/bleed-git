@@ -5,13 +5,15 @@ built with Blood 0.0.23 and no FFI, shims, or shelling out.
 
 ## Status
 
-U4 implements repository layout, config, and refs on top of the U3 object store.
+U5 implements index v2 and trees on top of the U4 repository layer.
 
-- `init` and `init-db`: `-b`/`--initial-branch`, `--bare`, `--shared`, and quiet output. Hook samples are deferred to U15.
-- `rev-parse`: repository info flags, refs, abbreviated OIDs, `--verify`, `--short`, `--abbrev-ref`, `--symbolic`, and `--symbolic-full-name`. Revision operators wait for U7.
-- `update-ref`, `show-ref`, `for-each-ref`, and `symbolic-ref`: loose refs, symbolic refs, packed-refs, peeled lines, reflogs, lock files, and ref transactions. Packed object reads wait for U8.
-- `config`: sections, subsections, quoting, escapes, get, set, unset, list, and `--type=bool|int|path`. `--file`, `--system`, `--show-origin`, `--show-scope`, `--all`, and `include.path` are deferred.
-- `var`, `check-ref-format`, and `repo`: baseline variable, validation, and repository info/structure output.
+- `ls-files`: `-s`/`--stage`, `-z`, `--cached`, `--full-name`, and path specs.
+- `update-index`: `--add`, `--remove`, `--cacheinfo`, `--index-info`, `--refresh`, `--chmod`, and `-q`.
+- `write-tree` and `read-tree`: recursive tree building from the index and loading one tree-ish. Unmerged entries fail with stock's exit code and messages.
+- `mktree` and `ls-tree`: `-z`, `--missing`, `-r`, `-t`, `-d`, `--name-only`, and `--long` for loose objects.
+- Index entries carry DIRC v2 stat data, sorting, stage bits, padding, and checksum validation. Racy entries re-hash content during refresh.
+
+U4 remains in place: `init`, `rev-parse`, refs, `config`, `var`, `check-ref-format`, and `repo`. Revision operators wait for U7 and packed object reads wait for U8.
 
 U3 remains in place: `hash-object`, `cat-file`, and `unpack-file` implement the loose SHA-1 object store. Packed object access is pending U8.
 
@@ -20,7 +22,7 @@ peak-RSS gate against the stock baseline. See `bench/results/u4-blood.json`.
 The three U3 object cases remain recorded in `bench/results/u3-blood.json`.
 
 U1 and U2 remain in place: the benchmark harness, workspace, global option
-parsing, help, version, and error contract. Commands outside U4 exit 129 as
+parsing, help, version, and error contract. Commands outside U5 exit 129 as
 unimplemented. See `docs/parity/command-matrix.md` and
 `docs/plans/2026-12-29-001-feat-git-in-blood-plan.md`.
 

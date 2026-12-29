@@ -1,0 +1,412 @@
+namespace git_cli
+
+@derive(Copy)
+struct LsTreeFlags {
+    recursive: bool,
+    show_trees: bool,
+    dirs_only: bool,
+    nul: bool,
+    name_only: bool,
+    long: bool,
+}
+
+struct LsTreeOptions {
+    flags: LsTreeFlags,
+    long_label: str,
+    treeish: str,
+    specs: Vec<str>,
+}
+
+fn ls_tree_usage() -> str {
+    "usage: git ls-tree [-r] [-t] [-d] [-z] [-l | --long] [--name-only] <tree-ish> [<path>...]\n"
+}
+
+fn ls_tree_parse_short(arg: str, flags: LsTreeFlags) -> LsTreeFlags {
+    let recursive = flags.recursive
+    let show_trees = flags.show_trees
+    let dirs_only = flags.dirs_only
+    let nul = flags.nul
+    let name_only = flags.name_only
+    let long = flags.long
+    let i = 1u64
+    while i < arg.len() {
+        let ch = arg.byte(i)
+        if ch == 114u8 {
+            recursive = true
+        } else if ch == 116u8 {
+            show_trees = true
+        } else if ch == 100u8 {
+            dirs_only = true
+        } else if ch == 122u8 {
+            nul = true
+        } else if ch == 108u8 {
+            long = true
+        } else {
+            name_only = name_only
+        }
+        i = i + 1u64
+    }
+    LsTreeFlags { recursive: recursive, show_trees: show_trees, dirs_only: dirs_only, nul: nul, name_only: name_only, long: long }
+}
+
+fn ls_tree_short_valid(arg: str) -> bool {
+    if arg.len() < 2u64 {
+        return false
+    }
+    let i = 1u64
+    while i < arg.len() {
+        let ch = arg.byte(i)
+        if ch != 114u8 && ch != 116u8 && ch != 100u8 && ch != 122u8 && ch != 108u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+fn ls_tree_parse(args: Vec<str>) -> LsTreeOptions fails { CliError } {
+    let flags = LsTreeFlags { recursive: false, show_trees: false, dirs_only: false, nul: false, name_only: false, long: false }
+    let long_label = "-l"
+    let treeish: Option<str> = .None
+    let specs: Vec<str> = []
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        let have_tree = match treeish { .Some(_) => true, .None => false }
+        if !end_opts && !have_tree && arg == "--" {
+            end_opts = true
+        } else if !end_opts && !have_tree && arg == "--name-only" {
+            let current = flags
+            flags = LsTreeFlags { recursive: current.recursive, show_trees: current.show_trees, dirs_only: current.dirs_only, nul: current.nul, name_only: true, long: current.long }
+        } else if !end_opts && !have_tree && (arg == "--long" || arg == "-l") {
+            let current = flags
+            flags = LsTreeFlags { recursive: current.recursive, show_trees: current.show_trees, dirs_only: current.dirs_only, nul: current.nul, name_only: current.name_only, long: true }
+            long_label = arg.clone()
+        } else if !end_opts && !have_tree && arg == "-r" {
+            let current = flags
+            flags = LsTreeFlags { recursive: true, show_trees: current.show_trees, dirs_only: current.dirs_only, nul: current.nul, name_only: current.name_only, long: current.long }
+        } else if !end_opts && !have_tree && arg == "-t" {
+            let current = flags
+            flags = LsTreeFlags { recursive: current.recursive, show_trees: true, dirs_only: current.dirs_only, nul: current.nul, name_only: current.name_only, long: current.long }
+        } else if !end_opts && !have_tree && arg == "-d" {
+            let current = flags
+            flags = LsTreeFlags { recursive: current.recursive, show_trees: current.show_trees, dirs_only: true, nul: current.nul, name_only: current.name_only, long: current.long }
+        } else if !end_opts && !have_tree && arg == "-z" {
+            let current = flags
+            flags = LsTreeFlags { recursive: current.recursive, show_trees: current.show_trees, dirs_only: current.dirs_only, nul: true, name_only: current.name_only, long: current.long }
+        } else if !end_opts && !have_tree && arg.starts_with("-") && arg != "-" {
+            if ls_tree_short_valid(arg) {
+                flags = ls_tree_parse_short(arg, flags)
+                if flags.long {
+                    long_label = "-l"
+                }
+            } else {
+                fail .CommandUsage("error: unknown option `$arg'\n${ls_tree_usage()}")
+            }
+        } else {
+            match treeish {
+                .None => treeish = .Some(arg.clone()),
+                .Some(_) => {
+                    let normalized = normalize_spec(arg)
+                    if normalized.len() > 0u64 {
+                        specs.push(normalized)
+                    }
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    if flags.long && flags.name_only {
+        fail .CommandUsage("error: options '--name-only' and '${long_label}' cannot be used together\n")
+    }
+    let resolved = match treeish {
+        .Some(value) => value,
+        .None => fail .CommandUsage(ls_tree_usage()),
+    }
+    LsTreeOptions { flags: flags, long_label: long_label, treeish: resolved, specs: specs }
+}
+
+fn ls_tree_find_subtree(git_dir: str, root_oid: str, prefix: str) -> Option<str> needs { std.sys.Fs } fails { CliError } {
+    let current = root_oid.clone()
+    for segment in prefix.split("/") {
+        if segment.len() == 0u64 {
+            continue
+        }
+        let entries = try {
+            git_core.read_tree(git_dir, current)?
+        } catch {
+            git_core.GitError.Message(text) => fail fatal_git_error(text)
+        }
+        let found: Option<str> = .None
+        for entry in entries {
+            if git_core.mode_is_tree(entry.mode) && entry.name == segment {
+                found = .Some(entry.oid.clone())
+            }
+        }
+        match found {
+            .Some(next) => current = next,
+            .None => return Option.None,
+        }
+    }
+    Option.Some(current)
+}
+
+fn ls_tree_emit(mut out: std.bytes.Bytes, git_dir: str, entry: git_core.TreeEntry, path: str, flags: LsTreeFlags) needs { std.sys.Fs } fails { CliError } {
+    if flags.name_only {
+        out.push_str(path)
+        if flags.nul {
+            out.push_byte(0u8)
+        } else {
+            out.push_byte(10u8)
+        }
+        return ()
+    }
+    out.push_str(git_core.format_mode6(entry.mode))
+    out.push_byte(32u8)
+    out.push_str(git_core.mode_type_name(entry.mode))
+    out.push_byte(32u8)
+    out.push_str(entry.oid)
+    if flags.long {
+        out.push_byte(32u8)
+        let size_text = if git_core.mode_is_tree(entry.mode) || git_core.mode_is_gitlink(entry.mode) {
+            "-"
+        } else {
+            let meta = try {
+                git_core.read_meta(git_dir, entry.oid)?
+            } catch {
+                git_core.GitError.Message(text) => fail fatal_git_error(text)
+            }
+            "${meta.size}"
+        }
+        let pad = if size_text.len() < 7u64 { 7u64 - size_text.len() } else { 0u64 }
+        let p = 0u64
+        while p < pad {
+            out.push_byte(32u8)
+            p = p + 1u64
+        }
+        out.push_str(size_text)
+    }
+    out.push_byte(9u8)
+    out.push_str(path)
+    if flags.nul {
+        out.push_byte(0u8)
+    } else {
+        out.push_byte(10u8)
+    }
+}
+
+fn ls_tree_walk(git_dir: str, tree_oid: str, base: str, flags: LsTreeFlags, specs: Vec<str>, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { CliError } {
+    let entries = try {
+        git_core.read_tree(git_dir, tree_oid)?
+    } catch {
+        git_core.GitError.Message(text) => fail fatal_git_error(text)
+    }
+    for entry in entries {
+        let full = "${base}${entry.name}"
+        if git_core.mode_is_tree(entry.mode) {
+            if flags.recursive {
+                if any_spec_descends(full, specs) {
+                    if flags.show_trees || flags.dirs_only {
+                        ls_tree_emit(mut out, git_dir, entry, full, flags)?
+                    }
+                    ls_tree_walk(git_dir, entry.oid, "${full}/", flags, specs, mut out)?
+                }
+            } else {
+                if any_spec_matches(full, specs) {
+                    ls_tree_emit(mut out, git_dir, entry, full, flags)?
+                }
+            }
+        } else {
+            if flags.dirs_only {
+                continue
+            }
+            if any_spec_matches(full, specs) {
+                ls_tree_emit(mut out, git_dir, entry, full, flags)?
+            }
+        }
+    }
+}
+
+
+fn ls_tree_prefix_trim(prefix: str) -> str {
+    if prefix.ends_with("/") {
+        return prefix[0..prefix.len() - 1u64].clone()
+    }
+    prefix.clone()
+}
+
+fn ls_tree_root_spec(prefix: str, spec: str) -> str {
+    let head = ls_tree_prefix_trim(prefix)
+    let base = if spec.len() == 0u64 {
+        head.clone()
+    } else if head.len() == 0u64 {
+        spec.clone()
+    } else {
+        std.path.join(head, spec)
+    }
+    let normalized = std.path.normalize(base)
+    if normalized == "." {
+        return ""
+    }
+    normalized
+}
+
+fn ls_tree_specs_need_root_walk(prefix: str, specs: Vec<str>) -> bool {
+    if prefix.len() == 0u64 || specs.is_empty() {
+        return false
+    }
+    let head = ls_tree_prefix_trim(prefix)
+    for spec in specs {
+        let rooted = ls_tree_root_spec(prefix, spec)
+        if rooted != head && !rooted.starts_with("${head}/") {
+            return true
+        }
+    }
+    false
+}
+
+fn ls_tree_map_root_specs(prefix: str, specs: Vec<str>) -> Vec<str> {
+    let mapped: Vec<str> = []
+    for spec in specs {
+        mapped.push(ls_tree_root_spec(prefix, spec))
+    }
+    mapped
+}
+
+fn ls_tree_display_from_root(prefix: str, root_path: str) -> str {
+    if prefix.len() == 0u64 {
+        return root_path.clone()
+    }
+    let head = ls_tree_prefix_trim(prefix)
+    if root_path == head {
+        return "./"
+    }
+    if root_path.starts_with(prefix) {
+        return root_path[prefix.len()..root_path.len()].clone()
+    }
+    let prefix_parts = head.split("/")
+    let path_parts = root_path.split("/")
+    let i = 0u64
+    while i < prefix_parts.len() && i < path_parts.len() && prefix_parts[i] == path_parts[i] {
+        i = i + 1u64
+    }
+    let out = ""
+    let up = i
+    while up < prefix_parts.len() {
+        if prefix_parts[up].len() > 0u64 {
+            out = "${out}../"
+        }
+        up = up + 1u64
+    }
+    let rest = i
+    while rest < path_parts.len() {
+        if path_parts[rest].len() > 0u64 {
+            if rest + 1u64 < path_parts.len() {
+                out = "${out}${path_parts[rest]}/"
+            } else {
+                out = "${out}${path_parts[rest]}"
+            }
+        }
+        rest = rest + 1u64
+    }
+    if out.len() == 0u64 {
+        return "./"
+    }
+    out
+}
+
+struct LsTreeRootContext {
+    git_dir: str,
+    tree_oid: str,
+    root_base: str,
+    prefix: str,
+}
+
+fn ls_tree_walk_root(ctx: LsTreeRootContext, flags: LsTreeFlags, specs: Vec<str>, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { CliError } {
+    let entries = try {
+        git_core.read_tree(ctx.git_dir, ctx.tree_oid)?
+    } catch {
+        git_core.GitError.Message(text) => fail fatal_git_error(text)
+    }
+    for entry in entries {
+        let root_path = "${ctx.root_base}${entry.name}"
+        if git_core.mode_is_tree(entry.mode) {
+            if flags.recursive {
+                if any_spec_descends(root_path, specs) {
+                    if flags.show_trees || flags.dirs_only {
+                        let shown = ls_tree_display_from_root(ctx.prefix, root_path)
+                        ls_tree_emit(mut out, ctx.git_dir, entry, shown, flags)?
+                    }
+                    let child = LsTreeRootContext { git_dir: ctx.git_dir.clone(), tree_oid: entry.oid, root_base: "${root_path}/", prefix: ctx.prefix.clone() }
+                    ls_tree_walk_root(child, flags, specs, mut out)?
+                }
+            } else {
+                if any_spec_matches(root_path, specs) {
+                    let shown = ls_tree_display_from_root(ctx.prefix, root_path)
+                    ls_tree_emit(mut out, ctx.git_dir, entry, shown, flags)?
+                }
+            }
+        } else {
+            if flags.dirs_only {
+                continue
+            }
+            if any_spec_matches(root_path, specs) {
+                let shown = ls_tree_display_from_root(ctx.prefix, root_path)
+                ls_tree_emit(mut out, ctx.git_dir, entry, shown, flags)?
+            }
+        }
+    }
+}
+
+fn ls_tree_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let parsed = ls_tree_parse(opts.command_args)?
+    let repo = open_git_repo(opts)?
+    let oid = match git_core.resolve_revision(repo.git_dir, parsed.treeish) {
+        .Some(value) => value,
+        .None => fail .Fatal("fatal: Not a valid object name ${parsed.treeish}\n"),
+    }
+    let tree_oid = try {
+        git_core.peel_to_tree(repo.git_dir, oid)?
+    } catch {
+        git_core.GitError.Message(text) => fail fatal_git_error(text)
+    }
+    let prefix = match repo.work_tree.clone() {
+        .Some(work_tree) => show_prefix(real_cwd(opts), work_tree),
+        .None => "",
+    }
+    let out = std.bytes.Bytes.new()
+    if ls_tree_specs_need_root_walk(prefix, parsed.specs) {
+        let root_specs = ls_tree_map_root_specs(prefix, parsed.specs)
+        let ctx = LsTreeRootContext { git_dir: repo.git_dir, tree_oid: tree_oid, root_base: "", prefix: prefix }
+        ls_tree_walk_root(ctx, parsed.flags, root_specs, mut out)?
+        write_stdout_bytes(out.into_vec())
+        return ()
+    }
+    let scoped_oid = if prefix.len() > 0u64 {
+        match ls_tree_find_subtree(repo.git_dir, tree_oid, prefix)? {
+            .Some(value) => value,
+            .None => return (),
+        }
+    } else {
+        tree_oid
+    }
+    if prefix.len() > 0u64 && (parsed.flags.show_trees || (parsed.flags.recursive && parsed.flags.dirs_only)) {
+        let root_entry = git_core.TreeEntry { mode: git_core.MODE_TREE, name: ".", oid: scoped_oid.clone() }
+        ls_tree_emit(mut out, repo.git_dir, root_entry, "./", parsed.flags)?
+    }
+    ls_tree_walk(repo.git_dir, scoped_oid, "", parsed.flags, parsed.specs, mut out)?
+    write_stdout_bytes(out.into_vec())
+}
+
+pub fn run_ls_tree(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        ls_tree_execute(opts)?
+        EXIT_OK
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

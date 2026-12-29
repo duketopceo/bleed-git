@@ -1,0 +1,154 @@
+namespace git_cli
+
+@derive(Copy)
+struct MkTreeOptions {
+    nul: bool,
+    missing: bool,
+}
+
+fn mktree_usage() -> str {
+    "usage: git mktree [-z] [--missing]\n"
+}
+
+fn mktree_parse(args: Vec<str>) -> MkTreeOptions fails { CliError } {
+    let nul = false
+    let missing = false
+    for arg in args {
+        if arg == "-z" {
+            nul = true
+        } else if arg == "--missing" {
+            missing = true
+        } else {
+            fail .CommandUsage("error: unknown option `$arg'\n${mktree_usage()}")
+        }
+    }
+    MkTreeOptions { nul: nul, missing: missing }
+}
+
+fn mktree_records(raw: [u8], nul: bool) -> Vec<str> fails { CliError } {
+    let records: Vec<str> = []
+    if nul {
+        let start = 0u64
+        let i = 0u64
+        while i < raw.len() {
+            if raw[i] == 0u8 {
+                if i > start {
+                    records.push(bytes_to_utf8(raw[start..i], "mktree input")?)
+                }
+                start = i + 1u64
+            }
+            i = i + 1u64
+        }
+        if start < raw.len() {
+            records.push(bytes_to_utf8(raw[start..raw.len()], "mktree input")?)
+        }
+        return records
+    }
+    let text = bytes_to_utf8(raw, "mktree input")?
+    for line in text.split("\n") {
+        if line.len() > 0u64 {
+            records.push(line.clone())
+        }
+    }
+    records
+}
+
+fn mktree_find_tab(line: str) -> Option<u64> {
+    let i = 0u64
+    while i < line.len() {
+        if line.byte(i) == 9u8 {
+            return Option.Some(i)
+        }
+        i = i + 1u64
+    }
+    Option.None
+}
+
+fn mktree_split_fields(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i <= text.len() {
+        if i == text.len() || text.byte(i) == 32u8 {
+            if i > start {
+                out.push(text[start..i].clone())
+            }
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+fn mktree_expected_type(mode: u32) -> str {
+    if git_core.mode_is_tree(mode) {
+        return "tree"
+    }
+    if git_core.mode_is_gitlink(mode) {
+        return "commit"
+    }
+    "blob"
+}
+
+fn mktree_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let parsed = mktree_parse(opts.command_args)?
+    let repo = open_git_repo(opts)?
+    let raw = read_stdin_bytes()?
+    let records = mktree_records(raw, parsed.nul)?
+    let entries: Vec<git_core.TreeEntry> = []
+    for record in records {
+        let tab = match mktree_find_tab(record) {
+            .Some(pos) => pos,
+            .None => fail .Fatal("fatal: input format error: ${record}\n"),
+        }
+        let left = record[0..tab].clone()
+        let name = record[tab + 1u64..record.len()].clone()
+        let parts = mktree_split_fields(left)
+        if parts.len() != 3u64 || name.len() == 0u64 {
+            fail .Fatal("fatal: input format error: ${record}\n")
+        }
+        let mode = match parse_repo_mode(parts[0].clone()) {
+            .Some(value) => value,
+            .None => fail .Fatal("fatal: input format error: ${record}\n"),
+        }
+        let oid = parts[2].clone()
+        if !git_core.is_hex_oid(oid) {
+            fail .Fatal("fatal: input format error: ${record}\n")
+        }
+        if !parsed.missing {
+            let meta = try {
+                git_core.read_meta(repo.git_dir, oid)?
+            } catch {
+                git_core.GitError.Message(_) => fail .Fatal("fatal: entry '${name}' object ${oid} is unavailable\n"),
+            }
+            let expected = mktree_expected_type(mode)
+            if meta.kind != expected {
+                fail .Fatal("fatal: entry '${name}' object type (${meta.kind}) doesn't match mode type (${expected})\n")
+            }
+        }
+        entries.push(git_core.TreeEntry { mode: mode, name: name, oid: oid })
+    }
+    let data = try {
+        git_core.encode_tree(entries)?
+    } catch {
+        git_core.GitError.Message(text) => fail fatal_git_error(text)
+    }
+    let oid = try {
+        git_core.write(repo.git_dir, "tree", data)?
+    } catch {
+        git_core.GitError.Message(text) => fail fatal_git_error(text)
+    }
+    write_stdout("${oid}\n")
+}
+
+pub fn run_mktree(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        mktree_execute(opts)?
+        EXIT_OK
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

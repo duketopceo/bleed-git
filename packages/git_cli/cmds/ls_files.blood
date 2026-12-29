@@ -1,0 +1,89 @@
+namespace git_cli
+
+struct LsFilesOptions {
+    show_stage: bool,
+    nul: bool,
+    full_name: bool,
+    specs: Vec<str>,
+}
+
+fn ls_files_usage() -> str {
+    "usage: git ls-files [-s | --stage] [-z] [--cached] [--full-name] [<path>...]\n"
+}
+
+fn ls_files_parse(args: Vec<str>) -> LsFilesOptions fails { CliError } {
+    let show_stage = false
+    let nul = false
+    let full_name = false
+    let specs: Vec<str> = []
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && (arg == "-s" || arg == "--stage") {
+            show_stage = true
+        } else if !end_opts && arg == "-z" {
+            nul = true
+        } else if !end_opts && arg == "--full-name" {
+            full_name = true
+        } else if !end_opts && (arg == "--cached" || arg == "-c") {
+            let _ = arg
+        } else if !end_opts && arg.starts_with("-") && arg != "-" {
+            fail .CommandUsage("error: unknown option `$arg'\n${ls_files_usage()}")
+        } else {
+            specs.push(normalize_spec(arg))
+        }
+        i = i + 1u64
+    }
+    LsFilesOptions { show_stage: show_stage, nul: nul, full_name: full_name, specs: specs }
+}
+
+fn ls_files_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let parsed = ls_files_parse(opts.command_args)?
+    let repo = open_work_repo(opts)?
+    let index = read_index_or_error(repo.git_dir)?
+    let out = std.bytes.Bytes.new()
+    for entry in index.entries {
+        if !entry.name.starts_with(repo.prefix) {
+            continue
+        }
+        let relative = if repo.prefix.len() > 0u64 {
+            entry.name[repo.prefix.len()..entry.name.len()].clone()
+        } else {
+            entry.name.clone()
+        }
+        if !any_spec_matches(relative, parsed.specs) {
+            continue
+        }
+        let shown = if parsed.full_name { entry.name.clone() } else { relative.clone() }
+        if parsed.show_stage {
+            out.push_str(git_core.format_mode6(entry.mode))
+            out.push_byte(32u8)
+            out.push_str(entry.oid)
+            out.push_byte(32u8)
+            out.push_str("${git_core.entry_stage(entry)}")
+            out.push_byte(9u8)
+        }
+        out.push_str(shown)
+        if parsed.nul {
+            out.push_byte(0u8)
+        } else {
+            out.push_byte(10u8)
+        }
+    }
+    write_stdout_bytes(out.into_vec())
+}
+
+pub fn run_ls_files(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        ls_files_execute(opts)?
+        EXIT_OK
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

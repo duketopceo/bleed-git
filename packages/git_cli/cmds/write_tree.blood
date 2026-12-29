@@ -1,0 +1,42 @@
+namespace git_cli
+
+fn write_tree_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    if !opts.command_args.is_empty() {
+        fail .CommandUsage("usage: git write-tree\n")
+    }
+    let repo = open_git_repo(opts)?
+    let index = read_index_or_error(repo.git_dir)?
+    let unmerged: Vec<git_core.IndexEntry> = []
+    for entry in index.entries {
+        if git_core.entry_stage(entry) != 0u8 {
+            unmerged.push(entry.clone())
+        }
+    }
+    if !unmerged.is_empty() {
+        for entry in unmerged {
+            write_stderr("${entry.name}: unmerged (${entry.oid})\n")
+        }
+        fail .Fatal("fatal: git-write-tree: error building trees\n")
+    }
+    let oid = try {
+        git_core.write_root_tree(repo.git_dir, index.entries)?
+    } catch {
+        git_core.GitError.Message(text) => {
+            write_stderr("error: ${text}\n")
+            fail .Fatal("fatal: git-write-tree: error building trees\n")
+        }
+    }
+    write_stdout("${oid}\n")
+}
+
+pub fn run_write_tree(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        write_tree_execute(opts)?
+        EXIT_OK
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

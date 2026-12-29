@@ -1,0 +1,163 @@
+namespace git_core
+
+priv fn index_tree_hex(data: [u8]) -> str {
+    std.enc.hex_str(data)
+}
+
+priv fn index_tree_sorted_names(entries: Vec<IndexEntry>) -> str {
+    let out = ""
+    let i = 0u64
+    while i < entries.len() {
+        if i > 0u64 {
+            out = "${out},"
+        }
+        out = "${out}${entries[i].name}:${entry_stage(entries[i].clone())}"
+        i = i + 1u64
+    }
+    out
+}
+
+test "index encoding matches stock DIRC v2 bytes and parses round trip" {
+    let entry = IndexEntry {
+        ctime_sec: 1u32,
+        ctime_nsec: 2u32,
+        mtime_sec: 3u32,
+        mtime_nsec: 4u32,
+        dev: 5u32,
+        ino: 6u32,
+        mode: MODE_REGULAR,
+        uid: 7u32,
+        gid: 8u32,
+        file_size: 6u32,
+        oid: "ce013625030ba8dba906f756967f9e9ca394464a",
+        flags: 5u16,
+        name: "a.txt",
+    }
+    let encoded = encode_index(Index { version: 2u32, entries: [entry] })? 
+    assert encoded.len() == 104u64
+    let expected = "444952430000000200000001000000010000000200000003000000040000000500000006000081a4000000070000000800000006ce013625030ba8dba906f756967f9e9ca394464a0005612e7478740000000000e20174affd168ef5b776f4e737f498e596e23cdf"
+    assert index_tree_hex(encoded.clone()) == expected
+    let parsed = parse_index(encoded)?
+    assert parsed.version == 2u32
+    assert parsed.entries.len() == 1u64
+    assert parsed.entries[0].mode == MODE_REGULAR
+    assert parsed.entries[0].file_size == 6u32
+    assert parsed.entries[0].oid == "ce013625030ba8dba906f756967f9e9ca394464a"
+    assert parsed.entries[0].name == "a.txt"
+}
+
+test "index parsing rejects corrupted checksums and truncated entries" {
+    let base = zero_stat_entry("a.txt", "ce013625030ba8dba906f756967f9e9ca394464a", MODE_REGULAR, 0u8)
+    let encoded = encode_index(Index { version: 2u32, entries: [base] })?
+    let corrupt = encoded.clone()
+    let last = corrupt.len() - 1u64
+    corrupt[last] = corrupt[last] ^ 1u8
+    let bad_checksum = try {
+        let _ = parse_index(corrupt)?
+        ""
+    } catch {
+        GitError.Message(text) => text
+    }
+    assert bad_checksum == "index checksum mismatch"
+
+    let body = std.bytes.Bytes.new()
+    body.push_str("DIRC")
+    body.push_u32_be(2u32)
+    body.push_u32_be(1u32)
+    let i = 0u64
+    while i < 10u64 {
+        body.push_byte(0u8)
+        i = i + 1u64
+    }
+    let bytes = body.into_vec()
+    let digest = std.crypto.sha1(bytes)
+    let full = std.bytes.Bytes.from_vec(bytes)
+    let j = 0u64
+    while j < 20u64 {
+        full.push_byte(digest[j])
+        j = j + 1u64
+    }
+    let truncated = try {
+        let _ = parse_index(full.into_vec())?
+        ""
+    } catch {
+        GitError.Message(text) => text
+    }
+    assert truncated == "truncated index entry"
+}
+
+test "index sorting orders foo.bar before foo/x and stages by stage" {
+    let entries: Vec<IndexEntry> = [
+        zero_stat_entry("foo/x", "1111111111111111111111111111111111111111", MODE_REGULAR, 0u8),
+        zero_stat_entry("foo.bar", "2222222222222222222222222222222222222222", MODE_REGULAR, 0u8),
+        zero_stat_entry("a.txt", "3333333333333333333333333333333333333333", MODE_REGULAR, 0u8),
+        zero_stat_entry("foo.bar", "4444444444444444444444444444444444444444", MODE_REGULAR, 2u8),
+        zero_stat_entry("foo.bar", "5555555555555555555555555555555555555555", MODE_REGULAR, 1u8),
+    ]
+    let sorted = sort_index_entries(mut entries)
+    let names = index_tree_sorted_names(sorted)
+    assert names == "a.txt:0,foo.bar:0,foo.bar:1,foo.bar:2,foo/x:0"
+}
+
+test "tree encoding matches stock slash-aware sort and parses round trip" {
+    let entries: Vec<TreeEntry> = [
+        TreeEntry { mode: MODE_TREE, name: "foo", oid: "2222222222222222222222222222222222222222" },
+        TreeEntry { mode: MODE_REGULAR, name: "foo.bar", oid: "1111111111111111111111111111111111111111" },
+    ]
+    let encoded = encode_tree(entries)?
+    let expected = "31303036343420666f6f2e626172001111111111111111111111111111111111111111343030303020666f6f002222222222222222222222222222222222222222"
+    assert index_tree_hex(encoded.clone()) == expected
+    let parsed = parse_tree(encoded)?
+    assert parsed.len() == 2u64
+    assert parsed[0].name == "foo.bar"
+    assert parsed[1].name == "foo"
+    assert parsed[1].mode == MODE_TREE
+}
+
+test "tree builder writes stock root tree recursively" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.git/objects")?
+        let git_dir = "/repo/.git"
+        let fb = write(git_dir, "blob", b"fb\n")?
+        let x = write(git_dir, "blob", b"x\n")?
+        let y = write(git_dir, "blob", b"yy\n")?
+        let z = write(git_dir, "blob", b"z\n")?
+        assert fb == "a188663c2ba9d898d169464cdacbbc5c1528f635"
+        assert x == "587be6b4c3f93f93c489c0111bba5596147a26cb"
+        assert y == "6baf3dd9220eddda0eeac88b638208695db43e5c"
+        assert z == "b68025345d5301abad4d9ec9166f455243a0d746"
+        let entries: Vec<IndexEntry> = [
+            zero_stat_entry("z.txt", z, MODE_REGULAR, 0u8),
+            zero_stat_entry("foo/deep/y", y, MODE_REGULAR, 0u8),
+            zero_stat_entry("foo/x", x, MODE_REGULAR, 0u8),
+            zero_stat_entry("foo.bar", fb, MODE_REGULAR, 0u8),
+        ]
+        let root = write_root_tree(git_dir, entries)?
+        assert root == "bc417d41069fa2640fad4f69f57c618df11e9986"
+        let flat = flatten_tree(git_dir, root)?
+        assert index_tree_sorted_names(flat) == "foo.bar:0,foo/deep/y:0,foo/x:0,z.txt:0"
+    }
+}
+
+test "refresh fills changed stat and detects racy content changes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        let git_dir = "/repo/.git"
+        let blob = write(git_dir, "blob", b"hello\n")?
+        assert blob == "ce013625030ba8dba906f756967f9e9ca394464a"
+        std.sys.Fs.write("/repo/a.txt", b"hello\n")?
+        let stale = zero_stat_entry("a.txt", blob, MODE_REGULAR, 0u8)
+        let first = refresh_index(git_dir, "/repo", Index { version: 2u32, entries: [stale] }, 0u32)
+        assert first.needs_update.len() == 0u64
+        assert first.index.entries[0].file_size == 6u32
+        assert first.index.entries[0].oid == blob
+
+        let racy = first.index.entries[0].clone()
+        racy.mtime_sec = 4000000000u32
+        std.sys.Fs.write("/repo/a.txt", b"changed\n")?
+        let second = refresh_index(git_dir, "/repo", Index { version: 2u32, entries: [racy] }, 0u32)
+        assert second.needs_update.len() == 1u64
+        assert second.needs_update[0] == "a.txt"
+        assert second.index.entries[0].oid == blob
+    }
+}

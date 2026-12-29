@@ -73,6 +73,24 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "unpack-file" {
         return run_unpack_file(opts)
     }
+    if name == "ls-files" {
+        return run_ls_files(opts)
+    }
+    if name == "update-index" {
+        return run_update_index(opts)
+    }
+    if name == "write-tree" {
+        return run_write_tree(opts)
+    }
+    if name == "read-tree" {
+        return run_read_tree(opts)
+    }
+    if name == "mktree" {
+        return run_mktree(opts)
+    }
+    if name == "ls-tree" {
+        return run_ls_tree(opts)
+    }
     if is_known_command(name) {
         return report_not_implemented(name)
     }

@@ -1,0 +1,136 @@
+namespace git_cli
+
+pub struct WorkRepo {
+    pub git_dir: str,
+    pub work_tree: str,
+    pub cwd: str,
+    pub prefix: str,
+}
+
+pub fn open_git_repo(opts: GlobalOptions) -> git_core.Repo needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    match open_repo(opts) {
+        .Some(repo) => repo,
+        .None => fail .Fatal("fatal: not a git repository (or any of the parent directories): .git\n"),
+    }
+}
+
+pub fn open_work_repo(opts: GlobalOptions) -> WorkRepo needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    let repo = open_git_repo(opts)?
+    let work_tree = match repo.work_tree.clone() {
+        .Some(value) => value,
+        .None => fail .Fatal("fatal: this operation must be run in a work tree\n"),
+    }
+    let cwd = real_cwd(opts)
+    let prefix = show_prefix(cwd, work_tree)
+    WorkRepo { git_dir: repo.git_dir, work_tree: work_tree, cwd: cwd, prefix: prefix }
+}
+
+pub fn read_stdin_bytes() -> Vec<u8> needs { std.sys.Stdio } fails { CliError } {
+    let buf = std.bytes.Bytes.new()
+    let n = 1u64
+    while n > 0u64 {
+        n = try { std.sys.Stdio.read_in(mut buf)? } catch { std.sys.IoError { .. } => fail .Failure("error: could not read stdin\n") }
+    }
+    buf.into_vec()
+}
+
+pub fn bytes_to_utf8(raw: [u8], what: str) -> str fails { CliError } {
+    try {
+        std.text.from_utf8_slice(raw)?
+    } catch {
+        std.Malformed { .. } => fail .Fatal("fatal: ${what} is not valid UTF-8\n")
+    }
+}
+
+pub fn parse_repo_mode(text: str) -> Option<u32> {
+    match git_core.parse_mode_octal(text) {
+        .Some(value) => .Some(value),
+        .None => git_core.parse_mode_decimal(text),
+    }
+}
+
+pub fn normalize_spec(raw: str) -> str {
+    let value = raw.clone()
+    while value.starts_with("./") {
+        value = value[2..value.len()].clone()
+    }
+    let normalized = std.path.normalize(value)
+    if normalized == "." {
+        return ""
+    }
+    normalized
+}
+
+pub fn path_matches_spec(path: str, spec: str) -> bool {
+    if spec.len() == 0u64 {
+        return true
+    }
+    path == spec || path.starts_with("${spec}/")
+}
+
+pub fn should_descend_path(path: str, spec: str) -> bool {
+    if spec.len() == 0u64 {
+        return true
+    }
+    path == spec || path.starts_with("${spec}/") || spec.starts_with("${path}/")
+}
+
+pub fn any_spec_matches(path: str, specs: Vec<str>) -> bool {
+    if specs.is_empty() {
+        return true
+    }
+    for spec in specs {
+        if path_matches_spec(path, spec) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn any_spec_descends(path: str, specs: Vec<str>) -> bool {
+    if specs.is_empty() {
+        return true
+    }
+    for spec in specs {
+        if should_descend_path(path, spec) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn index_name_for_path(work_tree: str, cwd: str, input: str) -> Option<str> {
+    let candidate = if std.path.is_abs(input) { input.clone() } else { std.path.join(cwd, input) }
+    let normalized = std.path.normalize(candidate)
+    let rel = relative_path(work_tree, normalized)
+    if rel == "." || rel == ".." || rel.starts_with("../") {
+        return Option.None
+    }
+    Option.Some(rel)
+}
+
+pub fn fatal_git_error(text: str) -> CliError {
+    CliError.Fatal("fatal: ${text}\n")
+}
+
+pub fn index_error(err: git_core.GitError) -> CliError {
+    match err {
+        git_core.GitError.Message(text) => fatal_git_error(text),
+    }
+}
+
+pub fn write_index_or_error(git_dir: str, index: git_core.Index) needs { std.sys.Fs } fails { CliError } {
+    try {
+        git_core.write_index(git_dir, index)?
+    } catch {
+        git_core.GitError.Message(text) => fail fatal_git_error(text)
+    }
+}
+
+pub fn read_index_or_error(git_dir: str) -> git_core.Index needs { std.sys.Fs } fails { CliError } {
+    try {
+        git_core.read_index(git_dir)?
+    } catch {
+        git_core.GitError.Message(text) => fail fatal_git_error(text)
+    }
+}

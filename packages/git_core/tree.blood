@@ -1,0 +1,179 @@
+namespace git_core
+
+pub struct TreeEntry {
+    pub mode: u32,
+    pub name: str,
+    pub oid: str,
+}
+
+priv fn tree_key_cmp(na: str, tree_a: bool, nb: str, tree_b: bool) -> std.Ordering {
+    let common = if na.len() < nb.len() { na.len() } else { nb.len() }
+    let i = 0u64
+    while i < common {
+        let ca = na.byte(i)
+        let cb = nb.byte(i)
+        if ca < cb {
+            return .Less
+        }
+        if ca > cb {
+            return .Greater
+        }
+        i = i + 1u64
+    }
+    let end_a: u8 = if na.len() > common { na.byte(common) } else if tree_a { 47u8 } else { 0u8 }
+    let end_b: u8 = if nb.len() > common { nb.byte(common) } else if tree_b { 47u8 } else { 0u8 }
+    if end_a < end_b {
+        return .Less
+    }
+    if end_a > end_b {
+        return .Greater
+    }
+    .Equal
+}
+
+pub fn sort_tree_entries(mut entries: Vec<TreeEntry>) -> Vec<TreeEntry> {
+    let i = 1u64
+    while i < entries.len() {
+        let j = i
+        while j > 0u64 {
+            let left = tree_key_cmp(entries[j].name, mode_is_tree(entries[j].mode), entries[j - 1].name, mode_is_tree(entries[j - 1].mode))
+            if left is .Less {
+                entries.swap(j, j - 1u64)
+                j = j - 1u64
+            } else {
+                break
+            }
+        }
+        i = i + 1u64
+    }
+    entries.clone()
+}
+
+pub fn parse_tree(data: [u8]) -> Vec<TreeEntry> fails { GitError } {
+    let entries: Vec<TreeEntry> = []
+    let i = 0u64
+    while i < data.len() {
+        let mode_start = i
+        let mode = 0u32
+        while i < data.len() && data[i] != 32u8 {
+            let b = data[i]
+            if b < 48u8 || b > 55u8 {
+                fail .Message("corrupt tree object")
+            }
+            mode = mode * 8u32 + (b - 48u8).to_u32()
+            i = i + 1u64
+        }
+        if i >= data.len() || i == mode_start {
+            fail .Message("corrupt tree object")
+        }
+        i = i + 1u64
+        let name_start = i
+        while i < data.len() && data[i] != 0u8 {
+            i = i + 1u64
+        }
+        if i >= data.len() || i == name_start {
+            fail .Message("corrupt tree object")
+        }
+        let name = try {
+            std.text.from_utf8_slice(data[name_start..i])?
+        } catch {
+            std.Malformed { .. } => fail .Message("corrupt tree object")
+        }
+        i = i + 1u64
+        if i + 20u64 > data.len() {
+            fail .Message("corrupt tree object")
+        }
+        let oid = std.enc.hex_str(data[i..i + 20u64])
+        entries.push(TreeEntry { mode: mode, name: name, oid: oid })
+        i = i + 20u64
+    }
+    entries
+}
+
+pub fn encode_tree(entries: Vec<TreeEntry>) -> Vec<u8> fails { GitError } {
+    let unsorted = entries.clone()
+    let sorted = sort_tree_entries(mut unsorted)
+    let out = std.bytes.Bytes.with_capacity(sorted.len() * 48u64)
+    for entry in sorted {
+        out.push_str(format_mode_octal(entry.mode))
+        out.push_byte(32u8)
+        out.push_str(entry.name)
+        out.push_byte(0u8)
+        if !is_hex_oid(entry.oid) {
+            fail .Message("invalid object id in tree")
+        }
+        let _ = try {
+            out.push_hex_decoded(entry.oid)?;
+            true
+        } catch {
+            std.Malformed { .. } => fail .Message("invalid object id in tree")
+        }
+    }
+    out.into_vec()
+}
+
+pub fn peel_to_tree(git_dir: str, oid: str) -> str needs { std.sys.Fs } fails { GitError } {
+    let current = oid.clone()
+    let depth = 0u64
+    while depth < 8u64 {
+        let obj = read(git_dir, current)?
+        if obj.kind == "tree" {
+            return current
+        }
+        let text = try {
+            std.text.from_utf8_slice(obj.data)?
+        } catch {
+            std.Malformed { .. } => fail .Message("corrupt object header")
+        }
+        let line_end = try {
+            std.text.find(text, "\n")?
+        } catch {
+            std.NotFound { .. } => text.len()
+        }
+        let line = text[0..line_end].clone()
+        let prefix = if obj.kind == "commit" {
+            "tree "
+        } else if obj.kind == "tag" {
+            "object "
+        } else {
+            fail .Message("object '${oid}' is not a tree")
+        }
+        if !line.starts_with(prefix) || line.len() < prefix.len() + 40u64 {
+            fail .Message("object '${oid}' is not a tree")
+        }
+        let next = line[prefix.len()..prefix.len() + 40u64].clone()
+        if !is_hex_oid(next) {
+            fail .Message("object '${oid}' is not a tree")
+        }
+        current = next
+        depth = depth + 1u64
+    }
+    fail .Message("object '${oid}' is not a tree")
+}
+
+pub fn read_tree(git_dir: str, oid: str) -> Vec<TreeEntry> needs { std.sys.Fs } fails { GitError } {
+    let obj = read(git_dir, oid)?
+    if obj.kind != "tree" {
+        fail .Message("object '${oid}' is not a tree")
+    }
+    parse_tree(obj.data)?
+}
+
+fn flatten_tree_into(git_dir: str, tree_oid: str, prefix: str, mut out: Vec<IndexEntry>) needs { std.sys.Fs } fails { GitError } {
+    let entries = read_tree(git_dir, tree_oid)?
+    for entry in entries {
+        let path = "${prefix}${entry.name}"
+        if mode_is_tree(entry.mode) {
+            flatten_tree_into(git_dir, entry.oid, "${path}/", mut out)?
+        } else {
+            out.push(zero_stat_entry(path, entry.oid, entry.mode, 0u8))
+        }
+    }
+}
+
+pub fn flatten_tree(git_dir: str, tree_oid: str) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
+    let out: Vec<IndexEntry> = []
+    flatten_tree_into(git_dir, tree_oid, "", mut out)?
+    let sorted = out
+    sort_index_entries(mut sorted)
+}

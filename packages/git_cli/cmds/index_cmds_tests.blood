@@ -1,0 +1,233 @@
+namespace git_cli
+
+priv fn index_cli_args(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+priv fn index_cli_clear() needs { std.sys.Stdio.CaptureControl } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+}
+
+priv fn index_cli_setup_worktree() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { std.Malformed, std.sys.IoError } {
+    assert run_in(index_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+    std.sys.Fs.make_dir_all("/repo/foo/deep")?
+    std.sys.Fs.write("/repo/a.txt", b"hello\n")?
+    std.sys.Fs.write("/repo/foo.bar", b"fb\n")?
+    std.sys.Fs.write("/repo/foo/x", b"x\n")?
+    std.sys.Fs.write("/repo/foo/deep/y", b"yy\n")?
+    std.sys.Fs.write("/repo/z.txt", b"z\n")?
+    index_cli_clear()
+    assert run_in(index_cli_args(["-C", "/repo", "update-index", "--add", "a.txt", "foo.bar", "foo/x", "foo/deep/y", "z.txt"]), "/work") == 0
+    assert std.sys.Stdio.Capture.stdout_text()? == ""
+    assert std.sys.Stdio.Capture.stderr_text()? == ""
+}
+
+test "ls-files and update-index stage cacheinfo index-info chmod and remove" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        index_cli_setup_worktree()?
+        let oid = "ce013625030ba8dba906f756967f9e9ca394464a"
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-files", "-s", "-z"]), "/work") == 0
+        let staged = std.sys.Stdio.Capture.stdout_text()?
+        assert staged == "100644 ${oid} 0\ta.txt\x00100644 a188663c2ba9d898d169464cdacbbc5c1528f635 0\tfoo.bar\x00100644 6baf3dd9220eddda0eeac88b638208695db43e5c 0\tfoo/deep/y\x00100644 587be6b4c3f93f93c489c0111bba5596147a26cb 0\tfoo/x\x00100644 b68025345d5301abad4d9ec9166f455243a0d746 0\tz.txt\x00"
+
+        index_cli_clear()
+        assert run_in(index_cli_args(["ls-files"]), "/repo/foo") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "deep/y\nx\n"
+        index_cli_clear()
+        assert run_in(index_cli_args(["ls-files", "--full-name"]), "/repo/foo") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "foo/deep/y\nfoo/x\n"
+        index_cli_clear()
+        assert run_in(index_cli_args(["ls-files", "-s", "x"]), "/repo/foo") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "100644 587be6b4c3f93f93c489c0111bba5596147a26cb 0\tx\n"
+
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "update-index", "--chmod=+x", "foo/x"]), "/work") == 0
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-files", "-s", "foo/x"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "100755 587be6b4c3f93f93c489c0111bba5596147a26cb 0\tfoo/x\n"
+        assert run_in(index_cli_args(["-C", "/repo", "update-index", "--chmod=-x", "foo/x"]), "/work") == 0
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-files", "-s", "foo/x"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "100644 587be6b4c3f93f93c489c0111bba5596147a26cb 0\tfoo/x\n"
+
+        assert run_in(index_cli_args(["-C", "/repo", "update-index", "--add", "--cacheinfo", "100644,${oid},cached.txt"]), "/work") == 0
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-files", "-s", "cached.txt"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "100644 ${oid} 0\tcached.txt\n"
+
+        std.sys.Stdio.Capture.feed_text("100644 ${oid}\tinfo.txt\n0 0000000000000000000000000000000000000000\tfoo.bar\n")
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "update-index", "--index-info"]), "/work") == 0
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-files"]), "/work") == 0
+        let listed = std.sys.Stdio.Capture.stdout_text()?
+        assert listed.contains("info.txt\n")
+        assert !listed.contains("foo.bar\n")
+
+        assert run_in(index_cli_args(["-C", "/repo", "update-index", "--remove", "info.txt"]), "/work") == 0
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-files"]), "/work") == 0
+        assert !std.sys.Stdio.Capture.stdout_text()?.contains("info.txt")
+
+        std.sys.Fs.write("/repo/untracked.txt", b"u\n")?
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "update-index", "untracked.txt"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "error: untracked.txt: cannot add to the index - missing --add option?\nfatal: Unable to process path untracked.txt\n"
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "update-index", "missing.txt"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "error: missing.txt: does not exist and --remove not passed\nfatal: Unable to process path missing.txt\n"
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "update-index", "--cacheinfo", "100644", "1111111111111111111111111111111111111111", "new.txt"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "error: new.txt: cannot add to the index - missing --add option?\nfatal: git update-index: --cacheinfo cannot add new.txt\n"
+    }
+}
+
+test "write-tree read-tree mktree and ls-tree match stock tree output" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        index_cli_setup_worktree()?
+        let root = "4b72e3232f431cdd8bc92739144193928e3412aa"
+        let oid = "ce013625030ba8dba906f756967f9e9ca394464a"
+        let foo_tree = "64227c473d5a9d1191bafb5a088f50563419f74e"
+        let deep_tree = "ba5556683791c6c5a85900eef874b166cd0d2521"
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "write-tree"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "${root}\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-files", "-s"]), "/work") == 0
+        let before = std.sys.Stdio.Capture.stdout_text()?
+        std.sys.Fs.remove("/repo/.git/index")?
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "read-tree", root.clone()]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-files", "-s"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == before
+
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-tree", root.clone()]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "100644 blob ${oid}\ta.txt\n100644 blob a188663c2ba9d898d169464cdacbbc5c1528f635\tfoo.bar\n040000 tree ${foo_tree}\tfoo\n100644 blob b68025345d5301abad4d9ec9166f455243a0d746\tz.txt\n"
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-tree", "-r", "-t", root.clone()]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "100644 blob ${oid}\ta.txt\n100644 blob a188663c2ba9d898d169464cdacbbc5c1528f635\tfoo.bar\n040000 tree ${foo_tree}\tfoo\n040000 tree ${deep_tree}\tfoo/deep\n100644 blob 6baf3dd9220eddda0eeac88b638208695db43e5c\tfoo/deep/y\n100644 blob 587be6b4c3f93f93c489c0111bba5596147a26cb\tfoo/x\n100644 blob b68025345d5301abad4d9ec9166f455243a0d746\tz.txt\n"
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-tree", "-d", root.clone()]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "040000 tree ${foo_tree}\tfoo\n"
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-tree", "--name-only", "-r", root.clone()]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "a.txt\nfoo.bar\nfoo/deep/y\nfoo/x\nz.txt\n"
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-tree", "-l", root.clone()]), "/work") == 0
+        let long = std.sys.Stdio.Capture.stdout_text()?
+        assert long.contains("100644 blob ${oid}")
+        assert long.contains("6\ta.txt\n")
+        assert long.contains("100644 blob a188663c2ba9d898d169464cdacbbc5c1528f635")
+        assert long.contains("3\tfoo.bar\n")
+        assert long.contains("040000 tree ${foo_tree}")
+        assert long.contains("-\tfoo\n")
+
+        index_cli_clear()
+        assert run_in(index_cli_args(["ls-tree", "-r", "-t", root.clone()]), "/repo/foo") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "040000 tree ${foo_tree}\t./\n040000 tree ${deep_tree}\tdeep\n100644 blob 6baf3dd9220eddda0eeac88b638208695db43e5c\tdeep/y\n100644 blob 587be6b4c3f93f93c489c0111bba5596147a26cb\tx\n"
+        index_cli_clear()
+        assert run_in(index_cli_args(["ls-tree", root.clone(), ".."]), "/repo/foo") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "100644 blob ${oid}\t../a.txt\n100644 blob a188663c2ba9d898d169464cdacbbc5c1528f635\t../foo.bar\n040000 tree ${foo_tree}\t./\n100644 blob b68025345d5301abad4d9ec9166f455243a0d746\t../z.txt\n"
+
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-tree", "--long", "--name-only", root.clone()]), "/work") == 129
+        assert std.sys.Stdio.Capture.stderr_text()? == "error: options '--name-only' and '--long' cannot be used together\n"
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-tree", "-l", "--name-only", root.clone()]), "/work") == 129
+        assert std.sys.Stdio.Capture.stderr_text()? == "error: options '--name-only' and '-l' cannot be used together\n"
+
+        std.sys.Stdio.Capture.feed_text("100644 blob ${oid}\ta.txt\n100644 blob a188663c2ba9d898d169464cdacbbc5c1528f635\tfoo.bar\n040000 tree ${foo_tree}\tfoo\n100644 blob b68025345d5301abad4d9ec9166f455243a0d746\tz.txt\n")
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "mktree"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "${root}\n"
+    }
+}
+
+test "corrupt truncated unmerged refresh and invalid write-tree errors match stock" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        index_cli_setup_worktree()?
+        let oid = "ce013625030ba8dba906f756967f9e9ca394464a"
+
+        let clean = git_core.read_index("/repo/.git")?
+        let stale_entry = clean.entries[0].clone()
+        stale_entry.file_size = 0u32
+        stale_entry.mtime_sec = 0u32
+        stale_entry.mtime_nsec = 0u32
+        git_core.write_index("/repo/.git", git_core.Index { version: 2u32, entries: [stale_entry] })?
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "update-index", "--refresh"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        let refreshed = git_core.read_index("/repo/.git")?
+        assert refreshed.entries.len() == 1u64
+        assert refreshed.entries[0].file_size == 6u32
+        assert refreshed.entries[0].oid == oid
+
+        let racy_entry = refreshed.entries[0].clone()
+        racy_entry.mtime_sec = 4000000000u32
+        git_core.write_index("/repo/.git", git_core.Index { version: 2u32, entries: [racy_entry] })?
+        std.sys.Fs.write("/repo/a.txt", b"changed\n")?
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "update-index", "--refresh"]), "/work") == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == "a.txt: needs update\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-files", "-s", "a.txt"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "100644 ${oid} 0\ta.txt\n"
+
+        let raw = std.sys.Fs.read("/repo/.git/index")?
+        let last = raw.len() - 1u64
+        raw[last] = raw[last] ^ 1u8
+        std.sys.Fs.write("/repo/.git/index", raw)?
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-files"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "fatal: index checksum mismatch\n"
+
+        let body = std.bytes.Bytes.new()
+        body.push_str("DIRC")
+        body.push_u32_be(2u32)
+        body.push_u32_be(1u32)
+        let i = 0u64
+        while i < 10u64 {
+            body.push_byte(0u8)
+            i = i + 1u64
+        }
+        let bytes = body.into_vec()
+        let digest = std.crypto.sha1(bytes)
+        let full = std.bytes.Bytes.from_vec(bytes)
+        let j = 0u64
+        while j < 20u64 {
+            full.push_byte(digest[j])
+            j = j + 1u64
+        }
+        std.sys.Fs.write("/repo/.git/index", full.into_vec())?
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "ls-files"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "fatal: truncated index entry\n"
+
+        std.sys.Fs.remove("/repo/.git/index")?
+        std.sys.Stdio.Capture.feed_text("100644 ${oid} 1\tconflict.txt\n100644 ${oid} 2\tconflict.txt\n100644 ${oid} 3\tconflict.txt\n")
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "update-index", "--index-info"]), "/work") == 0
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "write-tree"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "conflict.txt: unmerged (${oid})\nconflict.txt: unmerged (${oid})\nconflict.txt: unmerged (${oid})\nfatal: git-write-tree: error building trees\n"
+
+        std.sys.Fs.remove("/repo/.git/index")?
+        assert run_in(index_cli_args(["-C", "/repo", "update-index", "--add", "--cacheinfo", "100644", "1111111111111111111111111111111111111111", "z.txt"]), "/work") == 0
+        index_cli_clear()
+        assert run_in(index_cli_args(["-C", "/repo", "write-tree"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "error: invalid object 100644 1111111111111111111111111111111111111111 for 'z.txt'\nfatal: git-write-tree: error building trees\n"
+    }
+}
