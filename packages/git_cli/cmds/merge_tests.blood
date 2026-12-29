@@ -1,0 +1,201 @@
+namespace git_cli
+
+priv fn merge_test_args(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { out.push(item.clone()) }
+    out
+}
+
+priv fn merge_test_env() needs { std.sys.Env.TestControl, std.sys.Net } {
+    std.sys.Env.Test.set("HOME", "/home/tester")
+    std.sys.Env.Test.set("USER", "tester")
+    std.sys.Env.Test.set("GIT_CONFIG_NOSYSTEM", "1")
+    std.sys.Env.Test.set("GIT_AUTHOR_NAME", "bench")
+    std.sys.Env.Test.set("GIT_AUTHOR_EMAIL", "bench@example.com")
+    std.sys.Env.Test.set("GIT_COMMITTER_NAME", "bench")
+    std.sys.Env.Test.set("GIT_COMMITTER_EMAIL", "bench@example.com")
+    std.sys.Env.Test.set("GIT_AUTHOR_DATE", "2026-01-01T00:00:00+0000")
+    std.sys.Env.Test.set("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+0000")
+}
+
+priv fn merge_test_clear() needs { std.sys.Stdio.CaptureControl, std.sys.Net } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+}
+
+priv fn merge_test_setup_repo() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+    merge_test_env()
+    merge_test_clear()
+    assert run_in(merge_test_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+    std.sys.Fs.write("/repo/f.txt", b"a\nb\nc\n")?
+    merge_test_clear()
+    assert run_in(merge_test_args(["-C", "/repo", "add", "f.txt"]), "/work") == 0
+    merge_test_clear()
+    assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "base"]), "/work") == 0
+    merge_test_clear()
+}
+
+test "merge-file writes stdout and in-place conflict markers" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_env()
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.write("/work/ours.txt", b"a\nZ\nc\n")?
+        std.sys.Fs.write("/work/base.txt", b"a\nb\nc\n")?
+        std.sys.Fs.write("/work/theirs.txt", b"a\nB\nc\n")?
+        merge_test_clear()
+        let rc = run_in(merge_test_args(["merge-file", "-p", "--diff3", "-L", "mine", "-L", "orig", "-L", "your", "/work/ours.txt", "/work/base.txt", "/work/theirs.txt"]), "/work")
+        assert rc == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == "a\n<<<<<<< mine\nZ\n||||||| orig\nb\n=======\nB\n>>>>>>> your\nc\n"
+        merge_test_clear()
+        assert run_in(merge_test_args(["merge-file", "--ours", "/work/ours.txt", "/work/base.txt", "/work/theirs.txt"]), "/work") == 0
+        let after = std.text.from_utf8_slice(std.sys.Fs.read("/work/ours.txt")?)? 
+        assert after == "a\nZ\nc\n"
+    }
+}
+
+test "merge fast-forwards and creates two-parent clean merge commit" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_setup_repo()?
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "topic"]), "/work") == 0
+        merge_test_clear()
+        std.sys.Fs.write("/repo/f.txt", b"A\nb\nc\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "f.txt"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "topic change"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "merge", "topic"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("Fast-forward")
+        let content = std.text.from_utf8_slice(std.sys.Fs.read("/repo/f.txt")?)? 
+        assert content == "A\nb\nc\n"
+        let head = std.text.from_utf8_slice(std.sys.Fs.read("/repo/.git/HEAD")?)? 
+        assert head == "ref: refs/heads/main\n"
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "side", "HEAD~1"]), "/work") == 0
+        merge_test_clear()
+        std.sys.Fs.write("/repo/g.txt", b"side\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "g.txt"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "side"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "merge", "side"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("Merge made by the 'ort' strategy.")
+        assert std.sys.Fs.exists("/repo/.git/MERGE_HEAD")? == false
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "log", "-1", "--format=%s"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.trim() == "Merge branch 'side'"
+    }
+}
+
+test "merge records conflicts and abort restores original head" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_setup_repo()?
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "topic"]), "/work") == 0
+        merge_test_clear()
+        std.sys.Fs.write("/repo/f.txt", b"a\nB\nc\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "f.txt"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "top"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        merge_test_clear()
+        std.sys.Fs.write("/repo/f.txt", b"a\nZ\nc\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "f.txt"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "bottom"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "merge", "topic"]), "/work") == 1
+        assert std.sys.Fs.exists("/repo/.git/MERGE_HEAD")?
+        let marker = std.text.from_utf8_slice(std.sys.Fs.read("/repo/f.txt")?)? 
+        assert marker.contains("<<<<<<< HEAD\nZ\n=======\nB\n>>>>>>> topic\n")
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "merge", "--abort"]), "/work") == 0
+        assert std.sys.Fs.exists("/repo/.git/MERGE_HEAD")? == false
+        let restored = std.text.from_utf8_slice(std.sys.Fs.read("/repo/f.txt")?)? 
+        assert restored == "a\nZ\nc\n"
+    }
+}
+
+test "rebase applies a clean feature chain and preserves unrelated files" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_setup_repo()?
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "feat"]), "/work") == 0
+        merge_test_clear()
+        std.sys.Fs.write("/repo/f.txt", b"A\nb\nc\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "f.txt"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "one"]), "/work") == 0
+        merge_test_clear()
+        std.sys.Fs.write("/repo/g.txt", b"x\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "g.txt"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "two"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        merge_test_clear()
+        std.sys.Fs.write("/repo/h.txt", b"m\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "h.txt"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "main change"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "feat"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "rebase", "main"]), "/work") == 0
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("Rebasing (1/2)") && err.contains("Rebasing (2/2)")
+        assert err.contains("Successfully rebased and updated refs/heads/feat.")
+        let f = std.text.from_utf8_slice(std.sys.Fs.read("/repo/f.txt")?)? 
+        assert f == "A\nb\nc\n"
+        let g = std.text.from_utf8_slice(std.sys.Fs.read("/repo/g.txt")?)? 
+        assert g == "x\n"
+        let h = std.text.from_utf8_slice(std.sys.Fs.read("/repo/h.txt")?)? 
+        assert h == "m\n"
+        let head = std.text.from_utf8_slice(std.sys.Fs.read("/repo/.git/HEAD")?)? 
+        assert head == "ref: refs/heads/feat\n"
+    }
+}
+
+test "rebase conflict stops with stages and continue finishes cleanly" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_setup_repo()?
+        std.sys.Env.Test.set("GIT_EDITOR", "true")
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "feat"]), "/work") == 0
+        merge_test_clear()
+        std.sys.Fs.write("/repo/f.txt", b"one\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "f.txt"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "one"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        merge_test_clear()
+        std.sys.Fs.write("/repo/f.txt", b"main\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "f.txt"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "main"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "feat"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "rebase", "main"]), "/work") == 1
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("error: could not apply")
+        assert err.contains("Could not apply")
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("CONFLICT (content): Merge conflict in f.txt")
+        assert std.sys.Fs.exists("/repo/.git/rebase-merge/stopped-sha")? == true
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "status", "--short"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("UU f.txt")
+        merge_test_clear()
+        std.sys.Fs.write("/repo/f.txt", b"resolved\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "f.txt"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "rebase", "--continue"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("[detached HEAD ")
+        let f = std.text.from_utf8_slice(std.sys.Fs.read("/repo/f.txt")?)? 
+        assert f == "resolved\n"
+        let head = std.text.from_utf8_slice(std.sys.Fs.read("/repo/.git/HEAD")?)? 
+        assert head == "ref: refs/heads/feat\n"
+    }
+}

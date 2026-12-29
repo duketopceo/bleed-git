@@ -29,18 +29,19 @@ pub fn checkout_flatten(git_dir: str, tree: Option<str>) -> Vec<IndexEntry> need
     }
 }
 
-pub fn checkout_safety_error(git_dir: str, work_tree: str, current_tree: Option<str>, target_tree: str) -> Option<str> needs { std.sys.Fs } {
-    let current = checkout_flatten(git_dir, current_tree)
-    let target = checkout_flatten(git_dir, Option.Some(target_tree.clone()))
-    let index_now = try { read_index(git_dir)? } catch { GitError.Message(_) => empty_index() }
+priv fn checkout_safety_entries(work_tree: str, current: Vec<IndexEntry>, target: Vec<IndexEntry>, index_entries: Vec<IndexEntry>) -> Option<str> needs { std.sys.Fs } {
     let conflicts: Vec<str> = []
+    let ci = 0u64
+    let ii = 0u64
     for target_entry in target.clone() {
-        let was = checkout_find(current, target_entry.name)
-        let now = checkout_find(index_now.entries, target_entry.name)
-        match was {
+        while ci < current.len() && current[ci].name < target_entry.name { ci = ci + 1u64 }
+        while ii < index_entries.len() && index_entries[ii].name < target_entry.name { ii = ii + 1u64 }
+        let was_opt: Option<IndexEntry> = if ci < current.len() && current[ci].name == target_entry.name { Option.Some(current[ci].clone()) } else { Option.None }
+        let now_opt: Option<IndexEntry> = if ii < index_entries.len() && index_entries[ii].name == target_entry.name { Option.Some(index_entries[ii].clone()) } else { Option.None }
+        match was_opt {
             .Some(old_entry) => {
                 if !checkout_same(old_entry, target_entry) {
-                    match now {
+                    match now_opt {
                         .Some(idx_entry) => {
                             if !checkout_same(idx_entry, old_entry) {
                                 conflicts.push(target_entry.name.clone())
@@ -54,21 +55,24 @@ pub fn checkout_safety_error(git_dir: str, work_tree: str, current_tree: Option<
             }
             .None => {
                 let abs = std.path.join(work_tree, target_entry.name)
-                if checkout_exists(abs) && !(checkout_find(index_now.entries, target_entry.name) is .Some(_)) {
+                if checkout_exists(abs) && !(match now_opt { .Some(_) => true, .None => false }) {
                     conflicts.push(target_entry.name.clone())
                 }
             }
         }
     }
+    let ti = 0u64
+    let ii2 = 0u64
     for old_entry in current.clone() {
-        if checkout_find(target, old_entry.name) is .None {
-            match checkout_find(index_now.entries, old_entry.name) {
-                .Some(idx_entry) => {
-                    if !checkout_same(idx_entry, old_entry) || worktree_entry_modified(work_tree, idx_entry) {
-                        conflicts.push(old_entry.name.clone())
-                    }
+        while ti < target.len() && target[ti].name < old_entry.name { ti = ti + 1u64 }
+        while ii2 < index_entries.len() && index_entries[ii2].name < old_entry.name { ii2 = ii2 + 1u64 }
+        let in_target = ti < target.len() && target[ti].name == old_entry.name
+        if !in_target {
+            if ii2 < index_entries.len() && index_entries[ii2].name == old_entry.name {
+                let idx_entry = index_entries[ii2].clone()
+                if !checkout_same(idx_entry, old_entry) || worktree_entry_modified(work_tree, idx_entry) {
+                    conflicts.push(old_entry.name.clone())
                 }
-                .None => (),
             }
         }
     }
@@ -84,6 +88,13 @@ pub fn checkout_safety_error(git_dir: str, work_tree: str, current_tree: Option<
         }
     }
     Option.Some("Your local changes to the following files would be overwritten by checkout:\n${names}Please commit your changes or stash them before you switch branches.")
+}
+
+pub fn checkout_safety_error(git_dir: str, work_tree: str, current_tree: Option<str>, target_tree: str) -> Option<str> needs { std.sys.Fs } {
+    let current = checkout_flatten(git_dir, current_tree)
+    let target = checkout_flatten(git_dir, Option.Some(target_tree.clone()))
+    let index_now = try { read_index(git_dir)? } catch { GitError.Message(_) => empty_index() }
+    checkout_safety_entries(work_tree, current, target, index_now.entries)
 }
 
 fn checkout_remove_path(abs: str) needs { std.sys.Fs } {
@@ -193,21 +204,44 @@ fn checkout_apply_tree_body(git_dir: str, work_tree: str, current_tree: Option<s
     let has_store = store.packs.len() > 0u64
     let current = if fresh { [] } else { checkout_flatten(git_dir, current_tree) }
     let target = try { checkout_flatten_store(git_dir, store, has_store, fast_fd, target_tree)? } catch { GitError.Message(text) => fail .Message(text) }
+    let old_index_entries = try { read_index(git_dir)? } catch { GitError.Message(_) => empty_index() }
     if !force && !fresh {
-        match checkout_safety_error(git_dir, work_tree, current_tree, target_tree) {
+        match checkout_safety_entries(work_tree, current.clone(), target.clone(), old_index_entries.entries.clone()) {
             .Some(message) => fail .Message(message),
             .None => (),
         }
     }
+    let target_scan = 0u64
     for old_entry in current.clone() {
-        if checkout_find(target, old_entry.name) is .None {
+        while target_scan < target.len() && target[target_scan].name < old_entry.name {
+            target_scan = target_scan + 1u64
+        }
+        let still_present = target_scan < target.len() && target[target_scan].name == old_entry.name
+        if !still_present {
             let abs = std.path.join(work_tree, old_entry.name)
             checkout_remove_path(abs)
         }
     }
     let updated: Vec<IndexEntry> = []
     let last_parent = ""
+    let current_scan = 0u64
+    let index_scan = 0u64
     for entry in target.clone() {
+        while current_scan < current.len() && current[current_scan].name < entry.name {
+            current_scan = current_scan + 1u64
+        }
+        while index_scan < old_index_entries.entries.len() && old_index_entries.entries[index_scan].name < entry.name {
+            index_scan = index_scan + 1u64
+        }
+        let same_current = current_scan < current.len() && current[current_scan].name == entry.name && checkout_same(current[current_scan].clone(), entry.clone())
+        if !fresh && same_current {
+            if index_scan < old_index_entries.entries.len() && old_index_entries.entries[index_scan].name == entry.name && checkout_same(old_index_entries.entries[index_scan].clone(), entry.clone()) {
+                updated.push(old_index_entries.entries[index_scan].clone())
+            } else {
+                updated.push(entry.clone())
+            }
+            continue
+        }
         let abs = std.path.join(work_tree, entry.name)
         if mode_is_gitlink(entry.mode) {
             try { std.sys.Fs.make_dir_all(abs)? } catch { std.sys.IoError { .. } => fail .Message("could not create directory '${abs}'") }

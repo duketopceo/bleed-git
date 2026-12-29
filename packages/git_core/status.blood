@@ -398,10 +398,48 @@ fn scan_worktree_dir(work_tree: str, stage0: Vec<IndexEntry>, opts: StatusOption
     }
 }
 
+pub fn is_unmerged_code(x: u8, y: u8) -> bool {
+    (x == 85u8 && y == 85u8) || (x == 65u8 && y == 65u8) || (x == 65u8 && y == 85u8) || (x == 85u8 && y == 65u8) || (x == 68u8 && y == 68u8) || (x == 68u8 && y == 85u8) || (x == 85u8 && y == 68u8)
+}
+
+fn compute_unmerged_entries(entries: Vec<IndexEntry>, pathspec: Vec<PathspecItem>) -> Vec<StatusEntry> {
+    let out: Vec<StatusEntry> = []
+    let i = 0u64
+    while i < entries.len() {
+        let name = entries[i].name.clone()
+        if entry_stage(entries[i].clone()) == 0u8 {
+            i = i + 1u64
+            continue
+        }
+        let mut_bits = 0u8
+        let mut_count = 0u8
+        while i < entries.len() && entries[i].name == name {
+            let st = entry_stage(entries[i].clone())
+            if st == 1u8 { mut_bits = mut_bits | 1u8 }
+            else if st == 2u8 { mut_bits = mut_bits | 2u8 }
+            else if st == 3u8 { mut_bits = mut_bits | 4u8 }
+            mut_count = mut_count + 1u8
+            i = i + 1u64
+        }
+        if mut_count > 0u8 && pathspec_selected(name.clone(), pathspec) {
+            let code = match mut_bits {
+                2u8 => (65u8, 85u8),
+                4u8 => (85u8, 65u8),
+                6u8 => (65u8, 65u8),
+                3u8 => (85u8, 68u8),
+                5u8 => (68u8, 85u8),
+                _ => (85u8, 85u8),
+            }
+            out.push(StatusEntry { x: code.0, y: code.1, path: name.clone(), orig_path: "" })
+        }
+    }
+    out
+}
+
 pub fn compute_status(git_dir: str, work_tree: str, options: StatusOptions) -> StatusResult needs { std.sys.Fs, std.sys.Env } fails { GitError } {
     let index = read_index(git_dir)?
     let stage0: Vec<IndexEntry> = []
-    for entry in index.entries {
+    for entry in index.entries.clone() {
         if entry_stage(entry) == 0u8 {
             stage0.push(entry.clone())
         }
@@ -416,11 +454,21 @@ pub fn compute_status(git_dir: str, work_tree: str, options: StatusOptions) -> S
     }
     let head_ref: Option<str> = try { read_symbolic_ref(git_dir, "HEAD")? } catch { GitError.Message(_) => Option.None }
     let index_mtime = index_mtime(git_dir)
-    let tracked = compare_staged(git_dir, work_tree, head_entries, stage0, index_mtime, options.pathspec)
+    let unmerged = compute_unmerged_entries(index.entries.clone(), options.pathspec.clone())
+    let tracked_head: Vec<IndexEntry> = []
+    for h in head_entries.clone() {
+        let skip_h = false
+        for u in unmerged.clone() { if u.path == h.name { skip_h = true } }
+        if !skip_h { tracked_head.push(h.clone()) }
+    }
+    let tracked = compare_staged(git_dir, work_tree, tracked_head, stage0, index_mtime, options.pathspec)
     let base_rules = load_base_ignore(git_dir, work_tree, global_excludes_path(git_dir))
-    let scanned = scan_worktree_dir(work_tree, stage0, options, base_rules)
+    let scanned = scan_worktree_dir(work_tree, index.entries.clone(), options, base_rules)
     let all: Vec<StatusEntry> = []
     for entry in tracked {
+        all.push(entry.clone())
+    }
+    for entry in unmerged {
         all.push(entry.clone())
     }
     for entry in scanned.entries {

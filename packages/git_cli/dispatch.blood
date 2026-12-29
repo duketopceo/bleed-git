@@ -145,6 +145,21 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "merge-base" {
         return run_merge_base(opts)
     }
+    if name == "merge" {
+        return run_merge(opts)
+    }
+    if name == "merge-file" {
+        return run_merge_file(opts)
+    }
+    if name == "cherry-pick" {
+        return run_cherry_pick(opts)
+    }
+    if name == "revert" {
+        return run_revert(opts)
+    }
+    if name == "rebase" {
+        return run_rebase(opts)
+    }
     if name == "show-branch" {
         return run_show_branch(opts)
     }

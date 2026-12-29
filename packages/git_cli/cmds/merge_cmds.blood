@@ -1,0 +1,74 @@
+namespace git_cli
+
+priv fn merge_file_usage() -> str {
+    "usage: git merge-file [<options>] [-L <name1> [-L <orig> [-L <name2>]]] <file1> <orig-file> <file2>\n"
+}
+
+priv fn merge_file_read(path: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return Option.None }
+    try { Option.Some(std.text.from_utf8_slice(raw)?) } catch { std.Malformed { .. } => Option.None }
+}
+
+pub fn run_merge_file(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let to_stdout = false
+    let diff3 = false
+    let quiet = false
+    let prefer = 0u8
+    let labels: Vec<str> = []
+    let files: Vec<str> = []
+    let args = opts.command_args.clone()
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "-p" || arg == "--stdout" { to_stdout = true }
+        else if arg == "--no-stdout" { to_stdout = false }
+        else if arg == "--diff3" { diff3 = true }
+        else if arg == "--no-diff3" { diff3 = false }
+        else if arg == "--ours" { prefer = 1u8 }
+        else if arg == "--theirs" { prefer = 2u8 }
+        else if arg == "--union" { prefer = 3u8 }
+        else if arg == "-q" || arg == "--quiet" { quiet = true }
+        else if arg == "--no-quiet" { quiet = false }
+        else if arg == "-L" || arg == "--label" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `L' requires a value\n"); return 129 }
+            labels.push(args[i].clone())
+        } else if arg.starts_with("-L") && arg.len() > 2u64 {
+            labels.push(arg[2..arg.len()].clone())
+        } else if arg == "-h" || arg == "--help" {
+            write_stderr(merge_file_usage())
+            return 129
+        } else if arg.starts_with("-") {
+            write_stderr("error: unknown option `${arg}'\n${merge_file_usage()}")
+            return 129
+        } else {
+            files.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    if files.len() != 3u64 {
+        write_stderr(merge_file_usage())
+        return 129
+    }
+    let ours_path = files[0].clone()
+    let base_path = files[1].clone()
+    let theirs_path = files[2].clone()
+    let ours = match merge_file_read(ours_path.clone()) { .Some(v) => v.clone(), .None => { write_stderr("error: Could not open ${ours_path}\n"); return 255 } }
+    let base = match merge_file_read(base_path.clone()) { .Some(v) => v.clone(), .None => { write_stderr("error: Could not open ${base_path}\n"); return 255 } }
+    let theirs = match merge_file_read(theirs_path.clone()) { .Some(v) => v.clone(), .None => { write_stderr("error: Could not open ${theirs_path}\n"); return 255 } }
+    let ol = ours_path.clone()
+    if labels.len() >= 1u64 { ol = labels[0].clone() }
+    let bl = base_path.clone()
+    if labels.len() >= 2u64 { bl = labels[1].clone() }
+    let tl = theirs_path.clone()
+    if labels.len() >= 3u64 { tl = labels[2].clone() }
+    let result = git_core.merge_text3(base, ours, theirs, ol, bl, tl, diff3, prefer)
+    if to_stdout {
+        write_stdout(result.text.clone())
+    } else {
+        try { std.sys.Fs.write(ours_path.clone(), std.bytes.of_str(result.text.clone()))? } catch { std.sys.IoError { .. } => { write_stderr("error: Could not write ${ours_path}\n"); return 255 } }
+    }
+    let _ = quiet
+    let count = if result.conflicts > 127u64 { 127u64 } else { result.conflicts }
+    count.to_u8()
+}

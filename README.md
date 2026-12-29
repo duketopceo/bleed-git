@@ -5,6 +5,13 @@ built with Blood 0.0.23 and no FFI, shims, or shelling out.
 
 ## Status
 
+U12 core is in the working tree: three-way merge, `merge-file`, non-interactive rebase, `cherry-pick`, and `revert`.
+
+- Clean rebase matches stock stdout, stderr, exit code, rebased OIDs, parent chain, worktree, index, and HEAD attachment. `--onto`, conflicts, `--continue`, `--abort`, and `--skip` match stock on linear fixtures.
+- Clean merge, fast-forward, conflict state, abort, and continue match stock on tested fixtures.
+- Unmerged status codes now appear without a false staged deletion alongside `UU`.
+- Known U12 core limits: octopus and recursive criss-cross merges, rename and modify/delete conflict edge cases, positional rebase branch selection, `stash`, `pull`, `apply`, `am`, `format-patch`, `mailinfo`, `mailsplit`, `patch-id`, `fmt-merge-msg`, `interpret-trailers`, `rerere`, `cherry`, and remaining merge helper commands stay deferred.
+
 U11 implements local and smart HTTP push, `receive-pack`, `send-pack`, `http-backend`, `update-server-info`, and `url-parse`.
 
 - `push` updates local bare repositories and smart HTTP remotes with refspecs, forced updates, deletions, `--tags`, fast-forward checks, `report-status`, tracking reflogs, and non-bare checked-out branch refusal.
@@ -55,7 +62,7 @@ peak-RSS gate against the stock baseline. See `bench/results/u7-blood.json`.
 U6 remains in place: worktree porcelain, ignore matching, and pathspecs.
 
 - Ignore rules: `**`, negation, trailing slash, anchoring, per-directory `.gitignore`, global excludes, and `.git/info/exclude` precedence.
-- `status`: XY codes for added, modified, deleted, renamed, copied, and type-changed paths; untracked and ignored entries; `--porcelain`, `--short`, `--long`, `-b`/`--branch`, `--untracked-files`, `--ignored`, `-z`, and pathspecs. Unmerged codes wait for U12.
+- `status`: XY codes for added, modified, deleted, renamed, copied, and type-changed paths; untracked and ignored entries; `--porcelain`, `--short`, `--long`, `-b`/`--branch`, `--untracked-files`, `--ignored`, `-z`, and pathspecs. Unmerged codes are implemented for U12 core merge and replay conflicts.
 - `add`/`stage`: `-A`, `-u`, `-f`, `-n`, `-v`, ignore-removal flags, and ignored-path refusal.
 - `rm`: `-r`, `--cached`, `-f` refusal for modified files, dry-run, quiet, and `--ignore-unmatch`.
 - `mv`: tracked and untracked sources with force, dry-run, verbose, and skip-errors.

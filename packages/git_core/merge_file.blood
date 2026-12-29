@@ -1,0 +1,176 @@
+namespace git_core
+
+pub struct LineEdit {
+    pub start: u64
+    pub end: u64
+    pub repl: Vec<str>
+}
+
+pub struct MergeFileResult {
+    pub text: str
+    pub conflicts: u64
+}
+
+fn line_edits(base: Vec<str>, side: Vec<str>) -> Vec<LineEdit> {
+    let ops = myers_diff(base.clone(), side)
+    let edits: Vec<LineEdit> = []
+    let i = 0u64
+    let pos = 0u64
+    while i < ops.len() {
+        let op = ops[i].clone()
+        match op.kind {
+            .Equal => {
+                pos = pos + 1u64
+                i = i + 1u64
+            }
+            other => {
+                let start = pos
+                let repl: Vec<str> = []
+                while i < ops.len() {
+                    let inner = ops[i].clone()
+                    match inner.kind {
+                        .Equal => break,
+                        .Delete => {
+                            pos = pos + 1u64
+                            i = i + 1u64
+                        }
+                        .Insert => {
+                            repl.push(inner.line.clone())
+                            i = i + 1u64
+                        }
+                    }
+                }
+                edits.push(LineEdit { start: start, end: pos, repl: repl.clone() })
+            }
+        }
+    }
+    edits.clone()
+}
+
+fn append_lines(existing: Vec<str>, lines: Vec<str>, from: u64, to: u64) -> Vec<str> {
+    let out = existing.clone()
+    let k = from
+    while k < to && k < lines.len() {
+        out.push(lines[k].clone())
+        k = k + 1u64
+    }
+    out.clone()
+}
+
+fn build_side_block(base: Vec<str>, edits: Vec<LineEdit>, first: u64, last: u64, start: u64, end: u64) -> Vec<str> {
+    let rebuilt: Vec<str> = []
+    let cursor = start
+    let j = first
+    while j < last {
+        let ed = edits[j].clone()
+        let take_to = if ed.start > cursor { ed.start } else { cursor }
+        rebuilt = append_lines(rebuilt.clone(), base.clone(), cursor, take_to)
+        for line in ed.repl.clone() {
+            rebuilt.push(line.clone())
+        }
+        cursor = if ed.end > take_to { ed.end } else { take_to }
+        j = j + 1u64
+    }
+    append_lines(rebuilt.clone(), base.clone(), cursor, end)
+}
+
+fn same_lines(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+fn emit_lines(existing: Vec<str>, lines: Vec<str>) -> Vec<str> {
+    let out = existing.clone()
+    for line in lines {
+        out.push(line.clone())
+    }
+    out.clone()
+}
+
+pub fn merge_text3(base_text: str, ours_text: str, theirs_text: str, ours_label: str, base_label: str, theirs_label: str, diff3: bool, prefer: u8) -> MergeFileResult {
+    let base = split_text_bytes(std.bytes.of_str(base_text)).lines
+    let ours = split_text_bytes(std.bytes.of_str(ours_text)).lines
+    let theirs = split_text_bytes(std.bytes.of_str(theirs_text)).lines
+    let oe = line_edits(base.clone(), ours)
+    let te = line_edits(base.clone(), theirs)
+    let out: Vec<str> = []
+    let cursor = 0u64
+    let i = 0u64
+    let j = 0u64
+    let conflicts = 0u64
+    while i < oe.len() || j < te.len() {
+        let os = if i < oe.len() { oe[i].start } else { 18446744073709551615u64 }
+        let ts = if j < te.len() { te[j].start } else { 18446744073709551615u64 }
+        let cstart = if os < ts { os } else { ts }
+        let cend_initial = if os < ts { oe[i].end } else if ts < os { te[j].end } else if oe[i].end > te[j].end { oe[i].end } else { te[j].end }
+        let cend = cend_initial
+        let oi = i
+        let tj = j
+        // Expand the cluster across both sides until no edit touches it.
+        let changed = true
+        while changed {
+            changed = false
+            while i < oe.len() && oe[i].start <= cend {
+                if oe[i].end > cend {
+                    cend = oe[i].end
+                }
+                i = i + 1u64
+                changed = true
+            }
+            while j < te.len() && te[j].start <= cend {
+                if te[j].end > cend {
+                    cend = te[j].end
+                }
+                j = j + 1u64
+                changed = true
+            }
+        }
+        out = append_lines(out.clone(), base.clone(), cursor, cstart)
+        let has_o = i > oi
+        let has_t = j > tj
+        if !has_o {
+            let only_t = build_side_block(base.clone(), te.clone(), tj, j, cstart, cend)
+            out = emit_lines(out.clone(), only_t)
+        } else if !has_t {
+            let only_o = build_side_block(base.clone(), oe.clone(), oi, i, cstart, cend)
+            out = emit_lines(out.clone(), only_o)
+        } else {
+            let ob = build_side_block(base.clone(), oe.clone(), oi, i, cstart, cend)
+            let tb = build_side_block(base.clone(), te.clone(), tj, j, cstart, cend)
+            if same_lines(ob.clone(), tb.clone()) {
+                out = emit_lines(out.clone(), ob.clone())
+            } else if prefer == 1u8 {
+                out = emit_lines(out.clone(), ob.clone())
+            } else if prefer == 2u8 {
+                out = emit_lines(out.clone(), tb.clone())
+            } else if prefer == 3u8 {
+                out = emit_lines(out.clone(), ob.clone())
+                out = emit_lines(out.clone(), tb.clone())
+            } else {
+                out.push("<<<<<<< ${ours_label}")
+                out = emit_lines(out.clone(), ob.clone())
+                if diff3 {
+                    out.push("||||||| ${base_label}")
+                    out = append_lines(out.clone(), base.clone(), cstart, cend)
+                }
+                out.push("=======")
+                out = emit_lines(out.clone(), tb.clone())
+                out.push(">>>>>>> ${theirs_label}")
+                conflicts = conflicts + 1u64
+            }
+        }
+        cursor = cend
+    }
+    out = append_lines(out.clone(), base.clone(), cursor, base.len())
+    let text = "${std.text.join(out.clone(), "\n")}\n"
+    MergeFileResult { text: text, conflicts: conflicts }
+}

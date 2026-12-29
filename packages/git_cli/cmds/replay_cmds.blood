@@ -1,0 +1,257 @@
+namespace git_cli
+
+struct ReplayOptions {
+    inverse: bool
+    continue_run: bool
+    abort: bool
+    skip: bool
+    no_commit: bool
+    signoff_x: bool
+    targets: Vec<str>
+}
+
+fn replay_usage(inverse: bool) -> str {
+    if inverse { "usage: git revert [--[no-]edit] [-n] [-m parent-number] [-s] [-S[<keyid>]] <commit>...\n" }
+    else { "usage: git cherry-pick [--edit] [-n] [-m parent-number] [-s] [-x] [--ff]\n                       [-S[<keyid>]] <commit>...\n" }
+}
+
+fn replay_parse(args: Vec<str>, inverse: bool) -> ReplayOptions fails { CliError } {
+    let continue_run = false
+    let abort = false
+    let skip = false
+    let no_commit = false
+    let signoff_x = false
+    let targets: Vec<str> = []
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if !end_opts && arg == "--" { end_opts = true
+        } else if !end_opts && arg == "--continue" { continue_run = true
+        } else if !end_opts && arg == "--abort" { abort = true
+        } else if !end_opts && arg == "--skip" { skip = true
+        } else if !end_opts && (arg == "-n" || arg == "--no-commit") { no_commit = true
+        } else if !end_opts && arg == "--commit" { no_commit = false
+        } else if !end_opts && (arg == "-x" && !inverse) { signoff_x = true
+        } else if !end_opts && (arg == "-s" || arg == "--signoff") { signoff_x = true
+        } else if !end_opts && (arg == "--no-edit" || arg == "-e" || arg == "--edit" || arg == "--ff" || arg == "--allow-empty" || arg == "--allow-empty-message" || arg == "--no-verify" || arg == "--keep-redundant-commits") { ()
+        } else if !end_opts && (arg == "-h" || arg == "--help") { fail .CommandUsage(replay_usage(inverse))
+        } else if !end_opts && arg == "-m" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: option `mainline' requires a value\n") }
+        } else if !end_opts && arg.starts_with("-") { fail .CommandUsage("error: unknown option `$arg'\n${replay_usage(inverse)}")
+        } else { targets.push(arg.clone()) }
+        i = i + 1u64
+    }
+    ReplayOptions { inverse, continue_run, abort, skip, no_commit, signoff_x, targets }
+}
+
+
+fn replay_branch(git_dir: str) -> str needs { std.sys.Fs } {
+    let sym: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    match sym { .Some(target) => if target.starts_with("refs/heads/") { target[11..target.len()].clone() } else { "HEAD" }, .None => "HEAD" }
+}
+
+fn replay_diffstat(git_dir: str, old_tree: str, new_tree: str) -> str needs { std.sys.Fs } {
+    let entries = git_core.diff_trees(git_dir, Option.Some(old_tree.clone()), Option.Some(new_tree.clone()), git_core.default_diff_options())
+    if entries.is_empty() { return "" }
+    let full = git_core.diff_stat(entries.clone(), git_dir)
+    let out = ""
+    for line in std.text.lines(full) {
+        let is_summary = try { let found = std.text.find(line.clone(), "file changed")?; let _ = found; true } catch { _ => false }
+        let is_files_summary = try { let found = std.text.find(line.clone(), "files changed")?; let _ = found; true } catch { _ => false }
+        if is_summary || is_files_summary { out = "${out}${line}\n" }
+    }
+    for entry in entries.clone() {
+        if entry.status == "A" {
+            out = "${out} create mode ${git_core.format_mode6(entry.new_mode)}\n"
+        } else if entry.status == "D" {
+            out = "${out} delete mode ${git_core.format_mode6(entry.old_mode)}\n"
+        } else if entry.status == "M" && entry.old_mode != entry.new_mode {
+            out = "${out} mode change ${git_core.format_mode6(entry.old_mode)} => ${git_core.format_mode6(entry.new_mode)}\n"
+        }
+    }
+    out
+}
+
+fn replay_report_commit(git_dir: str, old_tree: str, new_tree: str, oid: str, subject: str, author: git_core.Signature) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let branch = replay_branch(git_dir)
+    let short = git_core.abbreviate_oid(git_dir, oid.clone(), 7u64)
+    let stat = replay_diffstat(git_dir, old_tree, new_tree)
+    write_stdout("[${branch} ${short}] ${subject}\n Date: ${log_human_date(author)}\n${stat}")
+}
+
+fn replay_todo(git_dir: str, items: Vec<str>, inverse: bool) needs { std.sys.Fs } {
+    let todo = ""
+    for item in items.clone() {
+        let verb = if inverse { "revert" } else { "pick" }
+        todo = "${todo}${verb} ${item}\n"
+    }
+    seq_write_file(git_dir, "sequencer/todo", todo)
+}
+
+fn replay_read_todo(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let raw = match seq_read_file(git_dir, "sequencer/todo") { .Some(v) => v, .None => return out }
+    for line in std.text.lines(raw) {
+        let trimmed = line.trim()
+        if trimmed.len() == 0u64 || trimmed.starts_with("#") { continue }
+        let tok = std.text.split(trimmed.clone(), " ")
+        if tok.len() >= 2u64 { out.push(tok[1].trim().clone()) }
+    }
+    out
+}
+
+fn replay_err_tail(inverse: bool, oid: str, subject: str) -> () needs { std.sys.Stdio } {
+    let verb = if inverse { "revert" } else { "cherry-pick" }
+    write_stderr("error: could not apply ${oid[0..7]}... ${subject}\n")
+    write_stderr("hint: After resolving the conflicts, mark them with\n")
+    write_stderr("hint: \"git add/rm <pathspec>\", then run\nhint: \"git ${verb} --continue\".\n")
+    write_stderr("hint: You can instead skip this commit with \"git ${verb} --skip\".\n")
+    write_stderr("hint: To abort and get back to the state before \"git ${verb}\",\n")
+    write_stderr("hint: run \"git ${verb} --abort\".\n")
+    write_stderr("hint: Disable this message with \"git config set advice.mergeConflict false\"\n")
+}
+
+fn replay_apply_one(opts: GlobalOptions, git_dir: str, work_tree: str, head_oid: str, picked_oid: str, inverse: bool, no_commit: bool, add_x: bool) -> SeqOutcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let picked = try { git_core.read_commit(git_dir, picked_oid.clone())? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return SeqOutcome { tree: "", entries: [], conflicts: [], oid: "" } } }
+    let head = try { git_core.read_commit(git_dir, head_oid.clone())? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return SeqOutcome { tree: "", entries: [], conflicts: [], oid: "" } } }
+    let parent_tree = if picked.parents.len() == 0u64 { seq_empty_tree(git_dir) } else {
+        match git_core.peel_to_tree_oid(git_dir, picked.parents[0].clone()) { .Some(v) => v, .None => seq_empty_tree(git_dir) }
+    }
+    let subject = git_core.commit_summary(picked.message.clone())
+    let base_tree = if inverse { picked.tree.clone() } else { parent_tree.clone() }
+    let incoming_tree = if inverse { parent_tree.clone() } else { picked.tree.clone() }
+    let mut_msg = if inverse { "Revert \"${subject}\"\n\nThis reverts commit ${picked_oid}.\n" } else { picked.message.clone() }
+    if add_x && !inverse {
+        let trimmed = mut_msg.trim_end()
+        mut_msg = "${trimmed}\n\n(cherry picked from commit ${picked_oid})\n"
+    }
+    let ours_label = "HEAD"
+    let incoming_label = if inverse { "parent of ${picked_oid[0..7]} (${subject})" } else { "${picked_oid[0..7]} (${subject})" }
+    let author = if inverse { resolve_identity(opts, Option.None, "author") } else { picked.author.clone() }
+    let outcome = seq_apply_incoming(opts, git_dir, work_tree, head_oid.clone(), head.tree.clone(), base_tree, incoming_tree, mut_msg.clone(), author, ours_label, incoming_label.clone(), !no_commit)
+    if !outcome.conflicts.is_empty() {
+        for conflict in outcome.conflicts.clone() {
+            write_stdout("Auto-merging ${conflict}\nCONFLICT (content): Merge conflict in ${conflict}\n")
+        }
+        let state = if inverse { "REVERT_HEAD" } else { "CHERRY_PICK_HEAD" }
+        seq_write_file(git_dir, state, "${picked_oid}\n")
+        seq_write_file(git_dir, "MERGE_MSG", "${mut_msg}${incoming_label}\n" )
+        replay_err_tail(inverse, picked_oid.clone(), subject.clone())
+        return outcome
+    }
+    if no_commit {
+        let state = if inverse { "REVERT_HEAD" } else { "CHERRY_PICK_HEAD" }
+        seq_write_file(git_dir, state, "${picked_oid}\n")
+        return SeqOutcome { tree: outcome.tree.clone(), entries: outcome.entries.clone(), conflicts: [], oid: "" }
+    }
+    outcome
+}
+
+fn replay_continue(opts: GlobalOptions, git_dir: str, work_tree: str, inverse: bool, no_commit: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let state_name = if inverse { "REVERT_HEAD" } else { "CHERRY_PICK_HEAD" }
+    let current = match seq_read_file(git_dir, state_name) { .Some(v) => v.trim(), .None => { write_stderr("error: no ${state_name} in progress\n"); return 1 } }
+    let idx = try { git_core.read_index(git_dir)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    let stage0: Vec<git_core.IndexEntry> = []
+    for entry in idx.entries.clone() {
+        if git_core.entry_stage(entry.clone()) == 0u8 { stage0.push(entry.clone()) } else { write_stderr("error: Committing is not possible because you have unmerged files.\n"); return 1 }
+    }
+    let hres: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let head_oid = match hres { .Some(v) => v, .None => { write_stderr("fatal: no HEAD\n"); return 128 } }
+    let tree = try { git_core.write_root_tree_unchecked(git_dir, stage0)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    let picked = try { git_core.read_commit(git_dir, current.clone())? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    let subject = git_core.commit_summary(picked.message.clone())
+    let message = if inverse { "Revert \"${subject}\"\n\nThis reverts commit ${current}.\n" } else { picked.message.clone() }
+    let author = if inverse { resolve_identity(opts, Option.None, "author") } else { picked.author.clone() }
+    let committer = resolve_identity(opts, Option.None, "committer")
+    let author_display = author.clone()
+    let parents: Vec<str> = [head_oid.clone()]
+    let parent_tree = try { git_core.read_commit(git_dir, head_oid.clone())?.tree } catch { git_core.GitError.Message(_) => seq_empty_tree(git_dir) }
+    let oid = try { git_core.write_commit(git_dir, git_core.Commit { tree: tree.clone(), parents: parents, author: author, committer: committer, message: message.clone() })? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    let _ = seq_head_update(opts, git_dir, head_oid, oid.clone(), "commit: ${subject}")
+    seq_clear_pick_state(git_dir)
+    let display_subject = if inverse { "Revert \"${subject}\"" } else { subject.clone() }
+    replay_report_commit(git_dir, parent_tree, tree.clone(), oid.clone(), display_subject, author_display)
+    let todo = replay_read_todo(git_dir)
+    for oid_next in todo.clone() {
+        let outcome = replay_apply_one(opts, git_dir, work_tree, oid.clone(), oid_next.clone(), inverse, no_commit, false)
+        if !outcome.conflicts.is_empty() { return 1 }
+    }
+    for n in ["sequencer/todo", "sequencer/head", "sequencer/abort-safety"] { seq_remove_file(git_dir, n) }
+    0u8
+}
+
+fn replay_abort(opts: GlobalOptions, git_dir: str, work_tree: str, inverse: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let orig = match seq_read_file(git_dir, "sequencer/abort-safety") { .Some(v) => v, .None => match seq_read_file(git_dir, "ORIG_HEAD") { .Some(v) => v, .None => { write_stderr("error: no cherry-pick or revert in progress\n"); return 128 } } }
+    let hres: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let head_oid = match hres { .Some(v) => v, .None => { write_stderr("fatal: no HEAD\n"); return 128 } }
+    match seq_reset_hard(opts, git_dir, work_tree, head_oid, orig, "reset: moving to HEAD") { .Some(t) => { write_stderr("fatal: ${t}\n"); return 128 }, .None => () }
+    seq_clear_pick_state(git_dir)
+    for n in ["sequencer/todo", "sequencer/head", "sequencer/abort-safety"] { seq_remove_file(git_dir, n) }
+    0u8
+}
+
+pub fn run_cherry_pick(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } { run_replay(opts, false) }
+
+pub fn run_revert(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } { run_replay(opts, true) }
+
+fn run_replay(opts: GlobalOptions, inverse: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let parsed = try { replay_parse(opts.command_args.clone(), inverse)? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let work_tree = repo.work_tree.clone()
+    if parsed.abort { return replay_abort(opts, git_dir, work_tree, inverse) }
+    if parsed.continue_run { return replay_continue(opts, git_dir, work_tree, inverse, parsed.no_commit) }
+    if parsed.skip {
+        seq_clear_pick_state(git_dir)
+        let todo = replay_read_todo(git_dir)
+        let hres: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+        let head_oid = match hres { .Some(v) => v, .None => return 128 }
+        for oid_next in todo.clone() {
+            let outcome = replay_apply_one(opts, git_dir, work_tree.clone(), head_oid.clone(), oid_next, inverse, parsed.no_commit, false)
+            if !outcome.conflicts.is_empty() { return 1 }
+        }
+        for n in ["sequencer/todo", "sequencer/head", "sequencer/abort-safety"] { seq_remove_file(git_dir, n) }
+        return 0u8
+    }
+    if parsed.targets.is_empty() { write_stderr(replay_usage(inverse)); return 129 }
+    let ores: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let orig_head = match ores { .Some(v) => v, .None => { write_stderr("fatal: bad HEAD\n"); return 128 } }
+    let oids: Vec<str> = []
+    for raw in parsed.targets.clone() {
+        let parsed_oid = match git_core.parse_revision(git_dir, raw.clone()) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${raw}'\n"); return 128 } }
+        let commit = match git_core.peel_to_commit(git_dir, parsed_oid.clone()) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${raw}'\n"); return 128 } }
+        oids.push(commit)
+    }
+    seq_write_file(git_dir, "ORIG_HEAD", "${orig_head}\n")
+    let head_oid = orig_head.clone()
+    let i = 0u64
+    while i < oids.len() {
+        let outcome = replay_apply_one(opts.clone(), git_dir.clone(), work_tree.clone(), head_oid.clone(), oids[i].clone(), inverse, parsed.no_commit, parsed.signoff_x)
+        if !outcome.conflicts.is_empty() {
+            if i + 1u64 < oids.len() { let rest: Vec<str> = []; let j = i + 1u64; while j < oids.len() { rest.push(oids[j].clone()); j = j + 1u64 }; replay_todo(git_dir, rest, inverse) }
+            else { seq_write_file(git_dir, "sequencer/todo", "") }
+            seq_write_file(git_dir, "sequencer/head", "${orig_head}\n")
+            seq_write_file(git_dir, "sequencer/abort-safety", "${head_oid}\n")
+            return 1
+        }
+        if !parsed.no_commit {
+            let picked = try { git_core.read_commit(git_dir, oids[i].clone())? } catch { git_core.GitError.Message(_) => git_core.Commit { tree: "", parents: [], author: resolve_identity(opts.clone(), Option.None, "author"), committer: resolve_identity(opts.clone(), Option.None, "committer"), message: "" } }
+            let parent_tree = try { git_core.read_commit(git_dir, head_oid.clone())?.tree } catch { git_core.GitError.Message(_) => seq_empty_tree(git_dir) }
+            let display_subject = if inverse { "Revert \"${git_core.commit_summary(picked.message.clone())}\"" } else { git_core.commit_summary(picked.message.clone()) }
+            let display_author = if inverse { resolve_identity(opts.clone(), Option.None, "author") } else { picked.author.clone() }
+            replay_report_commit(git_dir, parent_tree, outcome.tree.clone(), outcome.oid.clone(), display_subject, display_author)
+            head_oid = outcome.oid.clone()
+        }
+        i = i + 1u64
+    }
+    if parsed.no_commit {
+        seq_write_file(git_dir, "sequencer/head", "${orig_head}\n")
+        seq_write_file(git_dir, "sequencer/abort-safety", "${head_oid}\n")
+    } else {
+        seq_clear_pick_state(git_dir)
+        for n in ["sequencer/todo", "sequencer/head", "sequencer/abort-safety"] { seq_remove_file(git_dir, n) }
+    }
+    0u8
+}

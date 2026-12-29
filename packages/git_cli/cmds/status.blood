@@ -313,6 +313,8 @@ fn status_write_human(repo: WorkRepo, result: git_core.StatusResult) needs { std
             untracked.push(entry.clone())
         } else if entry.x == 33u8 {
             ignored.push(entry.clone())
+        } else if git_core.is_unmerged_code(entry.x, entry.y) {
+            unstaged.push(entry.clone())
         } else {
             if entry.x != 32u8 {
                 staged.push(entry.clone())
@@ -329,11 +331,24 @@ fn status_write_human(repo: WorkRepo, result: git_core.StatusResult) needs { std
             text.push_str("\tnew file:   ${shown}\n")
         }
     }
-    if !unstaged.is_empty() {
+    let conflicts: Vec<git_core.StatusEntry> = []
+    let regular_unstaged: Vec<git_core.StatusEntry> = []
+    for entry in unstaged.clone() {
+        if git_core.is_unmerged_code(entry.x, entry.y) { conflicts.push(entry.clone()) } else { regular_unstaged.push(entry.clone()) }
+    }
+    if !regular_unstaged.is_empty() {
         text.push_str("\nChanges not staged for commit:\n")
-        for entry in unstaged {
+        for entry in regular_unstaged {
             let shown = status_display_path(repo, entry.path)
             text.push_str("\tmodified:   ${shown}\n")
+        }
+    }
+    if !conflicts.is_empty() {
+        text.push_str("\nUnmerged paths:\n")
+        for entry in conflicts {
+            let shown = status_display_path(repo, entry.path)
+            let label = if entry.x == 65u8 && entry.y == 65u8 { "both added:" } else if entry.x == 68u8 && entry.y == 68u8 { "both deleted:" } else if entry.x == 65u8 { "added by us:" } else if entry.y == 65u8 { "added by them:" } else if entry.x == 68u8 { "deleted by us:" } else if entry.y == 68u8 { "deleted by them:" } else { "both modified:" }
+            text.push_str("\t${label} ${shown}\n")
         }
     }
     if !untracked.is_empty() {

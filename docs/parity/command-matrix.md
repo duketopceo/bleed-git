@@ -2,7 +2,7 @@
 
 Stock Git 2.56.1 parity target: 149 builtins plus `submodule`, `daemon`, and `http-backend` (152 names).
 
-Status reflects the current committed unit (U11). Unimplemented commands and flags exit 129.
+Status reflects the current working tree: U12 core merge, replay, and rebase are present; the rest of U12 and U13–U16 remain deferred. Unimplemented commands and flags exit 129.
 
 ## Summary
 
@@ -28,7 +28,7 @@ Status reflects the current committed unit (U11). Unimplemented commands and fla
 | `checkout--worker` | Implemented | Implemented in U7 with the stdin work-item protocol for path parity. |
 | `checkout-index` | Implemented | Implemented in U7 with `-a`, `-f`, `--stdin`, `-z`, `--prefix`, and pathspecs. |
 | `cherry` | Deferred | Deferred; exits 129. |
-| `cherry-pick` | Deferred | Deferred; exits 129. |
+| `cherry-pick` | Partial | U12 core: clean replay, conflicts, `--continue`, `--abort`, `--skip`, `--no-commit`, and `-x`. Multi-commit editing options remain deferred. |
 | `clean` | Implemented | Implemented in U6 with `-n`/`--dry-run`, `-f`/`--force`, `-d`, `-x`, `-X`, `-q`/`--quiet`, and pathspecs. Refuses without `-f` under default `clean.requireForce`. |
 | `clone` | Implemented | Local hardlink/copy and `--bare` in U7; `--no-local` in U9; `git://` and smart HTTP protocol v2 clone in U10 and U11. HTTPS refuses with a recorded gap. |
 | `column` | Deferred | Deferred; exits 129. |
@@ -82,9 +82,9 @@ Status reflects the current committed unit (U11). Unimplemented commands and fla
 | `mailinfo` | Deferred | Deferred; exits 129. |
 | `mailsplit` | Deferred | Deferred; exits 129. |
 | `maintenance` | Deferred | Deferred; exits 129. |
-| `merge` | Deferred | Deferred; exits 129. |
+| `merge` | Partial | U12 core: fast-forward, clean three-way, `--no-ff`, `--squash`, `--no-commit`, `--abort`, `--continue`, `-m`, and conflict state. Octopus, recursive criss-cross, and full strategy matrix remain deferred. |
 | `merge-base` | Implemented | Implemented in U7 with common-ancestor and `--is-ancestor` forms. |
-| `merge-file` | Deferred | Deferred; exits 129. |
+| `merge-file` | Implemented | U12: three-way file merge with `-p`, `-L`, `--diff3`, `--ours`, and `--theirs`. |
 | `merge-index` | Deferred | Deferred; exits 129. |
 | `merge-ours` | Deferred | Deferred; exits 129. |
 | `merge-recursive` | Deferred | Deferred; exits 129. |
@@ -109,7 +109,7 @@ Status reflects the current committed unit (U11). Unimplemented commands and fla
 | `push` | Implemented | Implemented in U11 for local paths and smart HTTP protocol v2 with refspecs, `+`, `--force`, `--delete`, `--tags`, report-status, tracking reflogs, and non-bare checked-out branch refusal. HTTPS refuses with a recorded gap. |
 | `range-diff` | Deferred | Deferred; exits 129. |
 | `read-tree` | Implemented | Implemented in U5 for a single tree-ish. |
-| `rebase` | Deferred | Deferred; exits 129. |
+| `rebase` | Partial | U12 core: non-interactive merge backend with `--onto`, pinned replay OIDs, progress, `--continue`, `--abort`, and `--skip`. Positional branch selection and advanced rewrite modes remain deferred. |
 | `receive-pack` | Implemented | Implemented in U11 for `--advertise-refs`, `--stateless-rpc`, report-status, delete-refs, ofs-delta, and pack installation. Sideband progress and atomic push are deferred. |
 | `reflog` | Implemented | Implemented in U7 for show, `--format`, `-n`, `exists`, and expire/delete. |
 | `refs` | Deferred | Deferred; exits 129. |
@@ -125,7 +125,7 @@ Status reflects the current committed unit (U11). Unimplemented commands and fla
 | `restore` | Implemented | Implemented in U7 for worktree and `--staged` restore, `--source`, and pathspecs. |
 | `rev-list` | Implemented | Implemented in U7 with revision ranges, `--all`, `-n`, `--reverse`, and pathspec limiting. |
 | `rev-parse` | Implemented | Implemented in U4 for repository info flags, refs, abbreviated OIDs, `--verify`, `--short`, `--abbrev-ref`, `--symbolic`, and `--symbolic-full-name`. U7 adds revision operators including `~N`, `^N`, `^{type}`, `^{}`, ranges, and `:path`. |
-| `revert` | Deferred | Deferred; exits 129. |
+| `revert` | Partial | U12 core: clean revert, conflicts, `--continue`, `--abort`, `--skip`, and `--no-commit`. Merge mainline selection remains deferred. |
 | `rm` | Implemented | Implemented in U6 with `-r`/`--recursive`, `-f`/`--force`, `--cached`, `-n`/`--dry-run`, `-q`/`--quiet`, `--ignore-unmatch`, and pathspecs. Modified files require `-f`. |
 | `send-pack` | Implemented | Implemented in U11 as the stdio push client wrapper with `--stdin`; signed-push options are accepted without signing. |
 | `shortlog` | Deferred | Deferred; exits 129. |

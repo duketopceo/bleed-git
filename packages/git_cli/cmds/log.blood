@@ -123,11 +123,12 @@ fn log_zone_offset(zone: str) -> i64 {
     sign * (hours * 3600i64 + minutes * 60i64)
 }
 
-fn log_human_date(sig: git_core.Signature) -> str {
+pub fn log_human_date(sig: git_core.Signature) -> str {
     let offset = log_zone_offset(sig.zone)
     let ts = std.time.Timestamp { ns: sig.timestamp * 1000000000i64 }
     let dt = std.time.at_offset(ts, offset)
-    let base = std.time.format_civil(dt, "%a %b %e %H:%M:%S %Y")
+    let raw_base = std.time.format_civil(dt, "%a %b %e %H:%M:%S %Y")
+    let base = std.text.replace(raw_base, "  ", " ")
     "${base} ${sig.zone}"
 }
 
