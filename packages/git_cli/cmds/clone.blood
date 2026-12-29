@@ -59,7 +59,7 @@ fn clone_copy_optional(src: str, dst: str) -> () needs { std.sys.Fs } {
     }
 }
 
-pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
     let bare = false
     let quiet = false
     let no_local = false
@@ -85,6 +85,10 @@ pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     if positional.len() == 0u64 || positional.len() > 2u64 {
         write_stderr("fatal: You must specify a repository to clone.\n")
         return 129
+    }
+    if is_git_url(positional[0].clone()) {
+        let dest_arg: Option<str> = if positional.len() >= 2u64 { Option.Some(positional[1].clone()) } else { Option.None }
+        return run_clone_git(opts, positional[0].clone(), dest_arg, bare, branch, quiet)
     }
     let source_repo = match clone_resolve_source(opts.cwd, positional[0].clone()) {
         .Some(v) => v,
@@ -171,6 +175,147 @@ pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
                     })?;
                     true
                 } catch { git_core.GitError.Message(_) => false }
+            }
+            .None => ()
+        }
+    }
+    if !quiet {
+        write_stderr("Cloning into '${dest_raw}'...\n")
+        write_stderr("done.\n")
+    }
+    0u8
+}
+
+
+fn clone_git_ref_oid(refs: Vec<git_core.RemoteRef>, name: str) -> Option<str> {
+    for item in refs {
+        if item.name == name {
+            return .Some(item.oid.clone())
+        }
+    }
+    Option.None
+}
+
+fn clone_git_ref_exists(refs: Vec<git_core.RemoteRef>, name: str) -> bool {
+    for item in refs {
+        if item.name == name {
+            if item.oid != git_core.ZERO_OID {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn clone_git_default_name(url: GitUrl) -> str {
+    let base = std.path.file_name(url.path.clone()) ?? ""
+    if base.len() > 4u64 && base.ends_with(".git") {
+        let trimmed = base[0..base.len() - 4u64].clone()
+        if trimmed.len() > 0u64 {
+            return trimmed
+        }
+    }
+    if base.len() > 0u64 && base != "/" && base != "." {
+        return base
+    }
+    "repository"
+}
+
+pub fn run_clone_git(opts: GlobalOptions, source: str, dest_arg: Option<str>, bare: bool, branch_arg: Option<str>, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+    let url = try { parse_git_url(source.clone())? } catch { err => {
+        write_stderr("fatal: ${match err { UrlError.Message(text) => text.clone() }}\n")
+        return 128
+    } }
+    let mut_io = try { net_connect(url.clone())? } catch { err => {
+        write_stderr("fatal: could not connect to ${source}: ${match err { NetError.Message(text) => text.clone(), NetError.Eof => "eof", NetError.Protocol(t) => t.clone() }}\n")
+        return 128
+    } }
+    let caps = try { v2_handshake(mut mut_io, url.clone())? } catch { err => {
+        pktio_close_conn(mut mut_io)
+        write_stderr("fatal: remote protocol handshake failed: ${match err { NetError.Message(text) => text.clone(), NetError.Eof => "eof", NetError.Protocol(t) => t.clone() }}\n")
+        return 128
+    } }
+    let _ = caps
+    let prefixes: Vec<str> = ["HEAD", "refs/heads/", "refs/tags/"]
+    let refs = try { v2_ls_refs(mut mut_io, prefixes, true, true, true)? } catch { err => {
+        pktio_close_conn(mut mut_io)
+        write_stderr("fatal: could not list remote references: ${match err { NetError.Message(text) => text.clone(), NetError.Eof => "eof", NetError.Protocol(t) => t.clone() }}\n")
+        return 128
+    } }
+    let head_target = git_core.refs_head_target(refs.clone())
+    let remote_head_branch = match head_target.clone() {
+        .Some(target) => {
+            if target.starts_with("refs/heads/") {
+                target[11..target.len()].clone()
+            } else {
+                "main"
+            }
+        }
+        .None => "main",
+    }
+    let chosen_branch = match branch_arg.clone() {
+        .Some(requested) => {
+            if !clone_git_ref_exists(refs.clone(), "refs/heads/${requested}") {
+                pktio_close_conn(mut mut_io)
+                write_stderr("fatal: Remote branch ${requested} not found in upstream origin\n")
+                return 128
+            }
+            requested
+        }
+        .None => remote_head_branch,
+    }
+    let default_name = clone_git_default_name(url.clone())
+    let dest_raw = match dest_arg.clone() {
+        .Some(value) => value,
+        .None => if bare { "${default_name}.git" } else { default_name.clone() },
+    }
+    let dest_abs = std.path.normalize(if std.path.is_abs(dest_raw.clone()) { dest_raw.clone() } else { std.path.join(opts.cwd, dest_raw.clone()) })
+    if clone_exists(dest_abs.clone()) {
+        pktio_close_conn(mut mut_io)
+        write_stderr("fatal: destination path '${dest_raw}' already exists and is not an empty directory.\n")
+        return 128
+    }
+    let req = git_core.InitRequest { work_dir: dest_abs.clone(), bare: bare, branch: chosen_branch.clone(), shared: 0i64, quiet: quiet }
+    let init = try { git_core.init_repository(req)? } catch { git_core.GitError.Message(text) => {
+        pktio_close_conn(mut mut_io)
+        write_stderr("fatal: ${text}\n")
+        return 128
+    } }
+    let dest_git = init.git_dir.clone()
+    try { clone_write_remote_config(dest_git.clone(), source.clone(), chosen_branch.clone())? } catch { err => {
+        pktio_close_conn(mut mut_io)
+        report_error(err)
+        return 128
+    } }
+    let repo = git_core.Repo { git_dir: dest_git.clone(), work_tree: Option.Some(dest_abs.clone()), is_bare: bare }
+    let ident = committer_ident(opts.clone(), Option.Some(repo))
+    let merge_ref: Option<str> = Option.Some("refs/heads/${chosen_branch}")
+    let outcome = try {
+        fetch_sync_from_io(mut mut_io, dest_git.clone(), "origin", source.clone(), refs, quiet, true, Option.Some(chosen_branch.clone()), merge_ref, false, ident)?
+    } catch { err => {
+        pktio_close_conn(mut mut_io)
+        report_error(err)
+        return 128
+    } }
+    pktio_close_conn(mut mut_io)
+    let _ = outcome
+    if !bare {
+        let branch_oid: Option<str> = try { git_core.resolve_ref(dest_git.clone(), "refs/heads/${chosen_branch}")? } catch { git_core.GitError.Message(_) => Option.None }
+        match branch_oid {
+            .Some(oid) => {
+                match git_core.peel_to_tree_oid(dest_git.clone(), oid) {
+                    .Some(tree_oid) => {
+                        let entries = try { git_core.checkout_apply_tree_fresh(dest_git.clone(), dest_abs, tree_oid)? } catch { git_core.GitError.Message(text) => {
+                            write_stderr("fatal: ${text}\n")
+                            return 128
+                        } }
+                        try { git_core.write_index(dest_git, git_core.Index { version: 2u32, entries: entries })? } catch { git_core.GitError.Message(text) => {
+                            write_stderr("fatal: ${text}\n")
+                            return 128
+                        } }
+                    }
+                    .None => ()
+                }
             }
             .None => ()
         }

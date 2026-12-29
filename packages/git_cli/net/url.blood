@@ -1,0 +1,128 @@
+namespace git_cli
+
+pub enum UrlError {
+    Message(str),
+}
+
+pub struct GitUrl {
+    pub raw: str,
+    pub host: str,
+    pub port: u16,
+    pub path: str,
+    pub ip_bits: u32,
+}
+
+pub fn is_git_url(raw: str) -> bool {
+    raw.starts_with("git://")
+}
+
+fn url_host_bits(host: str) -> Option<u32> fails { UrlError } {
+    let trimmed = host.trim()
+    if trimmed == "localhost" {
+        return .Some(2130706433u32)
+    }
+    let parsed = try {
+        std.sys.Ipv4Addr.parse(trimmed)?
+    } catch {
+        std.Malformed { .. } => fail .Message("unsupported host '${trimmed}' for git://")
+    }
+    .Some(parsed.bits())
+}
+
+pub fn parse_git_url(raw: str) -> GitUrl fails { UrlError } {
+    let trimmed = raw.trim()
+    if !trimmed.starts_with("git://") {
+        fail .Message("unsupported URL scheme; only git:// is implemented")
+    }
+    let rest = trimmed[6..trimmed.len()].clone()
+    let slash = std.text.find_sub_in(rest, 0u64, rest.len(), "/")
+    let (authority, path) = match slash {
+        .Some(pos) => (rest[0..pos].clone(), rest[pos..rest.len()].clone()),
+        .None => (rest.clone(), "/")
+    }
+    if authority.len() == 0u64 {
+        fail .Message("git:// URL is missing a host")
+    }
+    if authority.contains("@") {
+        fail .Message("credentials in git:// URLs are not supported")
+    }
+    if authority.starts_with("[") {
+        fail .Message("IPv6 git:// URLs are not implemented")
+    }
+    let host = authority.clone()
+    let port: u16 = 9418u16
+    let colon = std.text.find_sub_in(authority, 0u64, authority.len(), ":")
+    match colon {
+        .Some(pos) => {
+            host = authority[0..pos].clone()
+            let port_raw = authority[pos + 1u64..authority.len()].trim()
+            if port_raw.len() == 0u64 {
+                fail .Message("git:// URL has an empty port")
+            }
+            port = try {
+                std.num.parse_u16(port_raw.clone())?
+            } catch {
+                std.Malformed { .. } => fail .Message("invalid port '${port_raw}' in git:// URL")
+                std.Overflow { .. } => fail .Message("invalid port '${port_raw}' in git:// URL")
+            }
+            if port == 0u16 {
+                fail .Message("invalid port '0' in git:// URL")
+            }
+        }
+        .None => (),
+    }
+    let path_raw = std.bytes.of_str(path)
+    for byte in path_raw {
+        if byte == 0u8 {
+            fail .Message("git:// URL contains a NUL byte")
+        }
+    }
+    let bits = match url_host_bits(host.clone())? {
+        .Some(value) => value,
+        .None => 0u32,
+    }
+    GitUrl {
+        raw: trimmed.clone(),
+        host: host.clone(),
+        port: port,
+        path: path.clone(),
+        ip_bits: bits,
+    }
+}
+
+pub fn git_url_socket_addr(url: GitUrl) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(url.ip_bits), url.port)
+}
+
+pub fn git_url_host_header(url: GitUrl) -> str {
+    "${url.host}:${url.port}"
+}
+
+test "git URL parses host port and path" {
+    let parsed = try {
+        parse_git_url("git://127.0.0.1:9419/medium.git")?
+    } catch {
+        UrlError.Message(text) => fail std.Malformed { at: text.len() }
+    }
+    assert parsed.host == "127.0.0.1"
+    assert parsed.port == 9419u16
+    assert parsed.path == "/medium.git"
+    assert parsed.ip_bits == 2130706433u32
+}
+
+test "git URL defaults to port 9418 and rejects other schemes" {
+    let parsed = try {
+        parse_git_url("git://localhost/repo.git")?
+    } catch {
+        UrlError.Message(text) => fail std.Malformed { at: text.len() }
+    }
+    assert parsed.port == 9418u16
+    assert parsed.path == "/repo.git"
+    try {
+        let _ = parse_git_url("https://example.com/repo.git")?
+        fail std.Malformed { at: 0u64 }
+    } catch {
+        UrlError.Message(text) => assert text.contains("unsupported URL scheme")
+        std.Malformed { .. } => ()
+    }
+}

@@ -1,0 +1,68 @@
+namespace git_core
+
+pub const SIDEBAND_PACK: u8 = 1u8
+pub const SIDEBAND_PROGRESS: u8 = 2u8
+pub const SIDEBAND_ERROR: u8 = 3u8
+pub const SIDEBAND_MAX_DATA: u64 = 65515u64
+
+pub fn sideband_encode(channel: u8, data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(data.len() + 8u64)
+    let pos = 0u64
+    while pos < data.len() {
+        let remaining = data.len() - pos
+        let take = if remaining > SIDEBAND_MAX_DATA { SIDEBAND_MAX_DATA } else { remaining }
+        let chunk = std.bytes.Bytes.with_capacity(take + 1u64)
+        chunk.push_byte(channel)
+        chunk.push_bytes(data[pos..pos + take])
+        pkt_append_bytes(mut out, chunk.view_of())
+        pos = pos + take
+    }
+    out.into_vec()
+}
+
+pub fn sideband_split(payload: [u8]) -> Option<(u8, Vec<u8>)> {
+    if payload.len() == 0u64 {
+        return Option.None
+    }
+    let channel = payload[0]
+    if channel < 1u8 || channel > 3u8 {
+        return Option.None
+    }
+    let body = std.bytes.Bytes.with_capacity(payload.len() - 1u64)
+    if payload.len() > 1u64 {
+        body.push_bytes(payload[1..payload.len()])
+    }
+    .Some((channel, body.into_vec()))
+}
+
+test "sideband splits large pack data into bounded packets" {
+    let data = std.bytes.Bytes.with_capacity(70000u64)
+    for i in 0..70000u64 {
+        data.push_byte((i % 251u64).to_u8())
+    }
+    let encoded = sideband_encode(SIDEBAND_PACK, data.view_of())
+    let first_len = match pkt_parse_length(encoded[0..4u64]) {
+        .Some(v) => v,
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    assert first_len == 65520u64
+    let first_payload = encoded[4u64..first_len]
+    let (channel, chunk) = match sideband_split(first_payload) {
+        .Some(v) => v,
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    assert channel == SIDEBAND_PACK
+    assert chunk.len() == 65515u64
+}
+
+test "sideband rejects empty and unknown channels" {
+    assert sideband_split([]) is .None
+    assert sideband_split([0u8, 1u8]) is .None
+    assert sideband_split([4u8, 1u8]) is .None
+    let (channel, body) = match sideband_split([2u8, 65u8, 66u8]) {
+        .Some(v) => v,
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    assert channel == SIDEBAND_PROGRESS
+    assert body == std.bytes.of_str("AB")
+}

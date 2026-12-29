@@ -8,7 +8,7 @@ priv fn pack_cli_args(items: [str]) -> Vec<str> {
     out
 }
 
-priv fn pack_cli_clear() needs { std.sys.Stdio.CaptureControl } {
+priv fn pack_cli_clear() needs { std.sys.Stdio.CaptureControl, std.sys.Net } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
 }
@@ -28,7 +28,7 @@ priv fn pack_cli_copy(raw: [u8]) -> Vec<u8> {
     out.into_vec()
 }
 
-priv fn pack_cli_install_pack(git_dir: str, raw: Vec<u8>) -> (str, str, str) needs { std.sys.Fs } fails { std.sys.IoError, git_core.GitError } {
+priv fn pack_cli_install_pack(git_dir: str, raw: Vec<u8>) -> (str, str, str) needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError, git_core.GitError } {
     let dir = git_core.pack_dir_path(git_dir)
     std.sys.Fs.make_dir_all(dir)?
     let build = git_core.index_pack_objects(raw, .None)?
@@ -43,7 +43,7 @@ priv fn pack_cli_install_pack(git_dir: str, raw: Vec<u8>) -> (str, str, str) nee
 }
 
 test "index-pack writes byte-identical index for file and stdin keep" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         let raw = pack_cli_fixture()?
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.write("/work/custom.pack", raw)?
@@ -78,7 +78,7 @@ test "index-pack writes byte-identical index for file and stdin keep" {
 }
 
 test "index-pack fix-thin resolves loose base and rejects thin without flag" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         assert run_in(pack_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
         std.sys.Fs.make_dir_all("/work")?
         let base_oid = git_core.write("/repo/.git", "blob", b"hello\n")?
@@ -103,7 +103,7 @@ test "index-pack fix-thin resolves loose base and rejects thin without flag" {
 }
 
 test "verify-pack verbose stats show-index and unpack-objects match expected output" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         let raw = pack_cli_fixture()?
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.write("/work/test.pack", raw)?
@@ -155,7 +155,7 @@ test "verify-pack verbose stats show-index and unpack-objects match expected out
 }
 
 test "index-pack rejects truncated pack and bad trailer and verify-pack rejects bad CRC" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         let raw = pack_cli_fixture()?
         std.sys.Fs.make_dir_all("/work")?
         let bad_trailer = pack_cli_copy(raw)
@@ -187,7 +187,7 @@ test "index-pack rejects truncated pack and bad trailer and verify-pack rejects 
 }
 
 test "pack-redundant selects redundant overlapping pack and honors stdin and verbose" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         assert run_in(pack_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
         let raw1 = git_core.append_pack_object(git_core.pack_empty(), git_core.PACK_TYPE_BLOB, b"alpha\n")?
         let raw2 = git_core.append_pack_object(raw1, git_core.PACK_TYPE_BLOB, b"beta\n")?
@@ -230,14 +230,14 @@ test "pack-redundant selects redundant overlapping pack and honors stdin and ver
 }
 
 test "deferred pack options fail with usage exit" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         assert run_in(pack_cli_args(["index-pack", "--rev-index", "/work/custom.pack"]), "/work") == 129
         assert run_in(pack_cli_args(["index-pack", "--no-rev-index", "/work/custom.pack"]), "/work") == 129
         assert run_in(pack_cli_args(["pack-redundant", "--alt-odb", "--i-still-use-this"]), "/work") == 129
     }
 }
 
-priv fn pack_cli_seed_commit(git_dir: str) -> (str, str, str) needs { std.sys.Fs } fails { git_core.GitError, git_core.RefUpdateError } {
+priv fn pack_cli_seed_commit(git_dir: str) -> (str, str, str) needs { std.sys.Fs, std.sys.Net } fails { git_core.GitError, git_core.RefUpdateError } {
     let blob = git_core.write(git_dir, "blob", b"hello\n")?
     let tree_data = git_core.encode_tree([git_core.TreeEntry { mode: 33188u32, name: "file.txt", oid: blob.clone() }])?
     let tree = git_core.write(git_dir, "tree", tree_data)?
@@ -262,7 +262,7 @@ priv fn pack_cli_seed_commit(git_dir: str) -> (str, str, str) needs { std.sys.Fs
 }
 
 test "maintenance commands pack repack prune refs gc and count objects" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/work")?
         assert run_in(pack_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
         let git_dir = "/repo/.git"
@@ -330,7 +330,7 @@ test "maintenance commands pack repack prune refs gc and count objects" {
 }
 
 test "fsck CLI reports corrupt and missing objects with exit one" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         assert run_in(pack_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
         let git_dir = "/repo/.git"
         let (blob, _tree, _commit) = pack_cli_seed_commit(git_dir)?

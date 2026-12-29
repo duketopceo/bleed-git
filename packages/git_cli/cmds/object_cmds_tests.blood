@@ -23,7 +23,7 @@ priv fn object_test_bytes_eq(a: [u8], b: [u8]) -> bool {
 }
 
 test "hash-object hashes stdin empty blob" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         let code = run_in(object_test_args(["hash-object", "--stdin"]), "/work")
         assert code == 0
         assert std.sys.Stdio.Capture.stdout_text()? == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\n"
@@ -32,7 +32,7 @@ test "hash-object hashes stdin empty blob" {
 }
 
 test "hash-object hashes files and stdin-paths" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/work/sub")?
         std.sys.Fs.write("/work/a.txt", b"hello\n")?
         std.sys.Fs.write("/work/sub/b.txt", b"")?
@@ -49,7 +49,7 @@ test "hash-object hashes files and stdin-paths" {
 }
 
 test "hash-object -w writes readable loose object" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/repo/.git")?
         std.sys.Stdio.Capture.feed_text("hello\n")
         let code = run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work")
@@ -64,7 +64,7 @@ test "hash-object -w writes readable loose object" {
 }
 
 test "hash-object rejects invalid type and unimplemented filter flags" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.write("/work/a.txt", b"x")?
         let bad = run_in(object_test_args(["hash-object", "-t", "bogus", "a.txt"]), "/work")
@@ -79,7 +79,7 @@ test "hash-object rejects invalid type and unimplemented filter flags" {
 }
 
 test "cat-file single-object modes match stock" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/repo/.git")?
         std.sys.Stdio.Capture.feed_text("hello\n")
         assert run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work") == 0
@@ -105,7 +105,7 @@ test "cat-file single-object modes match stock" {
 }
 
 test "cat-file missing -e exits 1 and missing info exits 128" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/repo/.git")?
         let missing = "0000000000000000000000000000000000000000"
         assert run_in(object_test_args(["-C", "/repo", "cat-file", "-e", missing.clone()]), "/work") == 1
@@ -118,7 +118,7 @@ test "cat-file missing -e exits 1 and missing info exits 128" {
 }
 
 test "cat-file corrupt loose object exits 128" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/repo/.git")?
         std.sys.Stdio.Capture.feed_text("hello\n")
         assert run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work") == 0
@@ -131,7 +131,7 @@ test "cat-file corrupt loose object exits 128" {
 }
 
 test "cat-file batch-all-objects sorts and emits atoms" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/repo/.git")?
         std.sys.Stdio.Capture.feed_text("hello\n")
         assert run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work") == 0
@@ -151,7 +151,7 @@ test "cat-file batch-all-objects sorts and emits atoms" {
 }
 
 test "cat-file batch-check supports abbreviations rest atoms and missing" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/repo/.git")?
         std.sys.Stdio.Capture.feed_text("hello\n")
         assert run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work") == 0
@@ -165,7 +165,7 @@ test "cat-file batch-check supports abbreviations rest atoms and missing" {
 }
 
 test "cat-file batch-check -z uses NUL terminator" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/repo/.git")?
         std.sys.Stdio.Capture.feed_text("hello\n")
         assert run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work") == 0
@@ -179,7 +179,7 @@ test "cat-file batch-check -z uses NUL terminator" {
 }
 
 test "cat-file rejects unimplemented batch-command and bad batch combos" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/repo/.git")?
         assert run_in(object_test_args(["-C", "/repo", "cat-file", "--batch-command"]), "/work") == 129
         assert std.sys.Stdio.Capture.stderr_text()?.contains("does not support")
@@ -189,7 +189,7 @@ test "cat-file rejects unimplemented batch-command and bad batch combos" {
 }
 
 test "unpack-file writes blob to temporary file and prints path" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/repo/.git")?
         std.sys.Stdio.Capture.feed_text("hello\n")
         assert run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work") == 0

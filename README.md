@@ -5,7 +5,17 @@ built with Blood 0.0.23 and no FFI, shims, or shelling out.
 
 ## Status
 
-U9 implements pack writing, maintenance, integrity, and local pack clone.
+U10 implements git:// protocol v2 transport, fetch, clone, fetch-pack, ls-remote, upload-pack, and daemon.
+
+- `clone git://host/path` and `fetch` speak protocol v2 to stock daemons and to the Blood daemon. Pack data streams to a temporary file and installs through the lean indexer.
+- `fetch` writes remote-tracking refs, tags, `FETCH_HEAD`, and reflogs like stock. Empty remote clones leave an unborn HEAD.
+- `fetch-pack` and `ls-remote` match stock plumbing output, including keep checksum lines, patterns, tags, symrefs, exit codes, and `--quiet`.
+- `upload-pack` and `daemon` serve stock Git clients. Unknown client capabilities are ignored; protocol v0/v1 requests receive a clean ERR message.
+- Stock `git fsck --strict` accepts packs fetched by Blood clients from stock daemons and packs fetched by stock clients from the Blood daemon.
+- Known U10 limits: `git://` only, protocol v2 only, IPv4 listener, sequential daemon sessions. HTTP(S) push and smart HTTP wait for U11.
+- `clone_git_daemon_medium` and `fetch_uptodate_daemon_medium` pass functional parity and the strict wall-time and peak-RSS gate against the stock baseline. See `bench/results/u10-blood.json`.
+
+U9 remains in place: pack writing, maintenance, integrity, and local pack clone.
 
 - `pack-objects`, `repack`, and `gc` write pack v2 with idx v2, OFS/REF deltas, sliding-window delta search, and a maximum delta depth of 50. Stock `git verify-pack` and `git fsck --full` accept Blood-written packs.
 - `clone --no-local` writes a local clone pack and checks out from it. `repack -a -d` consolidates to one pack and preserves the reachable object graph. Single-pack reuse is validated before skipping a rewrite.

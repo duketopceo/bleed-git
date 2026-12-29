@@ -1,0 +1,474 @@
+namespace git_cli
+
+struct V2Request {
+    command: str,
+    prefixes: Vec<str>,
+    symrefs: bool,
+    peel: bool,
+    unborn: bool,
+    wants: Vec<str>,
+    haves: Vec<str>,
+    done: bool,
+    ofs_delta: bool,
+    no_progress: bool,
+}
+
+struct FetchSession {
+    wants: Vec<str>,
+    haves: Vec<str>,
+}
+
+fn v2_list_contains(items: Vec<str>, value: str) -> bool {
+    for item in items.clone() {
+        if item == value {
+            return true
+        }
+    }
+    false
+}
+
+fn v2_list_add(mut items: Vec<str>, value: str) -> () {
+    if !v2_list_contains(items.clone(), value) {
+        items.push(value.clone())
+    }
+}
+
+fn v2_empty_request() -> V2Request {
+    V2Request {
+        command: "",
+        prefixes: [],
+        symrefs: false,
+        peel: false,
+        unborn: false,
+        wants: [],
+        haves: [],
+        done: false,
+        ofs_delta: false,
+        no_progress: false,
+    }
+}
+
+fn v2_read_request(mut io: PktIo) -> Option<V2Request> needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+    let req = v2_empty_request()
+    let in_args = false
+    let saw_any = false
+    loop {
+        let next = pktio_read_packet(mut io)?
+        match next {
+            .None => {
+                if saw_any {
+                    return .Some(req)
+                }
+                return Option.None
+            }
+            .Some(packet) => {
+                if packet.kind is .Flush {
+                    if saw_any {
+                        return .Some(req)
+                    }
+                    continue
+                }
+                if packet.kind is .Delim {
+                    in_args = true
+                    saw_any = true
+                    continue
+                }
+                if packet.kind is .ResponseEnd {
+                    continue
+                }
+                let text = match git_core.pkt_payload_text(packet.data) {
+                    .Some(value) => value.trim().clone(),
+                    .None => continue,
+                }
+                saw_any = true
+                if !in_args {
+                    if text.starts_with("command=") {
+                        req.command = text[8..text.len()].clone()
+                    }
+                    continue
+                }
+                if text == "symrefs" {
+                    req.symrefs = true
+                } else if text == "peel" {
+                    req.peel = true
+                } else if text == "unborn" {
+                    req.unborn = true
+                } else if text == "ofs-delta" {
+                    req.ofs_delta = true
+                } else if text == "no-progress" {
+                    req.no_progress = true
+                } else if text == "done" {
+                    req.done = true
+                } else if text.starts_with("ref-prefix ") {
+                    req.prefixes.push(text[11..text.len()].clone())
+                } else if text.starts_with("want ") {
+                    req.wants.push(text[5..text.len()].clone())
+                } else if text.starts_with("have ") {
+                    req.haves.push(text[5..text.len()].clone())
+                }
+            }
+        }
+    }
+}
+
+fn v2_flush_bytes() -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(4u64)
+    git_core.pkt_flush_into(mut out)
+    out.into_vec()
+}
+
+fn v2_error_bytes(message: str) -> Vec<u8> {
+    git_core.protocol_error_packet(message)
+}
+
+fn v2_write_error(mut io: PktIo, message: str) -> () needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+    pktio_write_bytes(mut io, v2_error_bytes(message))?
+    pktio_write_bytes(mut io, v2_flush_bytes())?
+}
+
+fn v2_match_prefix(prefixes: Vec<str>, name: str) -> bool {
+    if prefixes.len() == 0u64 {
+        return true
+    }
+    for prefix in prefixes.clone() {
+        if name.starts_with(prefix) {
+            return true
+        }
+    }
+    false
+}
+
+fn v2_peeled_oid(git_dir: str, name: str, oid: str, cached: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    if !name.starts_with("refs/tags/") {
+        return Option.None
+    }
+    match cached {
+        .Some(value) => if value != oid {
+            return .Some(value.clone())
+        },
+        .None => (),
+    }
+    let kind_oid = try { git_core.peel_object(git_dir, oid)? } catch { git_core.GitError.Message(_) => return Option.None }
+    if kind_oid.0 != "tag" {
+        return .None
+    }
+    .Some(kind_oid.1.clone())
+}
+
+fn v2_serve_ls_refs(git_dir: str, mut io: PktIo, req: V2Request) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+    let head_target: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let head_oid: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    if v2_match_prefix(req.prefixes.clone(), "HEAD") {
+        match head_oid {
+            .Some(oid) => {
+                if oid != git_core.ZERO_OID {
+                    let line = "${oid} HEAD"
+                    if req.symrefs {
+                        match head_target {
+                            .Some(target) => pktio_write_text(mut io, "${line} symref-target:${target}\n")?,
+                            .None => pktio_write_text(mut io, "${line}\n")?,
+                        }
+                    } else {
+                        pktio_write_text(mut io, "${line}\n")?
+                    }
+                }
+            }
+            .None => {
+                if req.unborn && req.symrefs {
+                    match head_target {
+                        .Some(target) => pktio_write_text(mut io, "unborn HEAD symref-target:${target}\n")?,
+                        .None => pktio_write_text(mut io, "unborn HEAD\n")?,
+                    }
+                } else if req.unborn {
+                    pktio_write_text(mut io, "unborn HEAD\n")?
+                }
+            }
+        }
+    }
+    let refs = try { git_core.list_refs(git_dir)? } catch { git_core.GitError.Message(text) => fail .Message(text) }
+    for entry in refs {
+        if !v2_match_prefix(req.prefixes.clone(), entry.name) {
+            continue
+        }
+        let line = "${entry.oid} ${entry.name}"
+        let with_sym = if req.symrefs {
+            match entry.symref {
+                .Some(target) => "${line} symref-target:${target}",
+                .None => line,
+            }
+        } else {
+            line
+        }
+        let full = if req.peel {
+            match v2_peeled_oid(git_dir, entry.name.clone(), entry.oid.clone(), entry.peeled.clone()) {
+                .Some(peeled) => "${with_sym} peeled:${peeled}",
+                .None => with_sym,
+            }
+        } else {
+            with_sym
+        }
+        pktio_write_text(mut io, "${full}\n")?
+    }
+    pktio_write_bytes(mut io, v2_flush_bytes())?
+}
+
+fn v2_validate_wants(git_dir: str, wants: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for oid in wants.clone() {
+        if !git_core.object_exists(git_dir, oid) {
+            return .Some(oid.clone())
+        }
+    }
+    Option.None
+}
+
+fn v2_filter_reachable(git_dir: str, oids: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    if oids.len() == 0u64 {
+        return []
+    }
+    let reachable = try { git_core.collect_reachable_oids(git_dir, oids)? } catch { git_core.GitError.Message(_) => return [] }
+    reachable
+}
+
+fn v2_subtract(base: Vec<str>, excluded: Vec<str>) -> Vec<str> {
+    let result: Vec<str> = []
+    for oid in base.clone() {
+        let found = false
+        for skip in excluded.clone() {
+            if skip == oid {
+                found = true
+                break
+            }
+        }
+        if !found {
+            result.push(oid.clone())
+        }
+    }
+    result
+}
+
+fn v2_serve_fetch(git_dir: str, mut io: PktIo, req: V2Request, mut session: FetchSession, quiet: bool) -> FetchSession needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+    for want in req.wants.clone() {
+        v2_list_add(mut session.wants, want)
+    }
+    for have in req.haves.clone() {
+        v2_list_add(mut session.haves, have)
+    }
+    match v2_validate_wants(git_dir, session.wants.clone()) {
+        .Some(missing) => {
+            v2_write_error(mut io, "upload-pack: not our ref ${missing}")?
+            return session.clone()
+        }
+        .None => (),
+    }
+    if !req.done {
+        let common: Vec<str> = []
+        for have in req.haves.clone() {
+            if git_core.object_exists(git_dir, have) && !v2_list_contains(common.clone(), have) {
+                common.push(have.clone())
+            }
+        }
+        let response = git_core.acknowledgments_response(common, false)
+        pktio_write_bytes(mut io, response)?
+        return session.clone()
+    }
+    let wants_reachable = v2_filter_reachable(git_dir, session.wants.clone())
+    let have_oids: Vec<str> = []
+    for have in session.haves.clone() {
+        if git_core.object_exists(git_dir, have) {
+            have_oids.push(have.clone())
+        }
+    }
+    let excluded = v2_filter_reachable(git_dir, have_oids)
+    let sending = v2_subtract(wants_reachable, excluded)
+    let built = try { git_core.build_pack(git_dir, sending, true, 10u64, 50u64)? } catch { git_core.GitError.Message(text) => fail .Message(text) }
+    let response = git_core.packfile_response(built.raw, !req.no_progress && !quiet)
+    pktio_write_bytes(mut io, response)?
+    session.wants = []
+    session.haves = []
+    session.clone()
+}
+
+fn v2_serve_commands(git_dir: str, mut io: PktIo, quiet: bool) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+    let session = FetchSession { wants: [], haves: [] }
+    loop {
+        let next = try { v2_read_request(mut io)? } catch {
+            NetError.Message(text) => {
+                v2_write_error(mut io, text)?
+                return ()
+            }
+            NetError.Eof => return (),
+            NetError.Protocol(text) => {
+                v2_write_error(mut io, text)?
+                return ()
+            }
+        }
+        match next {
+            .None => return (),
+            .Some(req) => {
+                if req.command == "ls-refs" {
+                    v2_serve_ls_refs(git_dir, mut io, req)?
+                } else if req.command == "fetch" {
+                    session = v2_serve_fetch(git_dir, mut io, req, mut session, quiet)?
+                } else if req.command.len() == 0u64 {
+                    v2_write_error(mut io, "upload-pack: expected command")?
+                    return ()
+                } else {
+                    v2_write_error(mut io, "upload-pack: unknown command '${req.command}'")?
+                    return ()
+                }
+            }
+        }
+    }
+}
+
+fn daemon_repo_path(base_path: str, request_path: str) -> Option<str> {
+    if request_path.len() == 0u64 || !request_path.starts_with("/") {
+        return Option.None
+    }
+    let segments = request_path.split("/")
+    for segment in segments.clone() {
+        if segment == ".." || segment == "." {
+            return Option.None
+        }
+    }
+    let start = 0u64
+    while start < request_path.len() && request_path.byte(start) == 47u8 {
+        start = start + 1u64
+    }
+    let rel = request_path[start..request_path.len()].clone()
+    if rel.len() == 0u64 {
+        return Option.None
+    }
+    let base = std.path.normalize(base_path)
+    let candidate = std.path.normalize(std.path.join(base.clone(), rel.clone()))
+    let base_root = if base == "/" { base.clone() } else { "${base}/" }
+    if !candidate.starts_with(base_root.clone()) {
+        return Option.None
+    }
+    .Some(candidate)
+}
+
+fn daemon_repo_exists(path: str) -> bool needs { std.sys.Fs } {
+    let head = std.path.join(path, "HEAD")
+    let objects = std.path.join(path, "objects")
+    let has_head = try { std.sys.Fs.exists(head)? } catch { std.sys.IoError { .. } => false }
+    let has_objects = try { std.sys.Fs.exists(objects)? } catch { std.sys.IoError { .. } => false }
+    has_head && has_objects
+}
+
+pub fn serve_v2_session(mut io: PktIo, base_path: str, quiet: bool) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+    let first = pktio_read_packet(mut io)?
+    match first {
+        .None => return (),
+        .Some(packet) => {
+            if !(packet.kind is .Data) {
+                v2_write_error(mut io, "upload-pack: expected service request")?
+                return ()
+            }
+            let req = git_core.parse_service_request(packet.data)
+            if req.service != "git-upload-pack" {
+                v2_write_error(mut io, "unsupported service '${req.service}'")?
+                return ()
+            }
+            if req.version != 2u64 {
+                v2_write_error(mut io, "protocol version ${req.version} is not supported; use version 2")?
+                return ()
+            }
+            let git_dir = match daemon_repo_path(base_path, req.path.clone()) {
+                .Some(path) => path,
+                .None => {
+                    v2_write_error(mut io, "invalid repository path '${req.path}'")?
+                    return ()
+                }
+            }
+            if !daemon_repo_exists(git_dir) {
+                v2_write_error(mut io, "repository '${req.path}' does not exist")?
+                return ()
+            }
+            pktio_write_bytes(mut io, git_core.protocol_v2_advertisement())?
+            v2_serve_commands(git_dir, mut io, quiet)?
+        }
+    }
+}
+
+pub fn git_dir_for_upload_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let direct = std.path.normalize(path)
+    if daemon_repo_exists(direct) {
+        return .Some(direct)
+    }
+    let nested = std.path.join(direct, ".git")
+    if daemon_repo_exists(nested) {
+        return .Some(nested)
+    }
+    Option.None
+}
+
+fn upload_pack_err(text: str) -> () needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_err_bytes(text)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn run_upload_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+    let advertise_only = false
+    let stateless = false
+    let positional: Vec<str> = []
+    let end_opts = false
+    for arg in opts.command_args.clone() {
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && arg == "--advertise-refs" {
+            advertise_only = true
+        } else if !end_opts && arg == "--stateless-rpc" {
+            stateless = true
+        } else if !end_opts && arg == "--strict" {
+            ()
+        } else if !end_opts && arg.starts_with("-") {
+            upload_pack_err("fatal: unknown option '${arg}'\n")
+            return 129
+        } else {
+            positional.push(arg.clone())
+        }
+    }
+    if positional.len() != 1u64 {
+        upload_pack_err("usage: git upload-pack [--advertise-refs] [--stateless-rpc] <directory>\n")
+        return 129
+    }
+    let git_dir = match git_dir_for_upload_path(positional[0].clone()) {
+        .Some(path) => path,
+        .None => {
+            upload_pack_err("fatal: '${positional[0]}' does not appear to be a git repository\n")
+            return 128
+        }
+    }
+    if advertise_only {
+        let raw = git_core.protocol_v2_advertisement()
+        let _ = try { std.sys.Stdio.write_out(raw)?; true } catch { std.sys.IoError { .. } => false }
+        return 0
+    }
+    let mut_io = pktio_stdio()
+    if stateless {
+        let session = FetchSession { wants: [], haves: [] }
+        let next = try { v2_read_request(mut mut_io)? } catch { NetError.Message(_) => return 1, NetError.Eof => return 0, NetError.Protocol(_) => return 1 }
+        match next {
+            .None => return 0,
+            .Some(req) => {
+                if req.command == "ls-refs" {
+                    let ok = try { v2_serve_ls_refs(git_dir, mut mut_io, req)?; true } catch { NetError.Message(_) => false, NetError.Eof => false, NetError.Protocol(_) => false }
+                    if ok { 0 } else { 1 }
+                } else if req.command == "fetch" {
+                    let ok = try { let _ = v2_serve_fetch(git_dir, mut mut_io, req, mut session, false)?; true } catch { NetError.Message(_) => false, NetError.Eof => false, NetError.Protocol(_) => false }
+                    if ok { 0 } else { 1 }
+                } else {
+                    let _ = try { v2_write_error(mut mut_io, "upload-pack: unknown command '${req.command}'")?; true } catch { NetError.Message(_) => false, NetError.Eof => false, NetError.Protocol(_) => false }
+                    1
+                }
+            }
+        }
+    } else {
+        let sent = try { pktio_write_bytes(mut mut_io, git_core.protocol_v2_advertisement())?; true } catch { NetError.Message(_) => false, NetError.Eof => false, NetError.Protocol(_) => false }
+        if !sent {
+            return 1
+        }
+        let served = try { v2_serve_commands(git_dir, mut mut_io, false)?; true } catch { NetError.Message(_) => false, NetError.Eof => false, NetError.Protocol(_) => false }
+        if served { 0 } else { 1 }
+    }
+}

@@ -1,0 +1,174 @@
+namespace git_core
+
+pub const PKT_MAX_LEN: u64 = 65520u64
+
+pub enum PktKind {
+    Data,
+    Flush,
+    Delim,
+    ResponseEnd,
+}
+
+pub struct Packet {
+    pub kind: PktKind,
+    pub data: Vec<u8>,
+}
+
+pub enum DecodePacket {
+    Packet { packet: Packet, next: u64 },
+    Incomplete,
+    Invalid,
+}
+
+pub fn pkt_hex_value(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 {
+        .Some(b - 48u8)
+    } else if b >= 97u8 && b <= 102u8 {
+        .Some(b - 97u8 + 10u8)
+    } else if b >= 65u8 && b <= 70u8 {
+        .Some(b - 65u8 + 10u8)
+    } else {
+        .None
+    }
+}
+
+pub fn pkt_parse_length(header: [u8]) -> Option<u64> {
+    if header.len() < 4u64 {
+        return Option.None
+    }
+    let a = match pkt_hex_value(header[0]) { .Some(v) => v, .None => return .None }
+    let b = match pkt_hex_value(header[1]) { .Some(v) => v, .None => return .None }
+    let c = match pkt_hex_value(header[2]) { .Some(v) => v, .None => return .None }
+    let d = match pkt_hex_value(header[3]) { .Some(v) => v, .None => return .None }
+    .Some(a.to_u64() * 4096u64 + b.to_u64() * 256u64 + c.to_u64() * 16u64 + d.to_u64())
+}
+
+fn pkt_hex_digit(value: u8) -> u8 {
+    if value < 10u8 { 48u8 + value } else { 97u8 + (value - 10u8) }
+}
+
+pub fn pkt_append_control(mut out: std.bytes.Bytes, length: u64) {
+    out.push_byte(pkt_hex_digit(((length >> 12u64) & 15u64).to_u8()))
+    out.push_byte(pkt_hex_digit(((length >> 8u64) & 15u64).to_u8()))
+    out.push_byte(pkt_hex_digit(((length >> 4u64) & 15u64).to_u8()))
+    out.push_byte(pkt_hex_digit((length & 15u64).to_u8()))
+}
+
+pub fn pkt_append_bytes(mut out: std.bytes.Bytes, data: [u8]) {
+    pkt_append_control(mut out, data.len() + 4u64)
+    out.push_bytes(data)
+}
+
+pub fn pkt_append_text(mut out: std.bytes.Bytes, text: str) {
+    let raw = std.bytes.of_str(text)
+    pkt_append_bytes(mut out, raw)
+}
+
+pub fn pkt_encode(data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(data.len() + 4u64)
+    pkt_append_bytes(mut out, data)
+    out.into_vec()
+}
+
+pub fn pkt_encode_text(text: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 4u64)
+    pkt_append_text(mut out, text)
+    out.into_vec()
+}
+
+pub fn pkt_flush_into(mut out: std.bytes.Bytes) {
+    out.push_bytes(b"0000")
+}
+
+pub fn pkt_delim_into(mut out: std.bytes.Bytes) {
+    out.push_bytes(b"0001")
+}
+
+pub fn pkt_response_end_into(mut out: std.bytes.Bytes) {
+    out.push_bytes(b"0002")
+}
+
+pub fn pkt_decode_at(raw: [u8], pos: u64) -> DecodePacket {
+    if pos + 4u64 > raw.len() {
+        return DecodePacket.Incomplete
+    }
+    let length = match pkt_parse_length(raw[pos..pos + 4u64]) {
+        .Some(v) => v,
+        .None => return DecodePacket.Invalid,
+    }
+    if length == 0u64 {
+        return DecodePacket.Packet {
+            packet: Packet { kind: PktKind.Flush, data: [] },
+            next: pos + 4u64,
+        }
+    }
+    if length == 1u64 {
+        return DecodePacket.Packet {
+            packet: Packet { kind: PktKind.Delim, data: [] },
+            next: pos + 4u64,
+        }
+    }
+    if length == 2u64 {
+        return DecodePacket.Packet {
+            packet: Packet { kind: PktKind.ResponseEnd, data: [] },
+            next: pos + 4u64,
+        }
+    }
+    if length < 4u64 || length > PKT_MAX_LEN {
+        return DecodePacket.Invalid
+    }
+    if pos + length > raw.len() {
+        return DecodePacket.Incomplete
+    }
+    let payload = std.bytes.Bytes.with_capacity(length - 4u64)
+    payload.push_bytes(raw[pos + 4u64..pos + length])
+    DecodePacket.Packet {
+        packet: Packet { kind: PktKind.Data, data: payload.into_vec() },
+        next: pos + length,
+    }
+}
+
+pub fn pkt_payload_text(data: [u8]) -> Option<str> {
+    try {
+        .Some(std.text.from_utf8_slice(data)?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+}
+
+test "pkt-line encodes data and controls" {
+    assert pkt_encode_text("hello\n") == std.bytes.of_str("000ahello\n")
+    assert pkt_encode(b"") == std.bytes.of_str("0004")
+    let out = std.bytes.Bytes.new()
+    pkt_flush_into(mut out)
+    pkt_delim_into(mut out)
+    pkt_response_end_into(mut out)
+    assert out.into_vec() == std.bytes.of_str("000000010002")
+}
+
+test "pkt-line decodes data controls and incomplete input" {
+    let raw = std.bytes.of_str("000ahello\n000000010002")
+    match pkt_decode_at(raw, 0u64) {
+        .Packet { packet: p, next: n } => {
+            assert n == 10u64
+            assert p.kind is .Data
+            assert p.data == std.bytes.of_str("hello\n")
+        },
+        _ => fail std.Malformed { at: 0u64 },
+    }
+    match pkt_decode_at(raw, 10u64) {
+        .Packet { packet: p, next: n } => {
+            assert n == 14u64
+            assert p.kind is .Flush
+        },
+        _ => fail std.Malformed { at: 10u64 },
+    }
+    match pkt_decode_at(std.bytes.of_str("000ahel"), 0u64) {
+        .Incomplete => (),
+        _ => fail std.Malformed { at: 0u64 },
+    }
+    match pkt_decode_at(std.bytes.of_str("zzzz"), 0u64) {
+        .Invalid => (),
+        _ => fail std.Malformed { at: 0u64 },
+    }
+}

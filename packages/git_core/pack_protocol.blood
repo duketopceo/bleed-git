@@ -1,0 +1,81 @@
+namespace git_core
+
+pub fn fetch_request_v2(wants: Vec<str>, haves: Vec<str>, done: bool, ofs_delta: bool, no_progress: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(1024u64 + wants.len() * 56u64 + haves.len() * 56u64)
+    pkt_append_text(mut out, "command=fetch\n")
+    pkt_append_text(mut out, "agent=${PROTOCOL_V2_AGENT}\n")
+    pkt_append_text(mut out, "object-format=sha1\n")
+    pkt_delim_into(mut out)
+    if ofs_delta {
+        pkt_append_text(mut out, "ofs-delta\n")
+    }
+    if no_progress {
+        pkt_append_text(mut out, "no-progress\n")
+    }
+    for oid in wants.clone() {
+        pkt_append_text(mut out, "want ${oid}\n")
+    }
+    for oid in haves.clone() {
+        pkt_append_text(mut out, "have ${oid}\n")
+    }
+    if done {
+        pkt_append_text(mut out, "done\n")
+    }
+    pkt_flush_into(mut out)
+    out.into_vec()
+}
+
+pub fn packfile_response(pack: [u8], send_progress: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(pack.len() + 64u64)
+    pkt_append_text(mut out, "packfile\n")
+    if send_progress && pack.len() > 0u64 {
+        let progress = "Enumerating objects: done.\n"
+        let wrapped = sideband_encode(SIDEBAND_PROGRESS, std.bytes.of_str(progress))
+        out.push_bytes(wrapped)
+    }
+    let wrapped_pack = sideband_encode(SIDEBAND_PACK, pack)
+    out.push_bytes(wrapped_pack)
+    pkt_flush_into(mut out)
+    out.into_vec()
+}
+
+pub fn acknowledgments_response(common: Vec<str>, ready: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(256u64 + common.len() * 56u64)
+    pkt_append_text(mut out, "acknowledgments\n")
+    if common.len() == 0u64 {
+        pkt_append_text(mut out, "NAK\n")
+    } else {
+        for oid in common.clone() {
+            pkt_append_text(mut out, "ACK ${oid}\n")
+        }
+    }
+    if ready {
+        pkt_append_text(mut out, "ready\n")
+        pkt_delim_into(mut out)
+    } else {
+        pkt_flush_into(mut out)
+    }
+    out.into_vec()
+}
+
+test "fetch request carries wants haves done and flags" {
+    let raw = fetch_request_v2(["1111111111111111111111111111111111111111".clone()], ["2222222222222222222222222222222222222222".clone()], true, true, true)
+    let text = std.text.from_utf8_lossy(raw)
+    assert text.contains("command=fetch\n")
+    assert text.contains("ofs-delta\n")
+    assert text.contains("no-progress\n")
+    assert text.contains("want 1111111111111111111111111111111111111111\n")
+    assert text.contains("have 2222222222222222222222222222222222222222\n")
+    assert text.contains("done\n")
+    assert text.ends_with("0000")
+}
+
+test "packfile response wraps pack on sideband channel one" {
+    let pack = std.bytes.of_str("PACKTEST")
+    let response = packfile_response(pack, false)
+    let text = std.text.from_utf8_lossy(response)
+    assert text.starts_with("000dpackfile\n")
+    assert response.len() == 30u64
+    assert response[17] == 1u8
+    assert response[response.len() - 4u64..response.len()] == std.bytes.of_str("0000")
+}

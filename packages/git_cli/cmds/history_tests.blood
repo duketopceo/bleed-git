@@ -8,12 +8,12 @@ priv fn hist_args(items: [str]) -> Vec<str> {
     out
 }
 
-priv fn hist_clear() needs { std.sys.Stdio.CaptureControl } {
+priv fn hist_clear() needs { std.sys.Stdio.CaptureControl, std.sys.Net } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
 }
 
-priv fn hist_env() needs { std.sys.Env.TestControl } {
+priv fn hist_env() needs { std.sys.Env.TestControl, std.sys.Net } {
     std.sys.Env.Test.set("HOME", "/home/tester")
     std.sys.Env.Test.set("USER", "tester")
     std.sys.Env.Test.set("GIT_CONFIG_NOSYSTEM", "1")
@@ -25,7 +25,7 @@ priv fn hist_env() needs { std.sys.Env.TestControl } {
     std.sys.Env.Test.set("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+0000")
 }
 
-priv fn hist_setup_repo() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { std.sys.IoError } {
+priv fn hist_setup_repo() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } fails { std.sys.IoError } {
     hist_env()
     hist_clear()
     assert run_in(hist_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
@@ -34,14 +34,14 @@ priv fn hist_setup_repo() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sy
     std.sys.Fs.write("/repo/b.txt", b"second\n")?
 }
 
-priv fn hist_initial_commit() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } {
+priv fn hist_initial_commit() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } {
     assert run_in(hist_args(["-C", "/repo", "add", "-A"]), "/work") == 0
     hist_clear()
     assert run_in(hist_args(["-C", "/repo", "commit", "-qm", "initial"]), "/work") == 0
     hist_clear()
 }
 
-priv fn hist_rev_parse(rev: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+priv fn hist_rev_parse(rev: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } fails { std.Malformed } {
     hist_clear()
     assert run_in(hist_args(["-C", "/repo", "rev-parse", rev.clone()]), "/work") == 0
     let out = std.sys.Stdio.Capture.stdout_text()?.trim().clone()
@@ -49,7 +49,7 @@ priv fn hist_rev_parse(rev: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.s
     out
 }
 
-priv fn hist_status_porcelain() -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+priv fn hist_status_porcelain() -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } fails { std.Malformed } {
     hist_clear()
     assert run_in(hist_args(["-C", "/repo", "status", "--porcelain"]), "/work") == 0
     let out = std.sys.Stdio.Capture.stdout_text()?.clone()
@@ -58,7 +58,7 @@ priv fn hist_status_porcelain() -> str needs { std.sys.Fs, std.sys.Stdio, std.sy
 }
 
 test "history fixture commits amend and log match stock object IDs" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         hist_setup_repo()?
         hist_initial_commit()
         let c1 = hist_rev_parse("HEAD")?
@@ -104,7 +104,7 @@ test "history fixture commits amend and log match stock object IDs" {
 }
 
 test "diff rename detection matches stock similarity score and patch" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         hist_env()
         hist_clear()
         assert run_in(hist_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
@@ -143,7 +143,7 @@ test "diff rename detection matches stock similarity score and patch" {
 }
 
 test "checkout refuses tracked changes and reset hard restores tree" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         hist_setup_repo()?
         hist_initial_commit()
         let c1 = hist_rev_parse("HEAD")?
@@ -184,7 +184,7 @@ test "checkout refuses tracked changes and reset hard restores tree" {
 }
 
 test "branch delete refuses unmerged commits" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         hist_setup_repo()?
         hist_initial_commit()
         hist_clear()
@@ -208,7 +208,7 @@ test "branch delete refuses unmerged commits" {
 }
 
 test "annotated tag object matches stock bytes and verify-tag succeeds" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         hist_setup_repo()?
         hist_initial_commit()
         hist_clear()
@@ -226,7 +226,7 @@ test "annotated tag object matches stock bytes and verify-tag succeeds" {
 }
 
 test "local clone copies refs objects and checked out files" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         hist_setup_repo()?
         hist_initial_commit()
         let c1 = hist_rev_parse("HEAD")?

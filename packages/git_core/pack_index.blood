@@ -221,3 +221,223 @@ pub fn encode_pack_index(pack_checksum: str, entries: Vec<PackIndexEntry>) -> Ve
     final_out.into_vec()
 }
 
+
+pub struct PackIndexSummary {
+    pub entries: Vec<PackIndexEntry>,
+    pub pack_checksum: str,
+    pub count: u64,
+}
+
+fn pack_lean_find_offset(entries: Vec<PackRawEntry>, offset: u64) -> Option<u64> {
+    let i = 0u64
+    while i < entries.len() {
+        if entries[i].offset == offset {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+fn pack_lean_find_oid(oids: Vec<str>, resolved: Vec<bool>, want: str, skip: u64) -> Option<u64> {
+    let i = 0u64
+    while i < oids.len() {
+        if i != skip && resolved[i] && oids[i] == want {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+fn pack_lean_load(
+    raw: [u8],
+    entries: Vec<PackRawEntry>,
+    oids: Vec<str>,
+    resolved: Vec<bool>,
+    idx: u64,
+    git_dir: Option<str>,
+    depth: u64,
+) -> (str, Vec<u8>) needs { std.sys.Fs } fails { GitError } {
+    if depth > 512u64 {
+        fail .Message("pack delta chain is too deep")
+    }
+    let entry = pack_parse_entry(raw, entries[idx].offset)?
+    let code = entry.kind_code
+    if code >= PACK_TYPE_COMMIT && code <= PACK_TYPE_TAG {
+        return (pack_type_name(code)?, entry.payload)
+    }
+    if code == PACK_TYPE_OFS_DELTA {
+        let base_idx = match pack_lean_find_offset(entries, entry.base_offset) {
+            .Some(v) => v,
+            .None => fail .Message("pack offset delta base not found"),
+        }
+        if !resolved[base_idx] {
+            fail .Message("pack offset delta base is unresolved")
+        }
+        let pair = pack_lean_load(raw, entries, oids, resolved, base_idx, git_dir, depth + 1u64)?
+        let data = apply_delta(pair.1, entry.payload)?
+        return (pair.0, data)
+    }
+    if code == PACK_TYPE_REF_DELTA {
+        let base_idx_opt = pack_lean_find_oid(oids, resolved, entry.base_oid.clone(), idx)
+        match base_idx_opt {
+            .Some(base_idx) => {
+                let pair = pack_lean_load(raw, entries, oids, resolved, base_idx, git_dir, depth + 1u64)?
+                let data = apply_delta(pair.1, entry.payload)?
+                return (pair.0, data)
+            }
+            .None => (),
+        }
+        match git_dir {
+            .Some(gd) => {
+                let base = read(gd, entry.base_oid.clone())?
+                let data = apply_delta(base.data, entry.payload)?
+                return (base.kind, data)
+            }
+            .None => fail .Message("pack reference delta base '${entry.base_oid}' not found"),
+        }
+    }
+    fail .Message("invalid pack object type")
+}
+
+pub fn index_pack_summary(raw: [u8], git_dir: Option<str>) -> PackIndexSummary needs { std.sys.Fs } fails { GitError } {
+    let header = pack_parse_header(raw)?
+    let entries: Vec<PackRawEntry> = []
+    let oids: Vec<str> = []
+    let kinds: Vec<str> = []
+    let resolved: Vec<bool> = []
+    let pending: Vec<u64> = []
+    let idx_entries: Vec<PackIndexEntry> = []
+    let pos = 12u64
+    let i = 0u64
+    while i < header.count {
+        let entry = pack_parse_entry(raw, pos)?
+        pos = entry.end_offset
+        let meta = PackRawEntry {
+            offset: entry.offset,
+            data_offset: entry.data_offset,
+            end_offset: entry.end_offset,
+            kind_code: entry.kind_code,
+            declared_size: entry.declared_size,
+            payload: [],
+            base_offset: entry.base_offset,
+            base_oid: entry.base_oid.clone(),
+            crc: entry.crc,
+        }
+        entries.push(meta)
+        oids.push("")
+        kinds.push("")
+        resolved.push(false)
+        let idx = entries.len() - 1u64
+        let code = entry.kind_code
+        if code >= PACK_TYPE_COMMIT && code <= PACK_TYPE_TAG {
+            let kind = pack_type_name(code)?
+            let oid = object_id(kind, entry.payload)
+            oids[idx] = oid.clone()
+            kinds[idx] = kind
+            resolved[idx] = true
+            idx_entries.push(PackIndexEntry { oid: oid, crc: entry.crc, offset: entry.offset })
+        } else if code == PACK_TYPE_OFS_DELTA {
+            let base_idx = match pack_lean_find_offset(entries, entry.base_offset) {
+                .Some(v) => v,
+                .None => fail .Message("pack offset delta base not found"),
+            }
+            if resolved[base_idx] {
+                let pair = pack_lean_load(raw, entries, oids, resolved, base_idx, git_dir.clone(), 0u64)?
+                let data = apply_delta(pair.1, entry.payload)?
+                let oid = object_id(pair.0.clone(), data)
+                oids[idx] = oid.clone()
+                kinds[idx] = pair.0
+                resolved[idx] = true
+                idx_entries.push(PackIndexEntry { oid: oid, crc: entry.crc, offset: entry.offset })
+            } else {
+                pending.push(idx)
+            }
+        } else if code == PACK_TYPE_REF_DELTA {
+            pending.push(idx)
+        } else {
+            fail .Message("invalid pack object type")
+        }
+        i = i + 1u64
+    }
+    if pos != raw.len() - 20u64 {
+        fail .Message("pack has trailing data")
+    }
+    let remaining = pending.clone()
+    while remaining.len() > 0u64 {
+        let still: Vec<u64> = []
+        let progress = false
+        for idx in remaining.clone() {
+            let entry = pack_parse_entry(raw, entries[idx].offset)?
+            let code = entries[idx].kind_code
+            if code == PACK_TYPE_OFS_DELTA {
+                let base_idx = match pack_lean_find_offset(entries, entries[idx].base_offset) {
+                    .Some(v) => v,
+                    .None => fail .Message("pack offset delta base not found"),
+                }
+                if resolved[base_idx] {
+                    let pair = pack_lean_load(raw, entries, oids, resolved, base_idx, git_dir.clone(), 0u64)?
+                    let data = apply_delta(pair.1, entry.payload)?
+                    let oid = object_id(pair.0.clone(), data)
+                    oids[idx] = oid.clone()
+                    kinds[idx] = pair.0
+                    resolved[idx] = true
+                    idx_entries.push(PackIndexEntry { oid: oid, crc: entries[idx].crc, offset: entries[idx].offset })
+                    progress = true
+                } else {
+                    still.push(idx)
+                }
+            } else {
+                let base_oid = entries[idx].base_oid.clone()
+                let base_idx_opt = pack_lean_find_oid(oids, resolved, base_oid.clone(), idx)
+                match base_idx_opt {
+                    .Some(base_idx) => {
+                        let pair = pack_lean_load(raw, entries, oids, resolved, base_idx, git_dir.clone(), 0u64)?
+                        let data = apply_delta(pair.1, entry.payload)?
+                        let oid = object_id(pair.0.clone(), data)
+                        oids[idx] = oid.clone()
+                        kinds[idx] = pair.0
+                        resolved[idx] = true
+                        idx_entries.push(PackIndexEntry { oid: oid, crc: entries[idx].crc, offset: entries[idx].offset })
+                        progress = true
+                    }
+                    .None => {
+                        let external: Option<GitObject> = match git_dir.clone() {
+                            .Some(gd) => {
+                                let found: Option<GitObject> = try {
+                                    Option.Some(read(gd, base_oid.clone())?)
+                                } catch {
+                                    GitError.Message(_) => Option.None
+                                }
+                                found
+                            }
+                            .None => Option.None,
+                        }
+                        match external {
+                            .Some(base) => {
+                                let data = apply_delta(base.data, entry.payload)?
+                                let oid = object_id(base.kind.clone(), data)
+                                oids[idx] = oid.clone()
+                                kinds[idx] = base.kind
+                                resolved[idx] = true
+                                idx_entries.push(PackIndexEntry { oid: oid, crc: entries[idx].crc, offset: entries[idx].offset })
+                                progress = true
+                            }
+                            .None => still.push(idx),
+                        }
+                    }
+                }
+            }
+        }
+        if still.len() > 0u64 && !progress {
+            let bad = still[0]
+            fail .Message("pack reference delta base '${entries[bad].base_oid}' not found")
+        }
+        remaining = still
+    }
+    if idx_entries.len() != header.count {
+        fail .Message("pack object count mismatch")
+    }
+    PackIndexSummary { entries: idx_entries, pack_checksum: header.checksum, count: header.count }
+}

@@ -1,0 +1,130 @@
+namespace git_core
+
+pub struct RemoteRef {
+    pub oid: str,
+    pub name: str,
+    pub symref: Option<str>,
+    pub peeled: Option<str>,
+}
+
+pub fn ls_refs_request(prefixes: Vec<str>, symrefs: bool, peel: bool, unborn: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    pkt_append_text(mut out, "command=ls-refs\n")
+    pkt_append_text(mut out, "agent=${PROTOCOL_V2_AGENT}\n")
+    pkt_append_text(mut out, "object-format=sha1\n")
+    pkt_delim_into(mut out)
+    if peel {
+        pkt_append_text(mut out, "peel\n")
+    }
+    if symrefs {
+        pkt_append_text(mut out, "symrefs\n")
+    }
+    if unborn {
+        pkt_append_text(mut out, "unborn\n")
+    }
+    for prefix in prefixes.clone() {
+        pkt_append_text(mut out, "ref-prefix ${prefix}\n")
+    }
+    pkt_flush_into(mut out)
+    out.into_vec()
+}
+
+pub fn parse_ls_refs_line(line: str) -> Option<RemoteRef> {
+    let trimmed = line.trim()
+    if trimmed.len() == 0u64 {
+        return .None
+    }
+    let parts = trimmed.split(" ")
+    if parts.len() < 2u64 {
+        return .None
+    }
+    let first = parts[0].clone()
+    let second = parts[1].clone()
+    let symref: Option<str> = Option.None
+    let peeled: Option<str> = Option.None
+    let i = 2u64
+    while i < parts.len() {
+        let attr = parts[i].clone()
+        if attr.starts_with("symref-target:") {
+            symref = .Some(attr[14..attr.len()].clone())
+        } else if attr.starts_with("peeled:") {
+            peeled = .Some(attr[7..attr.len()].clone())
+        }
+        i = i + 1u64
+    }
+    if first == "unborn" {
+        return .Some(RemoteRef { oid: ZERO_OID.clone(), name: second, symref: symref, peeled: peeled })
+    }
+    if !is_hex_oid(first) {
+        return .None
+    }
+    .Some(RemoteRef { oid: first, name: second, symref: symref, peeled: peeled })
+}
+
+pub fn decode_ls_refs_response(payloads: Vec<Vec<u8>>) -> Vec<RemoteRef> {
+    let refs: Vec<RemoteRef> = []
+    for payload in payloads {
+        let line = match pkt_payload_text(payload) {
+            .Some(v) => v,
+            .None => continue,
+        }
+        match parse_ls_refs_line(line) {
+            .Some(found) => refs.push(found),
+            .None => (),
+        }
+    }
+    refs.sort_by { a, b => a.name.cmp(b.name) }
+    refs
+}
+
+pub fn refs_find_name(refs: Vec<RemoteRef>, name: str) -> Option<RemoteRef> {
+    for item in refs {
+        if item.name == name {
+            return .Some(item.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn refs_head_target(refs: Vec<RemoteRef>) -> Option<str> {
+    for item in refs {
+        if item.name == "HEAD" {
+            match item.symref {
+                .Some(target) => return .Some(target.clone()),
+                .None => return .None,
+            }
+        }
+    }
+    Option.None
+}
+
+test "ls-refs request has command capabilities and flush" {
+    let raw = ls_refs_request(["HEAD".clone(), "refs/".clone()], true, true, true)
+    let text = std.text.from_utf8_lossy(raw)
+    assert text.contains("command=ls-refs\n")
+    assert text.contains("0001")
+    assert text.contains("peel\n")
+    assert text.contains("symrefs\n")
+    assert text.contains("unborn\n")
+    assert text.contains("ref-prefix refs/\n")
+    assert text.ends_with("0000")
+}
+
+test "ls-refs parses symrefs peeled tags and unborn heads" {
+    let head = match parse_ls_refs_line("7d42451f34a2d61460a0515d2641e632e6cbbf0c HEAD symref-target:refs/heads/main\n") {
+        .Some(v) => v,
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    assert head.symref == .Some("refs/heads/main")
+    let tag = match parse_ls_refs_line("1111111111111111111111111111111111111111 refs/tags/v1 peeled:2222222222222222222222222222222222222222\n") {
+        .Some(v) => v,
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    assert tag.peeled == .Some("2222222222222222222222222222222222222222")
+    let unborn = match parse_ls_refs_line("unborn HEAD symref-target:refs/heads/main\n") {
+        .Some(v) => v,
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    assert unborn.oid == ZERO_OID
+    assert unborn.symref == .Some("refs/heads/main")
+}

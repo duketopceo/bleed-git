@@ -102,23 +102,36 @@ fn checkout_store_obj(git_dir: str, store: PackedStore, has_store: bool, oid: st
     read(git_dir, oid)?
 }
 
-fn checkout_flatten_store_into(git_dir: str, store: PackedStore, has_store: bool, tree_oid: str, prefix: str, mut out: Vec<IndexEntry>) needs { std.sys.Fs } fails { GitError } {
-    let obj = checkout_store_obj(git_dir, store, has_store, tree_oid.clone())?
+fn checkout_read_tree_obj(git_dir: str, store: PackedStore, has_store: bool, fast_fd: Option<std.os.Fd>, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
+    match fast_fd {
+        .Some(fd) => {
+            match packed_store_read_fast_fd(git_dir.clone(), store, 0u64, fd, oid.clone())? {
+                .Some(found) => return found,
+                .None => (),
+            }
+        }
+        .None => (),
+    }
+    checkout_store_obj(git_dir, store, has_store, oid)?
+}
+
+fn checkout_flatten_store_into(git_dir: str, store: PackedStore, has_store: bool, fast_fd: Option<std.os.Fd>, tree_oid: str, prefix: str, mut out: Vec<IndexEntry>) needs { std.sys.Fs } fails { GitError } {
+    let obj = checkout_read_tree_obj(git_dir.clone(), store, has_store, fast_fd, tree_oid.clone())?
     if obj.kind != "tree" { fail .Message("object '${tree_oid}' is not a tree") }
     let entries = parse_tree(obj.data)?
     for entry in entries {
         let path = "${prefix}${entry.name}"
         if mode_is_tree(entry.mode) {
-            checkout_flatten_store_into(git_dir, store, has_store, entry.oid, "${path}/", mut out)?
+            checkout_flatten_store_into(git_dir.clone(), store, has_store, fast_fd, entry.oid, "${path}/", mut out)?
         } else {
             out.push(zero_stat_entry(path, entry.oid, entry.mode, 0u8))
         }
     }
 }
 
-fn checkout_flatten_store(git_dir: str, store: PackedStore, has_store: bool, tree_oid: str) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
+fn checkout_flatten_store(git_dir: str, store: PackedStore, has_store: bool, fast_fd: Option<std.os.Fd>, tree_oid: str) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
     let out: Vec<IndexEntry> = []
-    checkout_flatten_store_into(git_dir, store, has_store, tree_oid, "", mut out)?
+    checkout_flatten_store_into(git_dir, store, has_store, fast_fd, tree_oid, "", mut out)?
     let sorted = out
     sort_index_entries(mut sorted)
 }
@@ -179,7 +192,7 @@ fn checkout_apply_tree_inner(git_dir: str, work_tree: str, current_tree: Option<
 fn checkout_apply_tree_body(git_dir: str, work_tree: str, current_tree: Option<str>, target_tree: str, force: bool, fresh: bool, store: PackedStore, fast_fd: Option<std.os.Fd>) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
     let has_store = store.packs.len() > 0u64
     let current = if fresh { [] } else { checkout_flatten(git_dir, current_tree) }
-    let target = try { checkout_flatten_store(git_dir, store, has_store, target_tree)? } catch { GitError.Message(text) => fail .Message(text) }
+    let target = try { checkout_flatten_store(git_dir, store, has_store, fast_fd, target_tree)? } catch { GitError.Message(text) => fail .Message(text) }
     if !force && !fresh {
         match checkout_safety_error(git_dir, work_tree, current_tree, target_tree) {
             .Some(message) => fail .Message(message),

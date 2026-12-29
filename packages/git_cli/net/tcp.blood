@@ -1,0 +1,399 @@
+namespace git_cli
+
+pub enum NetError {
+    Message(str),
+    Eof,
+    Protocol(str),
+}
+
+pub struct PktIo {
+    pub fd: i32,
+    pub is_stdio: bool,
+    pub buf: std.bytes.Bytes,
+}
+
+pub fn pktio_connected(move fd: std.os.Fd) -> PktIo {
+    let raw = std.os.into_raw(move fd)
+    PktIo { fd: raw, is_stdio: false, buf: std.bytes.Bytes.with_capacity(65536u64) }
+}
+
+pub fn pktio_stdio() -> PktIo {
+    PktIo { fd: -1i32, is_stdio: true, buf: std.bytes.Bytes.with_capacity(65536u64) }
+}
+
+pub fn pktio_close_conn(mut io: PktIo) needs { std.sys.Net } {
+    if !io.is_stdio && io.fd >= 0i32 {
+        let fd = std.os.from_raw(io.fd)
+        std.sys.Net.close_quiet(move fd)
+        io.fd = -1i32
+    }
+}
+
+pub fn net_connect(url: GitUrl) -> PktIo needs { std.sys.Net } fails { NetError } {
+    let addr = git_url_socket_addr(url)
+    let fd = try {
+        std.sys.Net.connect(addr, Option.None)?
+    } catch {
+        std.sys.IoError { .. } => fail .Message("could not connect to git://${url.host}:${url.port}: connection failed")
+    }
+    pktio_connected(move fd)
+}
+
+fn pktio_read_chunk(mut io: PktIo) -> u64 needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+    if io.is_stdio {
+        return try {
+            std.sys.Stdio.read_in(mut io.buf)?
+        } catch {
+            std.sys.IoError { .. } => fail .Message("could not read standard input")
+        }
+    }
+    let fd = std.os.from_raw(io.fd)
+    let n = try {
+        std.sys.Net.recv_upto(fd, mut io.buf, 65536u64)?
+    } catch {
+        std.sys.IoError { .. } => {
+            let _ = std.os.into_raw(move fd)
+            fail .Message("network read failed")
+        }
+    }
+    let _ = std.os.into_raw(move fd)
+    n
+}
+
+fn pktio_write_raw(mut io: PktIo, bytes: [u8]) -> () needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+    if bytes.len() == 0u64 {
+        return ()
+    }
+    if io.is_stdio {
+        let _ = try {
+            std.sys.Stdio.write_out(bytes)?
+            true
+        } catch {
+            std.sys.IoError { .. } => fail .Message("could not write standard output")
+        }
+        return ()
+    }
+    let owned = std.bytes.Bytes.with_capacity(bytes.len())
+    owned.push_bytes(bytes)
+    let tx = std.bytes.Bytes.from_vec(owned.into_vec())
+    let fd = std.os.from_raw(io.fd)
+    let sent = 0u64
+    let failed = false
+    while sent < tx.len() {
+        let n = try {
+            std.sys.Net.send_from(fd, tx, sent)?
+        } catch {
+            std.sys.IoError { .. } => {
+                failed = true
+                0u64
+            }
+        }
+        if failed {
+            let _ = std.os.into_raw(move fd)
+            fail .Message("network write failed")
+        }
+        if n == 0u64 {
+            let _ = std.os.into_raw(move fd)
+            fail .Message("network connection closed while writing")
+        }
+        sent = sent + n
+    }
+    let _ = std.os.into_raw(move fd)
+}
+
+pub fn pktio_write_packet(mut io: PktIo, payload: [u8]) -> () needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+    let raw = git_core.pkt_encode(payload)
+    pktio_write_raw(mut io, raw)?
+}
+
+pub fn pktio_write_text(mut io: PktIo, text: str) -> () needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+    pktio_write_packet(mut io, std.bytes.of_str(text))?
+}
+
+pub fn pktio_write_bytes(mut io: PktIo, bytes: [u8]) -> () needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+    pktio_write_raw(mut io, bytes)?
+}
+
+pub fn pktio_read_packet(mut io: PktIo) -> Option<git_core.Packet> needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+    loop {
+        if io.buf.len() >= 4u64 {
+            match git_core.pkt_decode_at(io.buf.view_of(), 0u64) {
+                .Packet { packet: packet, next: next } => {
+                    io.buf.consume(next)
+                    return .Some(packet)
+                }
+                .Invalid => fail .Protocol("invalid pkt-line from peer"),
+                .Incomplete => (),
+            }
+        }
+        let n = pktio_read_chunk(mut io)?
+        if n == 0u64 {
+            if io.buf.len() == 0u64 {
+                return Option.None
+            }
+            fail .Protocol("unexpected end of pkt-line stream")
+        }
+    }
+}
+
+pub fn packet_data_text(packet: git_core.Packet) -> Option<str> {
+    git_core.pkt_payload_text(packet.data)
+}
+
+pub fn net_send_all(mut io: PktIo, bytes: [u8]) needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+    pktio_write_raw(mut io, bytes)?
+}
+
+pub fn pktio_read_until_flush(mut io: PktIo) -> Vec<Vec<u8>> needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+    let lines: Vec<Vec<u8>> = []
+    loop {
+        let next = pktio_read_packet(mut io)?
+        match next {
+            .None => fail .Protocol("connection closed before flush packet"),
+            .Some(packet) => {
+                if packet.kind is .Flush {
+                    return lines
+                }
+                if packet.kind is .ResponseEnd {
+                    continue
+                }
+                if packet.kind is .Delim {
+                    fail .Protocol("unexpected delimiter packet")
+                }
+                lines.push(packet.data.clone())
+            }
+        }
+    }
+}
+
+test "tcp module is present" {
+    assert true
+}
+
+pub fn v2_service_request_payload(path: str, url: GitUrl) -> Vec<u8> {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("git-upload-pack ")
+    raw.push_str(path)
+    raw.push_byte(0u8)
+    raw.push_str("host=")
+    raw.push_str(git_url_host_header(url))
+    raw.push_byte(0u8)
+    raw.push_byte(0u8)
+    raw.push_str("version=2")
+    raw.push_byte(0u8)
+    git_core.pkt_encode(raw.view_of())
+}
+
+pub fn v2_handshake(mut io: PktIo, url: GitUrl) -> git_core.ProtocolCaps needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+    let request = v2_service_request_payload(url.path.clone(), url)
+    pktio_write_bytes(mut io, request)?
+    let lines = pktio_read_until_flush(mut io)?
+    let payloads: Vec<Vec<u8>> = []
+    for line in lines {
+        match git_core.pkt_payload_text(line) {
+            .Some(text) => {
+                let trimmed = text.trim()
+                if trimmed.starts_with("ERR ") {
+                    fail .Message(trimmed[4..trimmed.len()].clone())
+                }
+            }
+            .None => (),
+        }
+        payloads.push(line.clone())
+    }
+    let caps = git_core.protocol_parse_caps(payloads)
+    if caps.version != 2u64 {
+        fail .Message("remote does not support protocol version 2")
+    }
+    caps
+}
+
+pub fn v2_ls_refs(mut io: PktIo, prefixes: Vec<str>, symrefs: bool, peel: bool, unborn: bool) -> Vec<git_core.RemoteRef> needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+    let request = git_core.ls_refs_request(prefixes, symrefs, peel, unborn)
+    pktio_write_bytes(mut io, request)?
+    let lines = pktio_read_until_flush(mut io)?
+    let payloads: Vec<Vec<u8>> = []
+    for line in lines {
+        match git_core.pkt_payload_text(line) {
+            .Some(text) => {
+                let trimmed = text.trim()
+                if trimmed.starts_with("ERR ") {
+                    fail .Message(trimmed[4..trimmed.len()].clone())
+                }
+            }
+            .None => (),
+        }
+        payloads.push(line.clone())
+    }
+    git_core.decode_ls_refs_response(payloads)
+}
+
+pub fn v2_send_fetch_request(mut io: PktIo, wants: Vec<str>, haves: Vec<str>, ofs_delta: bool, no_progress: bool) -> () needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+    let request = git_core.fetch_request_v2(wants, haves, true, ofs_delta, no_progress)
+    pktio_write_bytes(mut io, request)?
+}
+
+pub fn v2_read_pack_response(mut io: PktIo, quiet: bool) -> Vec<u8> needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+    let pack = std.bytes.Bytes.with_capacity(65536u64)
+    let in_pack = false
+    let saw_pack = false
+    loop {
+        let next = pktio_read_packet(mut io)?
+        match next {
+            .None => {
+                if saw_pack {
+                    return pack.into_vec()
+                }
+                fail .Message("remote hung up before sending packfile")
+            }
+            .Some(packet) => {
+                if packet.kind is .Flush {
+                    if saw_pack && in_pack {
+                        return pack.into_vec()
+                    }
+                    continue
+                }
+                if packet.kind is .Delim || packet.kind is .ResponseEnd {
+                    continue
+                }
+                let payload = packet.data.clone()
+                if !in_pack {
+                    let maybe_text = git_core.pkt_payload_text(payload)
+                    match maybe_text {
+                        .Some(text) => {
+                            let trimmed = text.trim()
+                            if trimmed == "packfile" {
+                                in_pack = true
+                                saw_pack = true
+                                continue
+                            }
+                            if trimmed.starts_with("ERR ") {
+                                fail .Message(trimmed[4..trimmed.len()].clone())
+                            }
+                            if trimmed == "acknowledgments" || trimmed.starts_with("ACK ") || trimmed == "NAK" || trimmed == "ready" {
+                                continue
+                            }
+                            fail .Protocol("unexpected fetch response '${trimmed}'")
+                        }
+                        .None => {
+                            in_pack = true
+                            saw_pack = true
+                        }
+                    }
+                }
+                match git_core.sideband_split(payload) {
+                    .Some(pair) => {
+                        let channel = pair.0
+                        let data = pair.1.clone()
+                        if channel == git_core.SIDEBAND_PACK {
+                            pack.push_bytes(data)
+                        } else if channel == git_core.SIDEBAND_PROGRESS {
+                            if !quiet {
+                                let _ = try { std.sys.Stdio.write_err_bytes(data)?; true } catch { std.sys.IoError { .. } => false }
+                            }
+                        } else if channel == git_core.SIDEBAND_ERROR {
+                            let message = try { std.text.from_utf8_slice(data)? } catch { std.Malformed { .. } => "remote pack error" }
+                            fail .Message(message.trim().clone())
+                        }
+                    }
+                    .None => {
+                        let text = try {
+                            std.text.from_utf8_slice(payload)?
+                        } catch {
+                            std.Malformed { .. } => ""
+                        }
+                        fail .Protocol("unexpected pack response packet: ${text.trim()}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn v2_receive_pack_to_file(mut io: PktIo, quiet: bool, path: str) -> u64 needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+    let fd = try {
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 438u32)?
+    } catch {
+        std.sys.IoError { .. } => fail .Message("could not create temporary pack file")
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let total = 0u64
+    let in_pack = false
+    let saw_pack = false
+    loop {
+        let next = pktio_read_packet(mut io)?
+        match next {
+            .None => {
+                if saw_pack {
+                    return total
+                }
+                fail .Message("remote hung up before sending packfile")
+            }
+            .Some(packet) => {
+                if packet.kind is .Flush {
+                    if saw_pack && in_pack {
+                        return total
+                    }
+                    continue
+                }
+                if packet.kind is .Delim || packet.kind is .ResponseEnd {
+                    continue
+                }
+                let payload = packet.data.clone()
+                if !in_pack {
+                    let maybe_text = git_core.pkt_payload_text(payload)
+                    match maybe_text {
+                        .Some(text) => {
+                            let trimmed = text.trim()
+                            if trimmed == "packfile" {
+                                in_pack = true
+                                saw_pack = true
+                                continue
+                            }
+                            if trimmed.starts_with("ERR ") {
+                                fail .Message(trimmed[4..trimmed.len()].clone())
+                            }
+                            if trimmed == "acknowledgments" || trimmed.starts_with("ACK ") || trimmed == "NAK" || trimmed == "ready" {
+                                continue
+                            }
+                            fail .Protocol("unexpected fetch response '${trimmed}'")
+                        }
+                        .None => {
+                            in_pack = true
+                            saw_pack = true
+                        }
+                    }
+                }
+                match git_core.sideband_split(payload) {
+                    .Some(pair) => {
+                        let channel = pair.0
+                        let data = pair.1.clone()
+                        if channel == git_core.SIDEBAND_PACK {
+                            try {
+                                std.sys.Fs.write_all(fd, data)?
+                            } catch {
+                                std.sys.IoError { .. } => fail .Message("could not write temporary pack file")
+                            }
+                            total = total + data.len()
+                        } else if channel == git_core.SIDEBAND_PROGRESS {
+                            if !quiet {
+                                let _ = try { std.sys.Stdio.write_err_bytes(data)?; true } catch { std.sys.IoError { .. } => false }
+                            }
+                        } else if channel == git_core.SIDEBAND_ERROR {
+                            let message = try { std.text.from_utf8_slice(data)? } catch { std.Malformed { .. } => "remote pack error" }
+                            fail .Message(message.trim().clone())
+                        }
+                    }
+                    .None => {
+                        let text = try {
+                            std.text.from_utf8_slice(payload)?
+                        } catch {
+                            std.Malformed { .. } => ""
+                        }
+                        fail .Protocol("unexpected pack response packet: ${text.trim()}")
+                    }
+                }
+            }
+        }
+    }
+}

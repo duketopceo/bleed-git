@@ -1,0 +1,233 @@
+namespace git_cli
+
+struct LsRemoteOptions {
+    heads: bool,
+    tags: bool,
+    symref: bool,
+    refs_only: bool,
+    quiet: bool,
+    exit_code: bool,
+    repository: str,
+    patterns: Vec<str>,
+}
+
+fn ls_remote_usage() -> str {
+    "usage: git ls-remote [--heads] [--tags] [--refs] [--symref] [--quiet] [--exit-code] <repository> [<refs>...]\n"
+}
+
+fn ls_remote_parse(args: Vec<str>) -> LsRemoteOptions fails { CliError } {
+    let heads = false
+    let tags = false
+    let symref = false
+    let refs_only = false
+    let quiet = false
+    let exit_code = false
+    let repository: Option<str> = Option.None
+    let patterns: Vec<str> = []
+    let i = 0u64
+    let end_opts = false
+    while i < args.len() {
+        let arg = args[i].clone()
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && (arg == "--heads" || arg == "-h") {
+            heads = true
+        } else if !end_opts && (arg == "--tags" || arg == "-t" || arg == "--tags-only") {
+            tags = true
+        } else if !end_opts && arg == "--symref" {
+            symref = true
+        } else if !end_opts && arg == "--refs" {
+            refs_only = true
+        } else if !end_opts && (arg == "--quiet" || arg == "-q") {
+            quiet = true
+        } else if !end_opts && arg == "--exit-code" {
+            exit_code = true
+        } else if !end_opts && (arg == "--help" || arg == "-H") {
+            fail .Usage(ls_remote_usage())
+        } else if !end_opts && arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `${arg}'\n${ls_remote_usage()}")
+        } else if repository is .None {
+            repository = .Some(arg.clone())
+        } else {
+            patterns.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    let repo_value = match repository {
+        .Some(value) => value.clone(),
+        .None => fail .CommandUsage(ls_remote_usage()),
+    }
+    LsRemoteOptions {
+        heads: heads,
+        tags: tags,
+        symref: symref,
+        refs_only: refs_only,
+        quiet: quiet,
+        exit_code: exit_code,
+        repository: repo_value,
+        patterns: patterns,
+    }
+}
+
+fn ls_remote_glob(text: str, pattern: str, ti: u64, pi: u64) -> bool {
+    if pi >= pattern.len() {
+        return ti >= text.len()
+    }
+    let token = pattern.byte(pi)
+    if token == 42u8 {
+        let next = pi + 1u64
+        if next >= pattern.len() {
+            return true
+        }
+        let k = ti
+        while k <= text.len() {
+            if ls_remote_glob(text, pattern, k, next) {
+                return true
+            }
+            k = k + 1u64
+        }
+        return false
+    }
+    if ti >= text.len() {
+        return false
+    }
+    if token == 63u8 || token == text.byte(ti) {
+        return ls_remote_glob(text, pattern, ti + 1u64, pi + 1u64)
+    }
+    false
+}
+
+fn ls_remote_pattern_matches(name: str, patterns: Vec<str>) -> bool {
+    if patterns.len() == 0u64 {
+        return true
+    }
+    for pattern in patterns.clone() {
+        if ls_remote_glob(name, pattern, 0u64, 0u64) {
+            return true
+        }
+        let tail = "/${pattern}"
+        let start = if name.len() >= tail.len() { name.len() - tail.len() } else { 0u64 }
+        if name.len() >= tail.len() && name[start..name.len()] == tail {
+            return true
+        }
+    }
+    false
+}
+
+fn ls_remote_execute(parsed: LsRemoteOptions) -> () needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { CliError } {
+    let url = try {
+        parse_git_url(parsed.repository.clone())?
+    } catch {
+        UrlError.Message(text) => fail .Fatal("fatal: ${text}\n")
+    }
+    let io = try {
+        net_connect(url.clone())?
+    } catch {
+        NetError.Message(text) => fail .Fatal("fatal: ${text}\n")
+        NetError.Eof => fail .Fatal("fatal: connection closed before handshake\n")
+        NetError.Protocol(text) => fail .Fatal("fatal: ${text}\n")
+    }
+    let prefixes: Vec<str> = []
+    if parsed.heads || parsed.tags {
+        if parsed.heads {
+            prefixes.push("refs/heads/".clone())
+        }
+        if parsed.tags {
+            prefixes.push("refs/tags/".clone())
+        }
+    } else {
+        prefixes.push("HEAD".clone())
+        prefixes.push("refs/".clone())
+    }
+    let caps = try {
+        v2_handshake(mut io, url)?
+    } catch {
+        NetError.Message(text) => {
+            pktio_close_conn(mut io)
+            fail .Fatal("fatal: ${text}\n")
+        }
+        NetError.Eof => {
+            pktio_close_conn(mut io)
+            fail .Fatal("fatal: connection closed during handshake\n")
+        }
+        NetError.Protocol(text) => {
+            pktio_close_conn(mut io)
+            fail .Fatal("fatal: ${text}\n")
+        }
+    }
+    let _ = caps
+    let refs = try {
+        v2_ls_refs(mut io, prefixes, parsed.symref, true, true)?
+    } catch {
+        NetError.Message(text) => {
+            pktio_close_conn(mut io)
+            fail .Fatal("fatal: ${text}\n")
+        }
+        NetError.Eof => {
+            pktio_close_conn(mut io)
+            fail .Fatal("fatal: connection closed while listing references\n")
+        }
+        NetError.Protocol(text) => {
+            pktio_close_conn(mut io)
+            fail .Fatal("fatal: ${text}\n")
+        }
+    }
+    pktio_close_conn(mut io)
+    let lines: Vec<str> = []
+    for item in refs.clone() {
+        if item.name == "HEAD" {
+            if parsed.heads || parsed.tags || parsed.refs_only {
+                continue
+            }
+            if item.oid == git_core.ZERO_OID {
+                continue
+            }
+            if !ls_remote_pattern_matches(item.name.clone(), parsed.patterns.clone()) {
+                continue
+            }
+            if parsed.symref {
+                match item.symref {
+                    .Some(target) => lines.push("ref: ${target}\tHEAD\n"),
+                    .None => (),
+                }
+            }
+            lines.push("${item.oid}\t${item.name}\n")
+            continue
+        }
+        if !ls_remote_pattern_matches(item.name.clone(), parsed.patterns.clone()) {
+            continue
+        }
+        lines.push("${item.oid}\t${item.name}\n")
+        if !parsed.refs_only {
+            match item.peeled {
+                .Some(peeled) => lines.push("${peeled}\t${item.name}^{}\n"),
+                .None => (),
+            }
+        }
+    }
+    if lines.len() == 0u64 && parsed.exit_code {
+        fail .Failure("")
+    }
+    let _ = parsed.quiet
+    let out = ""
+    for line in lines {
+        out.push(line.clone())
+    }
+    write_stdout(out)
+}
+
+pub fn run_ls_remote(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+    try {
+        let parsed = ls_remote_parse(opts.command_args)?
+        ls_remote_execute(parsed)?
+        EXIT_OK
+    } catch {
+        err => {
+            if err is .Failure("") {
+                return 2
+            }
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

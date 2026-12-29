@@ -1,0 +1,262 @@
+namespace git_cli
+
+struct FetchPackOptions {
+    all: bool,
+    stdin: bool,
+    quiet: bool,
+    keep: bool,
+    no_progress: bool,
+    repository: str,
+    refs: Vec<str>,
+}
+
+fn fetch_pack_usage() -> str {
+    "usage: git fetch-pack [--all] [--stdin] [--quiet | -q] [--keep | -k] [--thin] [--include-tag] [--upload-pack=<git-upload-pack>] [--no-progress] [-v] [<host>:]<directory> [<refs>...]\n"
+}
+
+fn fetch_pack_parse(args: Vec<str>) -> FetchPackOptions fails { CliError } {
+    let all = false
+    let stdin = false
+    let quiet = false
+    let keep = true
+    let no_progress = false
+    let repository: Option<str> = Option.None
+    let refs: Vec<str> = []
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && arg == "--all" {
+            all = true
+        } else if !end_opts && arg == "--stdin" {
+            stdin = true
+        } else if !end_opts && (arg == "--quiet" || arg == "-q") {
+            quiet = true
+        } else if !end_opts && (arg == "--keep" || arg == "-k") {
+            keep = true
+        } else if !end_opts && arg == "--no-keep" {
+            keep = false
+        } else if !end_opts && (arg == "--thin" || arg == "--include-tag" || arg == "--no-thin") {
+            ()
+        } else if !end_opts && arg == "--no-progress" {
+            no_progress = true
+        } else if !end_opts && (arg == "-v" || arg == "--verbose") {
+            ()
+        } else if !end_opts && (arg == "--upload-pack" || arg == "--upload-pack=git-upload-pack") {
+            if arg == "--upload-pack" {
+                i = i + 1u64
+                if i >= args.len() {
+                    fail .CommandUsage(fetch_pack_usage())
+                }
+            }
+        } else if !end_opts && arg.starts_with("--upload-pack=") {
+            let value = arg[14..arg.len()].clone()
+            if value != "git-upload-pack" {
+                fail .CommandUsage("error: unsupported upload-pack '${value}'\n${fetch_pack_usage()}")
+            }
+        } else if !end_opts && (arg == "-h" || arg == "--help") {
+            fail .CommandUsage(fetch_pack_usage())
+        } else if !end_opts && (arg.starts_with("--depth=") || arg == "--depth" || arg.starts_with("--shallow-")) {
+            fail .CommandUsage("error: shallow fetch is not implemented\n${fetch_pack_usage()}")
+        } else if !end_opts && arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option '${arg}'\n${fetch_pack_usage()}")
+        } else if repository is .None {
+            repository = .Some(arg.clone())
+        } else {
+            refs.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    let repo_value = match repository {
+        .Some(value) => value,
+        .None => fail .CommandUsage(fetch_pack_usage()),
+    }
+    FetchPackOptions {
+        all: all,
+        stdin: stdin,
+        quiet: quiet,
+        keep: keep,
+        no_progress: no_progress,
+        repository: repo_value,
+        refs: refs,
+    }
+}
+
+fn fetch_pack_stdin_refs() -> Vec<str> needs { std.sys.Stdio } fails { CliError } {
+    let raw = try {
+        read_stdin_bytes()?
+    } catch {
+        err => fail err
+    }
+    let text = try { std.text.from_utf8_slice(raw.view_of())? } catch {
+        std.Malformed { .. } => fail CliError.Fatal("fatal: invalid UTF-8 on stdin\n")
+    }
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let trimmed = line.trim()
+        if trimmed.len() > 0u64 {
+            out.push(trimmed.clone())
+        }
+    }
+    out
+}
+
+fn fetch_pack_find_ref(refs: Vec<git_core.RemoteRef>, name: str) -> Option<git_core.RemoteRef> {
+    for item in refs {
+        if item.name == name {
+            return .Some(item.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn run_fetch_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+    let parsed = try {
+        fetch_pack_parse(opts.command_args)?
+    } catch {
+        err => {
+            report_error(err)
+            return exit_code(err)
+        }
+    }
+    let git_dir = try {
+        pack_require_repo(opts)?
+    } catch {
+        err => {
+            report_error(err)
+            return exit_code(err)
+        }
+    }
+    let requested = parsed.refs.clone()
+    if parsed.stdin {
+        let extra = try {
+            fetch_pack_stdin_refs()?
+        } catch {
+            err => {
+                report_error(err)
+                return exit_code(err)
+            }
+        }
+        for item in extra {
+            requested.push(item.clone())
+        }
+    }
+    let url = try {
+        parse_git_url(parsed.repository)?
+    } catch {
+        UrlError.Message(text) => {
+            write_stderr("fatal: ${text}\n")
+            return 128
+        }
+    }
+    let io = try {
+        net_connect(url)?
+    } catch {
+        err => {
+            write_stderr("fatal: could not connect: ${match err { NetError.Message(t) => t.clone(), NetError.Eof => "eof", NetError.Protocol(t) => t.clone() }}\n")
+            return 128
+        }
+    }
+    let mut_io = io
+    let caps = try {
+        v2_handshake(mut mut_io, url)?
+    } catch {
+        err => {
+            pktio_close_conn(mut mut_io)
+            write_stderr("fatal: remote protocol handshake failed\n")
+            return 128
+        }
+    }
+    let _ = caps
+    let prefixes: Vec<str> = if parsed.all || requested.len() == 0u64 {
+        ["HEAD", "refs/"]
+    } else {
+        let heads = false
+        for want in requested {
+            if want.starts_with("refs/") || want == "HEAD" {
+                ()
+            }
+        }
+        ["HEAD", "refs/"]
+    }
+    let remote_refs = try {
+        v2_ls_refs(mut mut_io, prefixes, true, true, true)?
+    } catch {
+        err => {
+            pktio_close_conn(mut mut_io)
+            write_stderr("fatal: could not list remote references\n")
+            return 128
+        }
+    }
+    let chosen: Vec<git_core.RemoteRef> = []
+    let wants_raw: Vec<str> = []
+    if parsed.all || requested.len() == 0u64 {
+        for item in remote_refs.clone() {
+            if item.name.starts_with("refs/") && item.oid != git_core.ZERO_OID {
+                chosen.push(item.clone())
+                wants_raw.push(item.oid.clone())
+            }
+        }
+    } else {
+        for raw_name in requested.clone() {
+            let name = if raw_name.starts_with("refs/") || raw_name == "HEAD" {
+                raw_name.clone()
+            } else {
+                match fetch_pack_find_ref(remote_refs.clone(), "refs/heads/${raw_name}") {
+                    .Some(found) => found.name.clone(),
+                    .None => match fetch_pack_find_ref(remote_refs.clone(), "refs/tags/${raw_name}") {
+                        .Some(found) => found.name.clone(),
+                        .None => raw_name.clone(),
+                    },
+                }
+            }
+            match fetch_pack_find_ref(remote_refs.clone(), name.clone()) {
+                .Some(found) => {
+                    chosen.push(found.clone())
+                    wants_raw.push(found.oid.clone())
+                }
+                .None => (),
+            }
+        }
+    }
+    let wants = fetch_dedup(wants_raw)
+    let mut_pack_info: (u64, str) = (0u64, "")
+    if wants.len() > 0u64 {
+        let haves = fetch_dedup(git_core.collect_ref_tips(git_dir.clone(), true))
+        try {
+            v2_send_fetch_request(mut mut_io, wants, haves, true, parsed.no_progress || parsed.quiet)?
+        } catch {
+            err => {
+                pktio_close_conn(mut mut_io)
+                write_stderr("fatal: fetch request failed\n")
+                return 128
+            }
+        }
+        let received = try {
+            fetch_receive_install_pack(mut mut_io, git_dir.clone(), parsed.quiet)?
+        } catch {
+            err => {
+                pktio_close_conn(mut mut_io)
+                report_error(err)
+                return 128
+            }
+        }
+        mut_pack_info = (received.0, received.2.clone())
+        if parsed.keep && received.2.len() > 0u64 {
+            let keep_path = std.path.join(std.path.join(std.path.join(git_dir.clone(), "objects"), "pack"), "pack-${received.2}.keep")
+            let _ = try { pack_fs_write_atomic(keep_path, std.bytes.of_str("keep\n"))?; true } catch { _ => false }
+        }
+    }
+    pktio_close_conn(mut mut_io)
+    let out = ""
+    if parsed.keep && mut_pack_info.1.len() > 0u64 {
+        out.push("keep\t${mut_pack_info.1}\n")
+    }
+    for item in chosen {
+        out.push("${item.oid} ${item.name}\n")
+    }
+    write_stdout(out)
+    0
+}

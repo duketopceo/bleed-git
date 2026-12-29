@@ -16,7 +16,7 @@ fn expect_parse_error(args: Vec<str>, cwd: str) -> CliError needs { std.sys.Fs }
 }
 
 test "version flag parses with no command" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         let opts = parse_global(vec_of_args(["--version"]), "/work")?
         assert opts.is_version_requested
         assert opts.command is .None
@@ -25,7 +25,7 @@ test "version flag parses with no command" {
 }
 
 test "help flags parse" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         let long = parse_global(vec_of_args(["--help"]), "/work")?
         assert long.is_help_requested
         let short = parse_global(vec_of_args(["-h"]), "/work")?
@@ -34,7 +34,7 @@ test "help flags parse" {
 }
 
 test "chained -C composes relative directories" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/work/repo/sub")?
         let opts = parse_global(vec_of_args(["-C", "repo", "-C", "sub", "--version"]), "/work")?
         assert opts.cwd == "/work/repo/sub"
@@ -43,7 +43,7 @@ test "chained -C composes relative directories" {
 }
 
 test "absolute -C replaces working directory" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/other/place")?
         let opts = parse_global(vec_of_args(["-C", "/other/place", "--version"]), "/work")?
         assert opts.cwd == "/other/place"
@@ -51,7 +51,7 @@ test "absolute -C replaces working directory" {
 }
 
 test "-C follows a symlink to a directory" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/real/dir")?
         std.sys.Fs.symlink("/real/dir", "/link")?
         let opts = parse_global(vec_of_args(["-C", "/link", "--version"]), "/work")?
@@ -60,14 +60,14 @@ test "-C follows a symlink to a directory" {
 }
 
 test "empty -C is a no-op" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         let opts = parse_global(vec_of_args(["-C", "", "--version"]), "/work")?
         assert opts.cwd == "/work"
     }
 }
 
 test "missing -C directory is fatal 128" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         let err = expect_parse_error(vec_of_args(["-C", "missing", "--version"]), "/work")
         assert exit_code(err) == 128
         assert message(err).contains("cannot change to 'missing'")
@@ -76,7 +76,7 @@ test "missing -C directory is fatal 128" {
 }
 
 test "-C file target reports not a directory" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/work")?
         std.sys.write_text("/work/afile", "x")?
         let err = expect_parse_error(vec_of_args(["-C", "/work/afile", "--version"]), "/")
@@ -87,7 +87,7 @@ test "-C file target reports not a directory" {
 }
 
 test "unknown global option is usage 129" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         let err = expect_parse_error(vec_of_args(["--bogus"]), "/work")
         assert exit_code(err) == 129
         assert message(err) == "unknown option: --bogus\n"
@@ -95,7 +95,7 @@ test "unknown global option is usage 129" {
 }
 
 test "attached short option is rejected like stock" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         let err = expect_parse_error(vec_of_args(["-C/tmp"]), "/work")
         assert exit_code(err) == 129
         assert message(err) == "unknown option: -C/tmp\n"
@@ -103,7 +103,7 @@ test "attached short option is rejected like stock" {
 }
 
 test "missing option arguments are usage 129" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         let missing_c = expect_parse_error(vec_of_args(["-c"]), "/work")
         assert exit_code(missing_c) == 129
         assert message(missing_c) == "-c expects a configuration string\n"
@@ -120,7 +120,7 @@ test "missing option arguments are usage 129" {
 }
 
 test "-c overrides are visible and last wins" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         let opts = parse_global(vec_of_args([
             "-c", "user.name=Ada",
             "-c", "user.email=ada@example.com",
@@ -139,7 +139,7 @@ test "-c overrides are visible and last wins" {
 }
 
 test "-c keeps equals signs inside values" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         let opts = parse_global(vec_of_args(["-c", "alias.x=show --format=a=b"]), "/work")?
         match config_value(opts, "alias.x") {
             .Some(value) => assert value == "show --format=a=b",
@@ -149,7 +149,7 @@ test "-c keeps equals signs inside values" {
 }
 
 test "git-dir and work-tree accept split and attached forms" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         let split = parse_global(vec_of_args(["--git-dir", "/repo/.git", "--work-tree", "/repo", "--version"]), "/work")?
         match split.git_dir {
             .Some(value) => assert value == "/repo/.git",
@@ -172,7 +172,7 @@ test "git-dir and work-tree accept split and attached forms" {
 }
 
 test "pathspec magic switches parse before the command" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         let opts = parse_global(vec_of_args([
             "--literal-pathspecs", "--icase-pathspecs", "--glob-pathspecs", "--version",
         ]), "/work")?
@@ -185,7 +185,7 @@ test "pathspec magic switches parse before the command" {
 }
 
 test "parsing stops at the subcommand" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         std.sys.Fs.make_dir_all("/work/repo")?
         let opts = parse_global(vec_of_args([
             "-C", "repo", "status", "-C", "other", "--version",
@@ -204,7 +204,7 @@ test "parsing stops at the subcommand" {
 }
 
 test "dash alone is an unknown option" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Net.Live } {
         let err = expect_parse_error(vec_of_args(["-"]), "/work")
         assert exit_code(err) == 129
         assert message(err) == "unknown option: -\n"

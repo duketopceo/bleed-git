@@ -173,3 +173,67 @@ test "pack header and pack stream reject truncation and bad trailer" {
     let bad_entry = try { let _ = pack_parse_entry(raw, entry.end_offset)?; false } catch { GitError.Message(_) => true }
     assert bad_entry
 }
+
+
+test "index pack summary resolves ordinary OFS REF and forward deltas" {
+    provide { std.sys.MemFs } {
+        let base = b"hello\n"
+        let target = b"hello world\n"
+        let base_oid = object_id("blob", base)
+        let target_oid = object_id("blob", target)
+        let ordinary = append_pack_object(pack_empty(), PACK_TYPE_BLOB, base)?
+        let summary_ordinary = index_pack_summary(ordinary, .None)?
+        assert summary_ordinary.count == 1u64
+        assert summary_ordinary.entries.len() == 1u64
+        assert summary_ordinary.entries[0].oid == base_oid
+        let ofs_raw = append_pack_ofs_delta(ordinary, 12u64, pack_test_hello_delta())?
+        let summary_ofs = index_pack_summary(ofs_raw, .None)?
+        assert summary_ofs.count == 2u64
+        assert summary_ofs.entries.len() == 2u64
+        let found_ofs_target = for entry in summary_ofs.entries {
+            if entry.oid == target_oid {
+                break true
+            }
+        } else {
+            false
+        }
+        assert found_ofs_target
+        let ref_raw = append_pack_ref_delta(append_pack_object(pack_empty(), PACK_TYPE_BLOB, base)?, base_oid, pack_test_hello_delta())?
+        let summary_ref = index_pack_summary(ref_raw, .None)?
+        assert summary_ref.count == 2u64
+        let forward = append_pack_ref_delta(pack_empty(), base_oid, pack_test_hello_delta())?
+        let forward_raw = append_pack_object(forward, PACK_TYPE_BLOB, base)?
+        let summary_forward = index_pack_summary(forward_raw, .None)?
+        assert summary_forward.count == 2u64
+        let found_forward_target = for entry in summary_forward.entries {
+            if entry.oid == target_oid {
+                break true
+            }
+        } else {
+            false
+        }
+        assert found_forward_target
+    }
+}
+
+test "index pack summary resolves thin base from repository and rejects malformed packs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.git/objects")?
+        let base = b"hello\n"
+        let target = b"hello world\n"
+        let base_oid = write("/repo/.git", "blob", base)?
+        let thin = append_pack_ref_delta(pack_empty(), base_oid, pack_test_hello_delta())?
+        let missing = try { let _ = index_pack_summary(thin, .None)?; false } catch { GitError.Message(_) => true }
+        assert missing
+        let summary = index_pack_summary(thin, .Some("/repo/.git"))?
+        assert summary.count == 1u64
+        assert summary.entries[0].oid == object_id("blob", target)
+        let raw = append_pack_object(pack_empty(), PACK_TYPE_BLOB, base)?
+        let truncated = try { let _ = index_pack_summary(raw[0..raw.len() - 4u64], .None)?; false } catch { GitError.Message(_) => true }
+        assert truncated
+        let bad_trailer = pack_test_copy(raw)
+        bad_trailer[bad_trailer.len() - 1u64] = bad_trailer[bad_trailer.len() - 1u64] ^ 1u8
+        let corrupt = try { let _ = index_pack_summary(bad_trailer, .None)?; false } catch { GitError.Message(_) => true }
+        assert corrupt
+    }
+}

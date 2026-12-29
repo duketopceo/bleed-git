@@ -1,0 +1,208 @@
+namespace git_core
+
+pub const PROTOCOL_V2_AGENT: str = "bleed-git/0.1"
+
+pub struct ProtocolCaps {
+    pub version: u64,
+    pub ls_refs: bool,
+    pub ls_refs_unborn: bool,
+    pub fetch: bool,
+    pub fetch_ofs_delta: bool,
+    pub object_format: str,
+    pub agent: str,
+    pub unknown: Vec<str>,
+}
+
+pub fn protocol_v2_caps() -> ProtocolCaps {
+    ProtocolCaps {
+        version: 2u64,
+        ls_refs: true,
+        ls_refs_unborn: true,
+        fetch: true,
+        fetch_ofs_delta: true,
+        object_format: "sha1",
+        agent: PROTOCOL_V2_AGENT,
+        unknown: [],
+    }
+}
+
+pub fn protocol_v2_advertisement() -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    pkt_append_text(mut out, "version 2\n")
+    pkt_append_text(mut out, "agent=${PROTOCOL_V2_AGENT}\n")
+    pkt_append_text(mut out, "ls-refs=unborn\n")
+    pkt_append_text(mut out, "fetch=ofs-delta\n")
+    pkt_append_text(mut out, "object-format=sha1\n")
+    pkt_flush_into(mut out)
+    out.into_vec()
+}
+
+pub fn protocol_parse_caps(payloads: Vec<Vec<u8>>) -> ProtocolCaps {
+    let caps = ProtocolCaps {
+        version: 0u64,
+        ls_refs: false,
+        ls_refs_unborn: false,
+        fetch: false,
+        fetch_ofs_delta: false,
+        object_format: "sha1",
+        agent: "",
+        unknown: [],
+    }
+    for payload in payloads {
+        let line = match pkt_payload_text(payload) {
+            .Some(v) => v.trim(),
+            .None => "",
+        }
+        if line == "version 2" {
+            caps.version = 2u64
+        } else if line == "ls-refs=unborn" {
+            caps.ls_refs = true
+            caps.ls_refs_unborn = true
+        } else if line == "ls-refs" || line.starts_with("ls-refs=") {
+            caps.ls_refs = true
+        } else if line == "fetch=ofs-delta" || line.starts_with("fetch=") {
+            caps.fetch = true
+            if line.contains("ofs-delta") {
+                caps.fetch_ofs_delta = true
+            }
+        } else if line.starts_with("object-format=") {
+            caps.object_format = line[14..line.len()].clone()
+        } else if line.starts_with("agent=") {
+            caps.agent = line[6..line.len()].clone()
+        } else if line.len() > 0u64 {
+            caps.unknown.push(line.clone())
+        }
+    }
+    caps
+}
+
+pub fn protocol_error_packet(message: str) -> Vec<u8> {
+    pkt_encode_text("ERR ${message}\n")
+}
+
+pub fn protocol_command_of(payload: [u8]) -> Option<str> {
+    let line = match pkt_payload_text(payload) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let trimmed = line.trim()
+    if trimmed.starts_with("command=") {
+        .Some(trimmed[8..trimmed.len()].clone())
+    } else {
+        .None
+    }
+}
+
+test "protocol v2 advertisement carries only implemented capabilities" {
+    let raw = protocol_v2_advertisement()
+    let text = std.text.from_utf8_lossy(raw)
+    assert raw.len() >= 4u64
+    assert text.starts_with("000eversion 2\n")
+    assert text.contains("ls-refs=unborn\n")
+    assert text.contains("fetch=ofs-delta\n")
+    assert text.contains("object-format=sha1\n")
+    assert text.ends_with("0000")
+}
+
+test "protocol capabilities parse unknown entries without failing" {
+    let lines: Vec<Vec<u8>> = [
+        std.bytes.of_str("version 2\n"),
+        std.bytes.of_str("fetch=shallow ofs-delta\n"),
+        std.bytes.of_str("server-option\n"),
+        std.bytes.of_str("object-format=sha1\n"),
+    ]
+    let caps = protocol_parse_caps(lines)
+    assert caps.version == 2u64
+    assert caps.fetch
+    assert caps.fetch_ofs_delta
+    assert caps.object_format == "sha1"
+    assert caps.unknown.len() == 1u64
+}
+
+pub struct ServiceRequest {
+    pub service: str,
+    pub path: str,
+    pub host: str,
+    pub version: u64,
+    pub protocol_header: str,
+}
+
+fn split_nul_segments(raw: [u8]) -> Vec<str> {
+    let segments: Vec<str> = []
+    let current = std.bytes.Bytes.new()
+    for byte in raw {
+        if byte == 0u8 {
+            let text = try {
+                std.text.from_utf8_slice(current.view_of())?
+            } catch {
+                std.Malformed { .. } => ""
+            }
+            segments.push(text.clone())
+            current.consume(current.len())
+        } else {
+            current.push_byte(byte)
+        }
+    }
+    if current.len() > 0u64 {
+        let text = try {
+            std.text.from_utf8_slice(current.view_of())?
+        } catch {
+            std.Malformed { .. } => ""
+        }
+        segments.push(text.clone())
+    }
+    segments
+}
+
+pub fn parse_service_request(raw: [u8]) -> ServiceRequest {
+    let segments = split_nul_segments(raw)
+    let first = if segments.len() > 0u64 { segments[0].clone() } else { "" }
+    let space = std.text.find_sub_in(first, 0u64, first.len(), " ")
+    let (service, path_raw) = match space {
+        .Some(pos) => (first[0..pos].clone(), first[pos + 1u64..first.len()].trim().clone()),
+        .None => (first.clone(), "")
+    }
+    let mut_path = path_raw.clone()
+    if path_raw.len() >= 2u64 && path_raw.starts_with("'") && path_raw.ends_with("'") {
+        mut_path = path_raw[1..path_raw.len() - 1u64].clone()
+    }
+    let path = mut_path
+    let host = ""
+    let version = 0u64
+    let protocol_header = ""
+    let i = 1u64
+    while i < segments.len() {
+        let seg = segments[i].clone()
+        if seg.starts_with("host=") {
+            host = seg[5..seg.len()].clone()
+        } else if seg.starts_with("version=") {
+            protocol_header = seg.clone()
+            if seg == "version=2" {
+                version = 2u64
+            } else if seg == "version=1" {
+                version = 1u64
+            }
+        }
+        i = i + 1u64
+    }
+    ServiceRequest {
+        service: service,
+        path: path,
+        host: host,
+        version: version,
+        protocol_header: protocol_header,
+    }
+}
+
+test "service request parses stock git daemon line" {
+    let raw = std.bytes.of_str("git-upload-pack /medium.git\0host=127.0.0.1:9418\0\0version=2\0")
+    let req = parse_service_request(raw)
+    assert req.service == "git-upload-pack"
+    assert req.path == "/medium.git"
+    assert req.host == "127.0.0.1:9418"
+    assert req.version == 2u64
+    assert req.protocol_header == "version=2"
+    let quoted = parse_service_request(std.bytes.of_str("git-upload-pack '/srv/repo.git'\0host=host\0"))
+    assert quoted.path == "/srv/repo.git"
+    assert quoted.version == 0u64
+}

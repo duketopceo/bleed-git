@@ -1,11 +1,11 @@
 namespace git_cli
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
     let cwd = std.path.resolve(".") ?? "."
     run_in(args, cwd)
 }
 
-pub fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+pub fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
     let parsed = try { parse_global(args, initial_cwd)? } catch { err => {
         report_error(err)
         return exit_code(err)
@@ -13,7 +13,7 @@ pub fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sy
     dispatch(parsed)
 }
 
-pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
     if opts.is_help_requested {
         if !opts.command_args.is_empty() {
             return report_not_implemented_arg("help", opts.command_args[0])
@@ -192,6 +192,21 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     }
     if name == "clone" {
         return run_clone(opts)
+    }
+    if name == "fetch" {
+        return run_fetch(opts)
+    }
+    if name == "fetch-pack" {
+        return run_fetch_pack(opts)
+    }
+    if name == "ls-remote" {
+        return run_ls_remote(opts)
+    }
+    if name == "daemon" {
+        return run_daemon(opts)
+    }
+    if name == "upload-pack" {
+        return run_upload_pack(opts)
     }
     if name == "index-pack" {
         return run_index_pack(opts)

@@ -2,7 +2,7 @@
 
 Stock Git 2.56.1 parity target: 149 builtins plus `submodule`, `daemon`, and `http-backend` (152 names).
 
-Status reflects the current committed unit (U9). Unimplemented commands and flags exit 129.
+Status reflects the current committed unit (U10). Unimplemented commands and flags exit 129.
 
 ## Summary
 
@@ -30,7 +30,7 @@ Status reflects the current committed unit (U9). Unimplemented commands and flag
 | `cherry` | Deferred | Deferred; exits 129. |
 | `cherry-pick` | Deferred | Deferred; exits 129. |
 | `clean` | Implemented | Implemented in U6 with `-n`/`--dry-run`, `-f`/`--force`, `-d`, `-x`, `-X`, `-q`/`--quiet`, and pathspecs. Refuses without `-f` under default `clean.requireForce`. |
-| `clone` | Implemented | Implemented in U7 for local hardlink/copy clone and `--bare`; U9 adds `--no-local` pack writing and checkout. |
+| `clone` | Implemented | Local hardlink/copy and `--bare` in U7; `--no-local` in U9; `git://` protocol v2 clone in U10. |
 | `column` | Deferred | Deferred; exits 129. |
 | `commit` | Implemented | Implemented in U7 with `-m`, `-F`, `-a`, `--allow-empty`, `--allow-empty-message`, `--amend`, `--author`, `--date`, and `-q`. Nothing-to-commit exits 1 with stock output; hooks and editor flows wait for U15. |
 | `commit-graph` | Deferred | Deferred; exits 129. |
@@ -41,7 +41,7 @@ Status reflects the current committed unit (U9). Unimplemented commands and flag
 | `credential-cache` | Deferred | Deferred; exits 129. |
 | `credential-cache--daemon` | Deferred | Deferred; exits 129. |
 | `credential-store` | Deferred | Deferred; exits 129. |
-| `daemon` | Deferred | Deferred; exits 129. |
+| `daemon` | Implemented | Implemented in U10 for `git://` protocol v2 with `--listen`, `--port`, `--base-path`, `--export-all`, `--reuseaddr`, `--inetd`, and `--verbose`. |
 | `describe` | Deferred | Deferred; exits 129. |
 | `diagnose` | Deferred | Deferred; exits 129. |
 | `diff` | Implemented | Implemented in U7 with `-p`, `--name-only`, `--name-status`, `--stat`, `-U<n>`, `-M`, `--diff-filter`, `-z`, `--cached`, and `--staged`. |
@@ -52,8 +52,8 @@ Status reflects the current committed unit (U9). Unimplemented commands and flag
 | `difftool` | Deferred | Deferred; exits 129. |
 | `fast-export` | Deferred | Deferred; exits 129. |
 | `fast-import` | Deferred | Deferred; exits 129. |
-| `fetch` | Deferred | Deferred; exits 129. |
-| `fetch-pack` | Deferred | Deferred; exits 129. |
+| `fetch` | Implemented | Implemented in U10 over `git://` protocol v2; writes remote-tracking refs, tags, `FETCH_HEAD`, and reflogs. |
+| `fetch-pack` | Implemented | Implemented in U10 over `git://` protocol v2 with `--all`, `--stdin`, `--keep`, `--quiet`, and `--thin` accepted. |
 | `fmt-merge-msg` | Deferred | Deferred; exits 129. |
 | `for-each-ref` | Implemented | Implemented in U4 for the baseline atoms, `--format`, `--count`, `--sort`, and patterns. Escaping and case-folding modes are deferred. |
 | `for-each-repo` | Deferred | Deferred; exits 129. |
@@ -77,7 +77,7 @@ Status reflects the current committed unit (U9). Unimplemented commands and flag
 | `last-modified` | Deferred | Deferred; exits 129. |
 | `log` | Implemented | Implemented in U7 with default, `--oneline`, `--format`, `--all`, `-n`, `--reverse`, and pathspec limiting. `--graph` waits for U16. |
 | `ls-files` | Implemented | Implemented in U5 with `-s`/`--stage`, `-z`, `--cached`, `--full-name`, and path specs. |
-| `ls-remote` | Deferred | Deferred; exits 129. |
+| `ls-remote` | Implemented | Implemented in U10 over `git://` protocol v2 with `--heads`, `--tags`, `--refs`, `--symref`, `--quiet`, `--exit-code`, and patterns. |
 | `ls-tree` | Implemented | Implemented in U5 with `-r`, `-t`, `-d`, `-z`, `--name-only`, and `--long` for loose objects. |
 | `mailinfo` | Deferred | Deferred; exits 129. |
 | `mailsplit` | Deferred | Deferred; exits 129. |
@@ -150,7 +150,7 @@ Status reflects the current committed unit (U9). Unimplemented commands and flag
 | `update-server-info` | Deferred | Deferred; exits 129. |
 | `upload-archive` | Deferred | Deferred; exits 129. |
 | `upload-archive--writer` | Deferred | Deferred; exits 129. |
-| `upload-pack` | Deferred | Deferred; exits 129. |
+| `upload-pack` | Implemented | Implemented in U10 for protocol v2 stdio, `--advertise-refs`, and `--stateless-rpc`; protocol v0/v1 requests return a clean error. |
 | `url-parse` | Deferred | Deferred; exits 129. |
 | `var` | Implemented | Implemented in U4 for `-l` and the baseline variables including `GIT_DEFAULT_BRANCH`. |
 | `verify-commit` | Implemented | Implemented in U7 commit and tree checks. |
@@ -283,3 +283,15 @@ Status reflects the current committed unit (U9). Unimplemented commands and flag
 | `prune-packed` | `-n`, `--dry-run`, `-q`, `--quiet` | Implemented. |
 | `count-objects` | `-v`, `--verbose`, `-H`, `--human-readable` | Implemented; human-readable flag is accepted. |
 | `clone` | `--no-local` | Implemented with pack writing and stock-verified idx. |
+
+## U10 flag matrix
+
+| Command | Flag or form | Status |
+|---|---|---|
+| `fetch`, `clone` | `git://host[:port]/path` | Implemented with protocol v2, sideband progress/error, temporary pack install, and stock fsck-clean results. Empty remote clones leave an unborn HEAD. |
+| `fetch` | remote-tracking refs, tags, `FETCH_HEAD`, reflogs, `--quiet`, `--all` form | Implemented for the U10 baseline. |
+| `fetch-pack` | `--all`, `--stdin`, `--keep`, `--no-keep`, `--thin`, `--no-thin`, `--include-tag`, `--quiet`, `-v` | Implemented; `--depth` and shallow options fail with usage. Writes `.keep` on keep. |
+| `upload-pack` | stdio v2, `--advertise-refs`, `--stateless-rpc` | Implemented. Protocol v0/v1 requests receive a clean ERR instructing version 2. |
+| `ls-remote` | `--heads`, `--tags`, `--refs`, `--symref`, `--quiet`, `--exit-code`, patterns | Implemented. `--quiet` still prints refs to stdout, matching stock. |
+| `daemon` | `--listen`, `--port`, `--base-path`, `--export-all`, `--reuseaddr`, `--inetd`, `--verbose` | Implemented for protocol v2 git:// sessions. IPv4 listener; sequential sessions. |
+| Transport | protocol v2 capability negotiation | Implemented; unknown server capabilities are ignored and `ls-refs`/`fetch` are dispatched. |

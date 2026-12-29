@@ -8,18 +8,18 @@ priv fn wt_args(items: [str]) -> Vec<str> {
     out
 }
 
-priv fn wt_clear_capture() needs { std.sys.Stdio.CaptureControl } {
+priv fn wt_clear_capture() needs { std.sys.Stdio.CaptureControl, std.sys.Net } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
 }
 
-priv fn wt_init_repo() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } {
+priv fn wt_init_repo() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } {
     wt_clear_capture()
     assert run_in(wt_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
     wt_clear_capture()
 }
 
-priv fn wt_reset_children(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn wt_reset_children(root: str) needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
     let listed = std.sys.Fs.list(root)?
     for entry in listed {
         if entry.name == ".git" {
@@ -34,7 +34,7 @@ priv fn wt_reset_children(root: str) needs { std.sys.Fs } fails { std.sys.IoErro
     }
 }
 
-priv fn wt_assert_ignore(lines: str, path: str, is_dir: bool, expected_code: u8, expected_out: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { std.sys.IoError, std.Malformed, std.NotFound } {
+priv fn wt_assert_ignore(lines: str, path: str, is_dir: bool, expected_code: u8, expected_out: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.NotFound } {
     wt_reset_children("/repo")?
     std.sys.Fs.write("/repo/.gitignore", std.bytes.of_str(lines))?
     let slash = false
@@ -62,7 +62,7 @@ priv fn wt_assert_ignore(lines: str, path: str, is_dir: bool, expected_code: u8,
     assert std.sys.Stdio.Capture.stderr_text()? == ""
 }
 
-priv fn wt_commit_initial(paths: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { std.Malformed, git_core.GitError } {
+priv fn wt_commit_initial(paths: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } fails { std.Malformed, git_core.GitError } {
     let add_args = wt_args(["-C", "/repo", "update-index", "--add"])
     for path in paths {
         add_args.push(path.clone())
@@ -81,7 +81,7 @@ priv fn wt_commit_initial(paths: [str]) needs { std.sys.Fs, std.sys.Stdio, std.s
 }
 
 test "ignore pattern matrix matches stock check-ignore verbose output" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         assert run_in(wt_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
         wt_clear_capture()
         wt_assert_ignore("*.log\n", "a.log", false, 0u8, ".gitignore:1:*.log\ta.log\n")?
@@ -128,7 +128,7 @@ test "ignore pattern matrix matches stock check-ignore verbose output" {
 }
 
 test "status porcelain reports dirty worktree and collapses untracked dirs" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         wt_init_repo()
         std.sys.Fs.write("/repo/.gitignore", b"*.log\n")?
         std.sys.Fs.write("/repo/a.txt", b"hello\n")?
@@ -167,7 +167,7 @@ test "status porcelain reports dirty worktree and collapses untracked dirs" {
 }
 
 test "status -z preserves spaces and non-ASCII paths" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         wt_init_repo()
         std.sys.Fs.write("/repo/sp ace.txt", b"hello\n")?
         wt_clear_capture()
@@ -181,7 +181,7 @@ test "status -z preserves spaces and non-ASCII paths" {
 }
 
 test "rm modified refusal and clean dry-run leave tree untouched" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
         wt_init_repo()
         std.sys.Fs.write("/repo/a.txt", b"hello\n")?
         wt_clear_capture()

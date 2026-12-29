@@ -1,0 +1,186 @@
+namespace git_cli
+
+struct DaemonOptions {
+    listen: str,
+    port: u16,
+    base_path: str,
+    inetd: bool,
+    verbose: bool,
+}
+
+fn daemon_usage() -> str {
+    "usage: git daemon [--verbose] [--inetd] [--port=<n>] [--listen=<host>] [--base-path=<path>] [--export-all] [--reuseaddr] [<directory>...]\n"
+}
+
+fn daemon_parse(args: Vec<str>) -> DaemonOptions fails { CliError } {
+    let listen = "127.0.0.1"
+    let port = 9418u16
+    let base_path: Option<str> = Option.None
+    let inetd = false
+    let verbose = false
+    let positional: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--inetd" {
+            inetd = true
+        } else if arg == "--verbose" || arg == "-v" {
+            verbose = true
+        } else if arg == "--export-all" || arg == "--reuseaddr" || arg == "--detach" {
+            ()
+        } else if arg == "--help" || arg == "-h" {
+            fail .Usage(daemon_usage())
+        } else if arg.starts_with("--listen=") {
+            listen = arg[9..arg.len()].clone()
+        } else if arg == "--listen" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .Usage("fatal: --listen requires a host\n")
+            }
+            listen = args[i].clone()
+        } else if arg.starts_with("--port=") {
+            let value = arg[7..arg.len()].clone()
+            port = try {
+                std.num.parse_u16(value.clone())?
+            } catch {
+                std.Malformed { .. } => fail .Usage("fatal: invalid port '${value}'\n")
+                std.Overflow { .. } => fail .Usage("fatal: invalid port '${value}'\n")
+            }
+        } else if arg == "--port" || arg == "-p" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .Usage("fatal: --port requires a port number\n")
+            }
+            let value = args[i].clone()
+            port = try {
+                std.num.parse_u16(value.clone())?
+            } catch {
+                std.Malformed { .. } => fail .Usage("fatal: invalid port '${value}'\n")
+                std.Overflow { .. } => fail .Usage("fatal: invalid port '${value}'\n")
+            }
+        } else if arg.starts_with("--base-path=") {
+            base_path = .Some(arg[12..arg.len()].clone())
+        } else if arg == "--base-path" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .Usage("fatal: --base-path requires a path\n")
+            }
+            base_path = .Some(args[i].clone())
+        } else if arg.starts_with("-") {
+            fail .Usage("fatal: unknown option '${arg}'\n${daemon_usage()}")
+        } else {
+            positional.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    let chosen_base = match base_path {
+        .Some(value) => value.clone(),
+        .None => if positional.len() > 0u64 { positional[0].clone() } else { "." },
+    }
+    if listen.len() == 0u64 {
+        fail .Usage("fatal: --listen requires a host\n")
+    }
+    DaemonOptions {
+        listen: listen.clone(),
+        port: port,
+        base_path: chosen_base,
+        inetd: inetd,
+        verbose: verbose,
+    }
+}
+
+fn daemon_listen_bits(host: str) -> u32 fails { CliError } {
+    if host == "localhost" {
+        return 2130706433u32
+    }
+    let parsed = try {
+        std.sys.Ipv4Addr.parse(host)?
+    } catch {
+        std.Malformed { .. } => fail .Fatal("fatal: cannot listen on '${host}'; only IPv4 addresses are supported\n")
+    }
+    parsed.bits()
+}
+
+fn daemon_log(verbose: bool, text: str) needs { std.sys.Stdio } {
+    if verbose {
+        write_stderr(text)
+    }
+}
+
+pub fn run_daemon(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+    let parsed = try {
+        daemon_parse(opts.command_args)?
+    } catch {
+        err => {
+            report_error(err)
+            return exit_code(err)
+        }
+    }
+    let bits = try {
+        daemon_listen_bits(parsed.listen.clone())?
+    } catch {
+        err => {
+            report_error(err)
+            return exit_code(err)
+        }
+    }
+    if parsed.inetd {
+        let io = pktio_stdio()
+        let ok = try {
+            serve_v2_session(mut io, parsed.base_path.clone(), !parsed.verbose)?
+            true
+        } catch {
+            NetError.Message(text) => {
+                daemon_log(parsed.verbose, "daemon: ${text}\n")
+                false
+            }
+            NetError.Eof => false,
+            NetError.Protocol(text) => {
+                daemon_log(parsed.verbose, "daemon: ${text}\n")
+                false
+            }
+        }
+        pktio_close_conn(mut io)
+        if ok { return 0 }
+        return 1
+    }
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(bits), parsed.port)
+    let listener = try {
+        std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    } catch {
+        std.sys.IoError { .. } => {
+            write_stderr("fatal: cannot bind to ${parsed.listen}:${parsed.port}\n")
+            return 1
+        }
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    daemon_log(parsed.verbose, "daemon: listening on ${parsed.listen}:${parsed.port}\n")
+    loop {
+        let client = try {
+            std.sys.Net.accept(listener)?
+        } catch {
+            std.sys.IoError { .. } => {
+                write_stderr("fatal: daemon accept failed\n")
+                return 1
+            }
+        }
+        let io = pktio_connected(move client)
+        let ok = try {
+            serve_v2_session(mut io, parsed.base_path.clone(), !parsed.verbose)?
+            true
+        } catch {
+            NetError.Message(text) => {
+                daemon_log(parsed.verbose, "daemon: ${text}\n")
+                false
+            }
+            NetError.Eof => false,
+            NetError.Protocol(text) => {
+                daemon_log(parsed.verbose, "daemon: ${text}\n")
+                false
+            }
+        }
+        pktio_close_conn(mut io)
+        let _ = ok
+    }
+    0
+}
