@@ -1,0 +1,173 @@
+namespace git_core
+
+@derive(Show)
+pub enum GitError {
+    Message(str),
+}
+
+pub struct GitObject {
+    pub kind: str,
+    pub data: Vec<u8>,
+}
+
+pub struct ObjectMeta {
+    pub kind: str,
+    pub size: u64,
+}
+
+pub fn encode(kind: str, data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(kind.len() + 32 + data.len())
+    out.push_str(kind)
+    out.push_byte(32u8)
+    out.push_u64(data.len())
+    out.push_byte(0u8)
+    out.push_bytes(data)
+    out.into_vec()
+}
+
+fn kind_from_bytes(raw: [u8], start: u64, end: u64) -> str fails { GitError } {
+    let len = end - start
+    if len == 4 && raw[start] == 98u8 && raw[start + 1] == 108u8 && raw[start + 2] == 111u8 && raw[start + 3] == 98u8 {
+        return "blob"
+    }
+    if len == 4 && raw[start] == 116u8 && raw[start + 1] == 114u8 && raw[start + 2] == 101u8 && raw[start + 3] == 101u8 {
+        return "tree"
+    }
+    if len == 6 && raw[start] == 99u8 && raw[start + 1] == 111u8 && raw[start + 2] == 109u8 && raw[start + 3] == 109u8 && raw[start + 4] == 105u8 && raw[start + 5] == 116u8 {
+        return "commit"
+    }
+    if len == 3 && raw[start] == 116u8 && raw[start + 1] == 97u8 && raw[start + 2] == 103u8 {
+        return "tag"
+    }
+    fail .Message("invalid object header")
+}
+
+fn decode_header_info(raw: [u8]) -> (str, u64, u64) fails { GitError } {
+    let limit = if raw.len() < 64u64 { raw.len() } else { 64u64 }
+    let nul = limit
+    let i = 0u64
+    while i < limit {
+        if raw[i] == 0u8 {
+            nul = i
+            break
+        }
+        i = i + 1u64
+    }
+    if nul >= limit || nul == 0u64 {
+        fail .Message("invalid object header")
+    }
+    let space = nul
+    let j = 0u64
+    while j < nul {
+        if raw[j] == 32u8 {
+            space = j
+            break
+        }
+        j = j + 1u64
+    }
+    if space >= nul || space == 0u64 {
+        fail .Message("invalid object header")
+    }
+    let kind = kind_from_bytes(raw, 0u64, space)?
+    let digits_start = space + 1u64
+    if digits_start >= nul {
+        fail .Message("invalid object size")
+    }
+    let size = 0u64
+    let digit_i = digits_start
+    while digit_i < nul {
+        let b = raw[digit_i]
+        if b < 48u8 || b > 57u8 {
+            fail .Message("invalid object size")
+        }
+        size = size.wrapping_mul(10u64).wrapping_add((b - 48u8).to_u64())
+        digit_i = digit_i + 1u64
+    }
+    (kind, size, nul + 1u64)
+}
+
+pub fn decode(raw: [u8]) -> GitObject fails { GitError } {
+    let info = decode_header_info(raw)?
+    let kind = info.0
+    let size = info.1
+    let payload_start = info.2
+    if raw.len() - payload_start != size {
+        fail .Message("object size mismatch")
+    }
+    let data = Vec.with_capacity(size)
+    let p = payload_start
+    while p < raw.len() {
+        data.push(raw[p])
+        p = p + 1u64
+    }
+    GitObject { kind: kind, data: data }
+}
+
+pub fn decode_meta(raw: [u8]) -> ObjectMeta fails { GitError } {
+    let info = decode_header_info(raw)?
+    ObjectMeta { kind: info.0, size: info.1 }
+}
+
+fn tree_mode_type_and_pad(mode: [u8], mut out: std.bytes.Bytes) {
+    if mode.len() == 5 && mode[0] == 52u8 && mode[1] == 48u8 && mode[2] == 48u8 && mode[3] == 48u8 && mode[4] == 48u8 {
+        out.push_str("tree")
+        return
+    }
+    if mode.len() == 6 && mode[0] == 48u8 && mode[1] == 52u8 && mode[2] == 48u8 && mode[3] == 48u8 && mode[4] == 48u8 && mode[5] == 48u8 {
+        out.push_str("tree")
+        return
+    }
+    if mode.len() == 6 && mode[0] == 49u8 && mode[1] == 54u8 && mode[2] == 48u8 && mode[3] == 48u8 && mode[4] == 48u8 && mode[5] == 48u8 {
+        out.push_str("commit")
+        return
+    }
+    out.push_str("blob")
+}
+
+fn append_tree_mode(mode: [u8], mut out: std.bytes.Bytes) {
+    let z = mode.len()
+    while z < 6u64 {
+        out.push_byte(48u8)
+        z = z + 1
+    }
+    out.push_bytes(mode)
+}
+
+pub fn pretty_tree(data: [u8]) -> Vec<u8> fails { GitError } {
+    let out = std.bytes.Bytes.with_capacity(data.len() * 2u64 + 64u64)
+    let i = 0u64
+    while i < data.len() {
+        let mode_start = i
+        while i < data.len() && data[i] != 32u8 {
+            i = i + 1
+        }
+        if i >= data.len() || i == mode_start {
+            fail .Message("corrupt tree object")
+        }
+        let mode_end = i
+        i = i + 1
+        let name_start = i
+        while i < data.len() && data[i] != 0u8 {
+            i = i + 1
+        }
+        if i >= data.len() {
+            fail .Message("corrupt tree object")
+        }
+        let name_end = i
+        i = i + 1
+        if i + 20u64 > data.len() {
+            fail .Message("corrupt tree object")
+        }
+        let oid_end = i + 20u64
+        append_tree_mode(data[mode_start..mode_end], mut out)
+        out.push_byte(32u8)
+        tree_mode_type_and_pad(data[mode_start..mode_end], mut out)
+        out.push_byte(32u8)
+        out.push_str(std.enc.hex_str(data[i..oid_end]))
+        out.push_byte(9u8)
+        out.push_bytes(data[name_start..name_end])
+        out.push_byte(10u8)
+        i = oid_end
+    }
+    out.into_vec()
+}

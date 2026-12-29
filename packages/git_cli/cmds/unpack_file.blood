@@ -1,0 +1,64 @@
+namespace git_cli
+
+fn unpack_usage() -> str {
+    "usage: git unpack-file <blob>\n"
+}
+
+fn unpack_require_git_dir(opts: GlobalOptions) -> str needs { std.sys.Fs } fails { CliError } {
+    match git_core.resolve_git_dir(opts.cwd, opts.git_dir) {
+        .Some(dir) => dir,
+        .None => fail .Fatal("fatal: not a git repository (or any of the parent directories): .git\n"),
+    }
+}
+
+fn unpack_temp_path(cwd: str) -> str needs { std.sys.Fs } fails { CliError } {
+    let i = 0u64
+    while i < 1000000u64 {
+        let candidate = std.path.join(cwd, ".merge_file_blood${i}")
+        let exists = try { std.sys.Fs.exists(candidate)? } catch { std.sys.IoError { .. } => fail .Failure("error: could not inspect '$candidate'\n") }
+        if !exists {
+            return candidate
+        }
+        i = i + 1u64
+    }
+    fail .Fatal("fatal: unable to create temporary file\n")
+}
+
+fn unpack_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    if opts.command_args.len() != 1u64 {
+        fail .CommandUsage(unpack_usage())
+    }
+    let name = opts.command_args[0].clone()
+    let git_dir = unpack_require_git_dir(opts)?
+    let oid = match git_core.resolve_oid(git_dir, name) {
+        .Some(v) => v,
+        .None => fail .Fatal("fatal: Not a valid object name $name\n"),
+    }
+    let obj = try {
+        git_core.read(git_dir, oid)?
+    } catch {
+        git_core.GitError.Message(text) => fail .Fatal("fatal: $text\n")
+    }
+    if obj.kind != "blob" {
+        fail .Fatal("fatal: $oid is not a blob object\n")
+    }
+    let temp = unpack_temp_path(opts.cwd)?
+    try {
+        std.sys.Fs.write(temp, obj.data)?
+    } catch {
+        std.sys.IoError { .. } => fail .Failure("error: could not write '$temp'\n")
+    }
+    write_stdout("${temp}\n")
+}
+
+pub fn run_unpack_file(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        unpack_execute(opts)?
+        EXIT_OK
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

@@ -1,0 +1,12 @@
+namespace git_core
+
+pub fn is_object_type(kind: str) -> bool {
+    kind == "blob" || kind == "tree" || kind == "commit" || kind == "tag"
+}
+
+pub fn hash_object(kind: str, data: [u8]) -> str fails { GitError } {
+    if !is_object_type(kind) {
+        fail .Message("invalid object type '$kind'")
+    }
+    object_id(kind, data)
+}

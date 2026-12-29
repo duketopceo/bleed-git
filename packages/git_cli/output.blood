@@ -82,3 +82,12 @@ pub fn write_stderr(text: str) needs { std.sys.Stdio } {
         std.sys.IoError { .. } => false
     }
 }
+
+pub fn write_stdout_bytes(bytes: [u8]) needs { std.sys.Stdio } {
+    let _ = try {
+        std.sys.Stdio.write_out(bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}

@@ -1,0 +1,41 @@
+namespace git_core
+
+pub fn compress(input: [u8]) -> Vec<u8> {
+    std.compress.deflate.deflate_zlib(input)
+}
+
+fn zlib_options(max_out: u64) -> std.compress.deflate.Options {
+    std.compress.deflate.Options {
+        max_out: max_out,
+        max_blocks: 1_000_000u64,
+        size_hint: 0u64,
+    }
+}
+
+pub fn decompress(input: [u8]) -> Vec<u8> fails { GitError } {
+    try {
+        std.compress.deflate.inflate_zlib(input, zlib_options(268_435_456u64))?
+    } catch {
+        std.compress.deflate.Error.Malformed => fail .Message("corrupt zlib stream")
+        std.compress.deflate.Error.Truncated => fail .Message("truncated zlib stream")
+        std.compress.deflate.Error.OutputTooLarge => fail .Message("object is too large")
+        std.compress.deflate.Error.ChecksumMismatch => fail .Message("corrupt zlib stream")
+        std.compress.deflate.Error.BlockLimit => fail .Message("corrupt zlib stream")
+        std.compress.deflate.Error.UnsupportedDictionary => fail .Message("corrupt zlib stream")
+    }
+}
+
+pub fn decompress_prefix(input: [u8], max_out: u64) -> Vec<u8> fails { GitError } {
+    let out: Vec<u8> = []
+    let _prefix = try {
+        std.compress.deflate.inflate_zlib_prefix_into(input, zlib_options(max_out), mut out)?
+    } catch {
+        std.compress.deflate.Error.Malformed => fail .Message("corrupt zlib stream")
+        std.compress.deflate.Error.Truncated => fail .Message("truncated zlib stream")
+        std.compress.deflate.Error.OutputTooLarge => fail .Message("object is too large")
+        std.compress.deflate.Error.ChecksumMismatch => fail .Message("corrupt zlib stream")
+        std.compress.deflate.Error.BlockLimit => fail .Message("corrupt zlib stream")
+        std.compress.deflate.Error.UnsupportedDictionary => fail .Message("corrupt zlib stream")
+    }
+    out
+}

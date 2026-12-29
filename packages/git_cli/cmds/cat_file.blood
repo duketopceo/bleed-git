@@ -1,0 +1,280 @@
+namespace git_cli
+
+struct CatOptions {
+    mode: str,
+    batch: bool,
+    batch_check: bool,
+    batch_all: bool,
+    nul: bool,
+    format: str,
+    object: Option<str>,
+}
+
+fn cat_usage() -> str {
+    "usage: git cat-file <type> <object>\n   or: git cat-file (-e | -p | -t | -s) <object>\n   or: git cat-file (--batch | --batch-check) [--batch-all-objects] [-Z]\n"
+}
+
+fn cat_parse(args: Vec<str>) -> CatOptions fails { CliError } {
+    let mode = ""
+    let batch = false
+    let batch_check = false
+    let batch_all = false
+    let nul = false
+    let format = "%(objectname) %(objecttype) %(objectsize)"
+    let object: Option<str> = .None
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && arg == "-e" {
+            mode = "exists"
+        } else if !end_opts && arg == "-p" {
+            mode = "pretty"
+        } else if !end_opts && arg == "-t" {
+            mode = "type"
+        } else if !end_opts && arg == "-s" {
+            mode = "size"
+        } else if !end_opts && arg == "--batch" {
+            batch = true
+        } else if !end_opts && arg.starts_with("--batch=") {
+            batch = true
+            format = arg[8..arg.len()].clone()
+        } else if !end_opts && arg == "--batch-check" {
+            batch_check = true
+        } else if !end_opts && arg.starts_with("--batch-check=") {
+            batch_check = true
+            format = arg[14..arg.len()].clone()
+        } else if !end_opts && arg == "--batch-all-objects" {
+            batch_all = true
+        } else if !end_opts && (arg == "-z" || arg == "-Z") {
+            nul = true
+        } else if !end_opts && arg.starts_with("-") && arg != "-" {
+            if arg == "--batch-command" || arg.starts_with("--batch-command=") || arg == "--textconv" || arg == "--filters" || arg == "--path" || arg.starts_with("--path=") || arg == "--filter" || arg.starts_with("--filter=") {
+                fail .NotImplemented("fatal: 'cat-file' does not support '$arg' in this build\n")
+            }
+            if arg == "--buffer" || arg == "--no-buffer" || arg == "--follow-symlinks" || arg == "--no-follow-symlinks" || arg == "--unordered" || arg == "--use-mailmap" || arg == "--no-use-mailmap" || arg == "--mailmap" || arg == "--no-mailmap" {
+                fail .NotImplemented("fatal: 'cat-file' does not support '$arg' in this build\n")
+            }
+            fail .CommandUsage("error: unknown option `$arg'\n${cat_usage()}")
+        } else {
+            match object {
+                .None => object = .Some(arg.clone()),
+                .Some(_prev) => fail .CommandUsage("error: too many arguments\n${cat_usage()}"),
+            }
+        }
+        i = i + 1
+    }
+    if batch_all && !batch && !batch_check {
+        fail .CommandUsage("fatal: --batch-all-objects requires --batch or --batch-check\n")
+    }
+    if (batch || batch_check) && mode != "" {
+        fail .CommandUsage("error: batch modes cannot be combined with -e, -p, -t, or -s\n")
+    }
+    if !batch && !batch_check && mode == "" {
+        fail .CommandUsage(cat_usage())
+    }
+    if !batch && !batch_check && (match object { .None => true, .Some(_v) => false }) {
+        fail .CommandUsage(cat_usage())
+    }
+    CatOptions { mode: mode, batch: batch, batch_check: batch_check, batch_all: batch_all, nul: nul, format: format, object: object }
+}
+
+fn cat_read_stdin() -> Vec<u8> needs { std.sys.Stdio } fails { CliError } {
+    let buf = std.bytes.Bytes.new()
+    let n = 1u64
+    while n > 0u64 {
+        n = try { std.sys.Stdio.read_in(mut buf)? } catch { std.sys.IoError { .. } => fail .Failure("error: could not read stdin\n") }
+    }
+    buf.into_vec()
+}
+
+fn cat_require_git_dir(opts: GlobalOptions) -> str needs { std.sys.Fs } fails { CliError } {
+    match git_core.resolve_git_dir(opts.cwd, opts.git_dir) {
+        .Some(dir) => dir,
+        .None => fail .Fatal("fatal: not a git repository (or any of the parent directories): .git\n"),
+    }
+}
+
+fn cat_read(git_dir: str, oid: str) -> git_core.GitObject needs { std.sys.Fs } fails { CliError } {
+    try {
+        git_core.read(git_dir, oid)?
+    } catch {
+        git_core.GitError.Message(text) => fail .Fatal("fatal: $text\n")
+    }
+}
+
+fn cat_read_meta(git_dir: str, oid: str) -> git_core.ObjectMeta needs { std.sys.Fs } fails { CliError } {
+    try {
+        git_core.read_meta(git_dir, oid)?
+    } catch {
+        git_core.GitError.Message(text) => fail .Fatal("fatal: $text\n")
+    }
+}
+
+fn cat_split_at_space(line: str) -> (str, str) {
+    let i = 0u64
+    while i < line.len() && line.byte(i) != 32u8 {
+        i = i + 1u64
+    }
+    if i >= line.len() {
+        return (line.clone(), "")
+    }
+    (line[0..i].clone(), line[i + 1u64..line.len()].clone())
+}
+
+fn cat_bytes_to_str(raw: [u8]) -> str fails { CliError } {
+    let b = std.bytes.Bytes.with_capacity(raw.len())
+    b.push_bytes(raw)
+    try {
+        b.to_str()?
+    } catch {
+        std.Malformed { .. } => fail .Failure("error: batch input is not valid UTF-8\n")
+    }
+}
+
+fn cat_split_input(bytes: [u8], delim: u8) -> Vec<str> fails { CliError } {
+    let result: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < bytes.len() {
+        if bytes[i] == delim {
+            result.push(cat_bytes_to_str(bytes[start..i])?)
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    if start < bytes.len() {
+        result.push(cat_bytes_to_str(bytes[start..bytes.len()])?)
+    }
+    result
+}
+
+fn cat_term(nul: bool) needs { std.sys.Stdio } {
+    if nul {
+        write_stdout_bytes(b"\x00")
+    } else {
+        write_stdout_bytes(b"\n")
+    }
+}
+
+fn cat_format(fmt: str, oid: str, kind: str, size: u64, rest: str) -> str {
+    let size_text = ""
+    size_text.push_u64(size)
+    fmt.replace("%(objectname)", oid).replace("%(objecttype)", kind).replace("%(objectsize)", size_text).replace("%(rest)", rest)
+}
+
+priv fn cat_emit(fmt: str, oid: str, obj: git_core.GitObject, rest: str, include_data: bool, nul: bool) needs { std.sys.Stdio } {
+    let header = cat_format(fmt, oid, obj.kind, obj.data.len(), rest)
+    write_stdout(header)
+    cat_term(nul)
+    if include_data {
+        write_stdout_bytes(obj.data)
+        cat_term(nul)
+    }
+}
+
+priv fn cat_emit_meta(fmt: str, oid: str, meta: git_core.ObjectMeta, rest: str, nul: bool) needs { std.sys.Stdio } {
+    let header = cat_format(fmt, oid, meta.kind, meta.size, rest)
+    write_stdout(header)
+    cat_term(nul)
+}
+
+fn cat_emit_missing(name: str, nul: bool) needs { std.sys.Stdio } {
+    write_stdout("${name} missing")
+    cat_term(nul)
+}
+
+fn cat_single(parsed: CatOptions, git_dir: str) -> () needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let raw_name = match parsed.object { .Some(v) => v, .None => "" }
+    if parsed.mode == "exists" {
+        match git_core.resolve_oid(git_dir, raw_name) {
+            .None => fail .Failure(""),
+            .Some(oid) => {
+                let _ = cat_read(git_dir, oid)?
+                return
+            }
+        }
+    }
+    let oid = match git_core.resolve_oid(git_dir, raw_name) {
+        .Some(v) => v,
+        .None => fail .Fatal("fatal: Not a valid object name $raw_name\n"),
+    }
+    let obj = cat_read(git_dir, oid)?
+    if parsed.mode == "type" {
+        write_stdout("${obj.kind}\n")
+    } else if parsed.mode == "size" {
+        let line = ""
+        line.push_u64(obj.data.len())
+        write_stdout("${line}\n")
+    } else if parsed.mode == "pretty" {
+        if obj.kind == "tree" {
+            let rendered = try { git_core.pretty_tree(obj.data)? } catch { git_core.GitError.Message(text) => fail .Fatal("fatal: $text\n") }
+            write_stdout_bytes(rendered)
+        } else {
+            write_stdout_bytes(obj.data)
+        }
+    }
+}
+
+fn cat_batch(parsed: CatOptions, git_dir: str) -> () needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    if parsed.batch_all {
+        let oids = git_core.list_oids(git_dir)
+        oids.sort_by { a, b => a.cmp(b) }
+        for oid in oids {
+            if parsed.batch {
+                let obj = cat_read(git_dir, oid)?
+                cat_emit(parsed.format, oid, obj, "", true, parsed.nul)
+            } else {
+                let meta = cat_read_meta(git_dir, oid)?
+                cat_emit_meta(parsed.format, oid, meta, "", parsed.nul)
+            }
+        }
+        return
+    }
+    let input = cat_read_stdin()?
+    let delim = if parsed.nul { 0u8 } else { 10u8 }
+    for line in cat_split_input(input, delim)? {
+        if line.is_empty() {
+            continue
+        }
+        let pair = cat_split_at_space(line)
+        let name = pair.0
+        let rest = pair.1
+        match git_core.resolve_oid(git_dir, name) {
+            .None => cat_emit_missing(name, parsed.nul),
+            .Some(oid) => {
+                if parsed.batch {
+                    let obj = cat_read(git_dir, oid)?
+                    cat_emit(parsed.format, oid, obj, rest, true, parsed.nul)
+                } else {
+                    let meta = cat_read_meta(git_dir, oid)?
+                    cat_emit_meta(parsed.format, oid, meta, rest, parsed.nul)
+                }
+            }
+        }
+    }
+}
+
+fn cat_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let parsed = cat_parse(opts.command_args)?
+    let git_dir = cat_require_git_dir(opts)?
+    if parsed.batch || parsed.batch_check {
+        cat_batch(parsed, git_dir)?
+    } else {
+        cat_single(parsed, git_dir)?
+    }
+}
+
+pub fn run_cat_file(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        cat_execute(opts)?
+        EXIT_OK
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

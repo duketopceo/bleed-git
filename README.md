@@ -5,18 +5,20 @@ built with Blood 0.0.23 and no FFI, shims, or shelling out.
 
 ## Status
 
-U2 is a CLI skeleton. Implemented behavior covers global option parsing, help,
-version, and the error contract for unknown or unimplemented commands.
+U3 implements the SHA-1 object store and object plumbing commands.
 
-- `--version`, `-v`, and `version` print `git version 2.56.1 (blood 0.0.23)`.
-- `--help`, `-h`, and no arguments print the stock help text.
-- `-C`, `-c`, `--git-dir`, `--work-tree`, and pathspec switches parse into context.
-- Unknown global options exit 129 with stock usage on stderr.
-- Unknown subcommands exit 1 with the stock message.
-- Known Git commands not yet implemented exit 129 and name the command.
+- `hash-object`: `-t`, `-w`, `--stdin`, `--stdin-paths`, and `--`.
+- `cat-file`: `-e`, `-p`, `-t`, `-s`, `--batch`, `--batch-check`, `--batch-all-objects`, `-z`/`-Z`, `--`, and `%(objectname)`, `%(objecttype)`, `%(objectsize)`, `%(rest)` formats.
+- `unpack-file`: writes a blob to a temporary file and prints its path.
+- Loose objects are zlib-compressed, written through an exclusive temporary file, renamed atomically, and chmod 0444.
+- Packed object access is pending U8 and exits 128 with a clear message.
 
-Repository operations begin in U3. See
-`docs/plans/2026-12-29-001-feat-git-in-blood-plan.md`.
+The three object benchmark cases pass functional parity and the strict wall-time
+and peak-RSS gate against the stock baseline. See `bench/results/u3-blood.json`.
+
+U1 and U2 remain in place: the benchmark harness, workspace, global option
+parsing, help, version, and error contract. Commands outside U3 exit 129 as
+unimplemented. See `docs/plans/2026-12-29-001-feat-git-in-blood-plan.md`.
 
 ## Build
 

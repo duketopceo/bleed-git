@@ -1,0 +1,135 @@
+namespace git_cli
+
+struct HashOptions {
+    kind: str,
+    write: bool,
+    from_stdin: bool,
+    stdin_paths: bool,
+    files: Vec<str>,
+}
+
+fn hash_usage() -> str {
+    "usage: git hash-object [-t <type>] [-w] [--stdin [--literally]] [--] <file>...\n"
+}
+
+fn hash_parse(args: Vec<str>) -> HashOptions fails { CliError } {
+    let kind = "blob"
+    let write = false
+    let from_stdin = false
+    let stdin_paths = false
+    let files: Vec<str> = []
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && arg == "-w" {
+            write = true
+        } else if !end_opts && arg == "--stdin" {
+            from_stdin = true
+        } else if !end_opts && arg == "--stdin-paths" {
+            stdin_paths = true
+        } else if !end_opts && arg == "-t" {
+            i = i + 1
+            if i >= args.len() {
+                fail .CommandUsage("error: option `t' requires a value\n${hash_usage()}")
+            }
+            kind = args[i].clone()
+        } else if !end_opts && arg.starts_with("-t") && arg.len() > 2u64 {
+            kind = arg[2..arg.len()].clone()
+        } else if !end_opts && arg.starts_with("-") && arg != "-" {
+            if arg == "--path" || arg.starts_with("--path=") || arg == "--no-filters" || arg == "--filters" || arg == "--literally" || arg == "--no-literally" {
+                fail .NotImplemented("fatal: 'hash-object' does not support '$arg' in this build\n")
+            }
+            fail .CommandUsage("error: unknown option `$arg'\n${hash_usage()}")
+        } else {
+            files.push(arg.clone())
+        }
+        i = i + 1
+    }
+    HashOptions { kind: kind, write: write, from_stdin: from_stdin, stdin_paths: stdin_paths, files: files }
+}
+
+fn hash_read_stdin() -> Vec<u8> needs { std.sys.Stdio } fails { CliError } {
+    let buf = std.bytes.Bytes.new()
+    let n = 1u64
+    while n > 0u64 {
+        n = try { std.sys.Stdio.read_in(mut buf)? } catch { std.sys.IoError { .. } => fail .Failure("error: could not read stdin\n") }
+    }
+    buf.into_vec()
+}
+
+fn hash_require_git_dir(opts: GlobalOptions) -> str needs { std.sys.Fs } fails { CliError } {
+    match git_core.resolve_git_dir(opts.cwd, opts.git_dir) {
+        .Some(dir) => dir,
+        .None => fail .Fatal("fatal: not a git repository (or any of the parent directories): .git\n"),
+    }
+}
+
+fn hash_one(kind: str, data: [u8], write: bool, git_dir: str) -> str needs { std.sys.Fs } fails { CliError } {
+    if !write {
+        try {
+            return git_core.hash_object(kind, data)?
+        } catch {
+            git_core.GitError.Message(_text) => fail .Fatal("fatal: invalid object type \"$kind\"\n")
+        }
+    }
+    try {
+        git_core.write(git_dir, kind, data)?
+    } catch {
+        git_core.GitError.Message(text) => fail .Fatal("fatal: $text\n")
+    }
+}
+
+fn hash_read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { CliError } {
+    try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => fail .Fatal("fatal: could not open '$path' for reading\n")
+    }
+}
+
+fn hash_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let parsed = hash_parse(opts.command_args)?
+    if !parsed.from_stdin && !parsed.stdin_paths && parsed.files.is_empty() {
+        fail .CommandUsage(hash_usage())
+    }
+    let git_dir = if parsed.write { hash_require_git_dir(opts)? } else { "" }
+    if parsed.from_stdin {
+        let data = hash_read_stdin()?
+        let oid = hash_one(parsed.kind, data, parsed.write, git_dir)?
+        write_stdout("${oid}\n")
+    }
+    if parsed.stdin_paths {
+        let listing = hash_read_stdin()?
+        let text = try { listing.to_str()? } catch { std.Malformed { .. } => fail .Fatal("fatal: stdin paths are not valid UTF-8\n") }
+        for line in text.split("\n") {
+            if line.is_empty() {
+                continue
+            }
+            let path = if std.path.is_abs(line) { line.clone() } else { std.path.join(opts.cwd, line) }
+            let data = hash_read_file(path)?
+            let oid = hash_one(parsed.kind, data, parsed.write, git_dir)?
+            write_stdout("${oid}\n")
+        }
+    }
+    for file in parsed.files {
+        let path = if std.path.is_abs(file) { file.clone() } else { std.path.join(opts.cwd, file) }
+        let data = hash_read_file(path)?
+        let oid = hash_one(parsed.kind, data, parsed.write, git_dir)?
+        write_stdout("${oid}\n")
+    }
+}
+
+pub fn run_hash_object(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        hash_execute(opts)?
+        EXIT_OK
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

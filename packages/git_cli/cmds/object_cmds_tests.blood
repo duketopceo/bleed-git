@@ -1,0 +1,203 @@
+namespace git_cli
+
+priv fn object_test_args(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+priv fn object_test_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+test "hash-object hashes stdin empty blob" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let code = run_in(object_test_args(["hash-object", "--stdin"]), "/work")
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "hash-object hashes files and stdin-paths" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/work/sub")?
+        std.sys.Fs.write("/work/a.txt", b"hello\n")?
+        std.sys.Fs.write("/work/sub/b.txt", b"")?
+        let direct = run_in(object_test_args(["hash-object", "a.txt"]), "/work")
+        assert direct == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "ce013625030ba8dba906f756967f9e9ca394464a\n"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.feed_text("a.txt\nsub/b.txt\n")
+        let listed = run_in(object_test_args(["hash-object", "--stdin-paths"]), "/work")
+        assert listed == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "ce013625030ba8dba906f756967f9e9ca394464a\ne69de29bb2d1d6434b8b29ae775ad8c2e48c5391\n"
+    }
+}
+
+test "hash-object -w writes readable loose object" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Stdio.Capture.feed_text("hello\n")
+        let code = run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work")
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "ce013625030ba8dba906f756967f9e9ca394464a\n"
+        let path = "/repo/.git/objects/ce/013625030ba8dba906f756967f9e9ca394464a"
+        assert std.sys.Fs.exists(path)?
+        let obj = git_core.read("/repo/.git", "ce013625030ba8dba906f756967f9e9ca394464a")?
+        assert obj.kind == "blob"
+        assert object_test_bytes_eq(obj.data, b"hello\n")
+    }
+}
+
+test "hash-object rejects invalid type and unimplemented filter flags" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.write("/work/a.txt", b"x")?
+        let bad = run_in(object_test_args(["hash-object", "-t", "bogus", "a.txt"]), "/work")
+        assert bad == 128
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("invalid object type")
+
+        std.sys.Stdio.Capture.clear_stderr()
+        let literal = run_in(object_test_args(["hash-object", "--literally", "a.txt"]), "/work")
+        assert literal == 129
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("does not support")
+    }
+}
+
+test "cat-file single-object modes match stock" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Stdio.Capture.feed_text("hello\n")
+        assert run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        let oid = "ce013625030ba8dba906f756967f9e9ca394464a"
+
+        assert run_in(object_test_args(["-C", "/repo", "cat-file", "-t", oid.clone()]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "blob\n"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(object_test_args(["-C", "/repo", "cat-file", "-s", oid.clone()]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "6\n"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(object_test_args(["-C", "/repo", "cat-file", "-p", oid.clone()]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "hello\n"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(object_test_args(["-C", "/repo", "cat-file", "-e", oid]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "cat-file missing -e exits 1 and missing info exits 128" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        let missing = "0000000000000000000000000000000000000000"
+        assert run_in(object_test_args(["-C", "/repo", "cat-file", "-e", missing.clone()]), "/work") == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+
+        assert run_in(object_test_args(["-C", "/repo", "cat-file", "-t", missing.clone()]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Not a valid object name")
+    }
+}
+
+test "cat-file corrupt loose object exits 128" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Stdio.Capture.feed_text("hello\n")
+        assert run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        let oid = "ce013625030ba8dba906f756967f9e9ca394464a"
+        std.sys.Fs.write("/repo/.git/objects/ce/013625030ba8dba906f756967f9e9ca394464a", b"garbage")?
+        assert run_in(object_test_args(["-C", "/repo", "cat-file", "-p", oid]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("corrupt zlib stream")
+    }
+}
+
+test "cat-file batch-all-objects sorts and emits atoms" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Stdio.Capture.feed_text("hello\n")
+        assert run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+
+        let checked = run_in(object_test_args(["-C", "/repo", "cat-file", "--batch-all-objects", "--batch-check"]), "/work")
+        assert checked == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "ce013625030ba8dba906f756967f9e9ca394464a blob 6\ne69de29bb2d1d6434b8b29ae775ad8c2e48c5391 blob 0\n"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        let full = run_in(object_test_args(["-C", "/repo", "cat-file", "--batch-all-objects", "--batch"]), "/work")
+        assert full == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "ce013625030ba8dba906f756967f9e9ca394464a blob 6\nhello\n\ne69de29bb2d1d6434b8b29ae775ad8c2e48c5391 blob 0\n\n"
+    }
+}
+
+test "cat-file batch-check supports abbreviations rest atoms and missing" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Stdio.Capture.feed_text("hello\n")
+        assert run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+
+        std.sys.Stdio.Capture.feed_text("ce01362 extra\n0000000000000000000000000000000000000000\n")
+        let code = run_in(object_test_args(["-C", "/repo", "cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize) %(rest)"]), "/work")
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "ce013625030ba8dba906f756967f9e9ca394464a blob 6 extra\n0000000000000000000000000000000000000000 missing\n"
+    }
+}
+
+test "cat-file batch-check -z uses NUL terminator" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Stdio.Capture.feed_text("hello\n")
+        assert run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.feed(b"ce013625030ba8dba906f756967f9e9ca394464a\x00")
+        let code = run_in(object_test_args(["-C", "/repo", "cat-file", "--batch-check", "-z"]), "/work")
+        assert code == 0
+        let out = std.sys.Stdio.Capture.stdout_bytes()
+        assert object_test_bytes_eq(out, b"ce013625030ba8dba906f756967f9e9ca394464a blob 6\x00")
+    }
+}
+
+test "cat-file rejects unimplemented batch-command and bad batch combos" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        assert run_in(object_test_args(["-C", "/repo", "cat-file", "--batch-command"]), "/work") == 129
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("does not support")
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_in(object_test_args(["-C", "/repo", "cat-file", "--batch", "-p", "abc"]), "/work") == 129
+    }
+}
+
+test "unpack-file writes blob to temporary file and prints path" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Stdio.Capture.feed_text("hello\n")
+        assert run_in(object_test_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        let code = run_in(object_test_args(["unpack-file", "ce013625030ba8dba906f756967f9e9ca394464a"]), "/repo")
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "/repo/.merge_file_blood0\n"
+        let data = std.sys.Fs.read("/repo/.merge_file_blood0")?
+        assert object_test_bytes_eq(data, b"hello\n")
+    }
+}

@@ -13,7 +13,7 @@ pub fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sy
     dispatch(parsed)
 }
 
-pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
+pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if opts.is_help_requested {
         if !opts.command_args.is_empty() {
             return report_not_implemented_arg("help", opts.command_args[0])
@@ -33,6 +33,15 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
     }
     if name == "version" {
         return run_version(opts.command_args)
+    }
+    if name == "hash-object" {
+        return run_hash_object(opts)
+    }
+    if name == "cat-file" {
+        return run_cat_file(opts)
+    }
+    if name == "unpack-file" {
+        return run_unpack_file(opts)
     }
     if is_known_command(name) {
         return report_not_implemented(name)
@@ -204,7 +213,7 @@ pub fn is_known_command(name: str) -> bool {
     false
 }
 
-fn report_error(err: CliError) needs { std.sys.Stdio } {
+pub fn report_error(err: CliError) needs { std.sys.Stdio } {
     match err {
         .Usage(text) => {
             write_stderr(text)

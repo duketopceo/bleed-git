@@ -1,0 +1,22 @@
+namespace git_core
+
+pub fn is_hex_oid(text: str) -> bool {
+    text.len() == 40 && std.enc.is_lower_hex(text)
+}
+
+pub fn hex_of(digest: [u8]) -> str {
+    std.enc.hex_str(digest)
+}
+
+pub fn object_id(kind: str, data: [u8]) -> str {
+    let header = std.bytes.Bytes.with_capacity(kind.len() + 32)
+    header.push_str(kind)
+    header.push_byte(32u8)
+    header.push_u64(data.len())
+    header.push_byte(0u8)
+    let hasher = std.crypto.Sha1.new()
+    hasher.update(header)
+    hasher.update(data)
+    let digest = hasher.finish()
+    hex_of(digest)
+}

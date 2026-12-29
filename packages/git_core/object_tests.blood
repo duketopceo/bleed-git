@@ -1,0 +1,129 @@
+namespace git_core
+
+priv fn core_test_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn core_test_oid_list_has(oids: Vec<str>, wanted: str) -> bool {
+    for oid in oids {
+        if oid == wanted {
+            return true
+        }
+    }
+    false
+}
+
+test "empty blob has stock object id" {
+    assert object_id("blob", b"") == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+}
+
+test "blob tree and commit ids match stock fixtures" {
+    assert object_id("blob", b"hello\n") == "ce013625030ba8dba906f756967f9e9ca394464a"
+    assert object_id("tree", b"") == "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    let commit = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A U Thor <author@example.com> 1700000000 +0000\ncommitter A U Thor <author@example.com> 1700000000 +0000\n\ntest commit\n"
+    assert object_id("commit", commit) == "3eca57657eaf9c467c8cf9ef9dbfea0e30888371"
+}
+
+test "object encoding matches loose git headers" {
+    assert core_test_bytes_eq(encode("blob", b"hello\n"), b"blob 6\x00hello\n")
+    assert core_test_bytes_eq(encode("tree", b""), b"tree 0\x00")
+    assert core_test_bytes_eq(encode("commit", b"hello"), b"commit 5\x00hello")
+}
+
+test "object decoding round trips kind and payload" {
+    let raw = encode("blob", b"hello\n")
+    let obj = decode(raw)?
+    assert obj.kind == "blob"
+    assert core_test_bytes_eq(obj.data, b"hello\n")
+}
+
+test "object decoding rejects size mismatch and missing header" {
+    let mismatch = try { decode(b"blob 5\x00hello\n")?; false } catch { GitError.Message(text) => text.contains("size mismatch") }
+    assert mismatch
+    let missing = try { decode(b"blob 5 hello")?; false } catch { GitError.Message(text) => text.contains("header") }
+    assert missing
+}
+
+test "zlib round trip handles binary payloads" {
+    let payload = b"\x00\x01hello\xff\x80\n"
+    let packed = compress(payload)
+    let unpacked = decompress(packed)?
+    assert core_test_bytes_eq(unpacked, payload)
+}
+
+test "zlib corruption maps to git error" {
+    let corrupt = try { let _ = decompress(b"garbage")?; false } catch { GitError.Message(text) => text.contains("zlib") }
+    assert corrupt
+}
+
+test "pretty tree formats mode type oid and name" {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"100644 hello.txt\x00")
+    out.push_bytes([206u8, 1u8, 54u8, 37u8, 3u8, 11u8, 168u8, 219u8, 169u8, 6u8, 247u8, 86u8, 150u8, 127u8, 158u8, 156u8, 163u8, 148u8, 70u8, 74u8])
+    let rendered = pretty_tree(out.into_vec())?
+    assert core_test_bytes_eq(rendered, b"100644 blob ce013625030ba8dba906f756967f9e9ca394464a\thello.txt\n")
+}
+
+test "loose write and read round trip with abbreviation" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        let git_dir = match resolve_git_dir("/repo", .None) { .Some(v) => v, .None => "" }
+        assert git_dir == "/repo/.git"
+        let oid = write(git_dir, "blob", b"hello\n")?
+        assert oid == "ce013625030ba8dba906f756967f9e9ca394464a"
+        assert exists(git_dir, oid)
+        let path = object_path(git_dir, oid)
+        assert path == "/repo/.git/objects/ce/013625030ba8dba906f756967f9e9ca394464a"
+        let obj = read(git_dir, oid)?
+        assert obj.kind == "blob"
+        assert core_test_bytes_eq(obj.data, b"hello\n")
+        match resolve_oid(git_dir, "ce01362") {
+            .Some(found) => assert found == oid,
+            .None => assert false,
+        }
+        assert core_test_oid_list_has(list_oids(git_dir), oid)
+    }
+}
+
+test "corrupt loose object fails read with corrupt zlib message" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        let oid = write("/repo/.git", "blob", b"hello\n")?
+        let path = object_path("/repo/.git", oid)
+        std.sys.Fs.write(path, b"garbage")?
+        let corrupt = try { let _ = read("/repo/.git", oid)?; false } catch { GitError.Message(text) => text.contains("zlib") }
+        assert corrupt
+    }
+}
+
+test "git dir discovery walks upward and detects bare repositories" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/repo/.git")?
+        std.sys.Fs.make_dir_all("/work/repo/sub/dir")?
+        match resolve_git_dir("/work/repo/sub/dir", .None) {
+            .Some(found) => assert found == "/work/repo/.git",
+            .None => assert false,
+        }
+        std.sys.Fs.make_dir_all("/bare/objects")?
+        std.sys.Fs.write("/bare/HEAD", b"ref: refs/heads/main\n")?
+        match resolve_git_dir("/bare", .None) {
+            .Some(found) => assert found == "/bare",
+            .None => assert false,
+        }
+    }
+}
+
+test "invalid object type is rejected before hashing" {
+    let failed = try { let _ = hash_object("bogus", b"x")?; false } catch { GitError.Message(text) => text.contains("invalid object type") }
+    assert failed
+}
