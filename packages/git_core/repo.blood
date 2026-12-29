@@ -15,11 +15,19 @@ pub struct InitResult {
 }
 
 fn repo_write_text(path: str, text: str) -> () needs { std.sys.Fs } fails { GitError } {
-    try {
-        std.sys.Fs.write(path, std.bytes.of_str(text))?;
+    let fd = try {
+        std.sys.Fs.open_os(std.path.OsPath.from_str(path), .ReadWriteCreateTrunc)?
     } catch {
         std.sys.IoError { .. } => fail .Message("could not write '$path'")
     }
+    let ok = try {
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if !ok { fail .Message("could not write '$path'") }
 }
 
 fn repo_make_dir_all(path: str) -> () needs { std.sys.Fs } fails { GitError } {

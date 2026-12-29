@@ -83,29 +83,39 @@ pub fn packed_oids(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
     result
 }
 
-fn pack_read_at(
-    git_dir: str,
-    raw: [u8],
-    index: PackIndex,
-    offset: u64,
-    depth: u64,
-) -> GitObject needs { std.sys.Fs } fails { GitError } {
-    if depth > 512u64 {
-        fail .Message("pack delta chain is too deep")
+fn packed_next_offset(offsets: [u64], offset: u64) -> Option<u64> {
+    let lo = 0u64
+    let hi = offsets.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if offsets[mid] > offset {
+            hi = mid
+        } else {
+            lo = mid + 1u64
+        }
     }
-    let entry = pack_parse_entry(raw, offset)?
+    if lo < offsets.len() { .Some(offsets[lo]) } else { .None }
+}
+
+fn pack_read_fd_at(git_dir: str, fd: std.os.Fd, index: PackIndex, offsets: [u64], pack_size: u64, offset: u64, depth: u64) -> GitObject needs { std.sys.Fs } fails { GitError } {
+    if depth > 512u64 { fail .Message("pack delta chain is too deep") }
+    if pack_size < 32u64 || offset < 12u64 || offset >= pack_size - 20u64 { fail .Message("pack object offset out of bounds") }
+    let end = match packed_next_offset(offsets, offset) { .Some(next) => next, .None => pack_size - 20u64 }
+    if end <= offset || end > pack_size - 20u64 { fail .Message("pack object offset out of bounds") }
+    let chunk = try { std.sys.Fs.read_exact_at(fd, offset, end - offset)? } catch { std.sys.IoError { .. } => fail .Message("could not read packfile") }
+    let entry = pack_parse_entry_window(chunk, offset)?
     if entry.kind_code >= PACK_TYPE_COMMIT && entry.kind_code <= PACK_TYPE_TAG {
         return GitObject { kind: pack_type_name(entry.kind_code)?, data: entry.payload }
     }
     if entry.kind_code == PACK_TYPE_OFS_DELTA {
-        let base = pack_read_at(git_dir, raw, index, entry.base_offset, depth + 1u64)?
+        let base = pack_read_fd_at(git_dir, fd, index, offsets, pack_size, entry.base_offset, depth + 1u64)?
         let data = apply_delta(base.data, entry.payload)?
         return GitObject { kind: base.kind, data: data }
     }
     if entry.kind_code == PACK_TYPE_REF_DELTA {
         let base_oid = entry.base_oid.clone()
         let base = match pack_index_find(index, base_oid) {
-            .Some(base_entry) => pack_read_at(git_dir, raw, index, base_entry.offset, depth + 1u64)?,
+            .Some(be) => pack_read_fd_at(git_dir, fd, index, offsets, pack_size, be.offset, depth + 1u64)?,
             .None => read_depth(git_dir, base_oid, depth + 1u64)?,
         }
         let data = apply_delta(base.data, entry.payload)?
@@ -122,17 +132,41 @@ pub fn packed_read_depth(git_dir: str, oid: str, depth: u64) -> Option<GitObject
     }
     let (idx_path, index, idx_entry) = location
     let pack_path = pack_path_for_idx(idx_path)
-    let raw = try {
-        std.sys.Fs.read(pack_path)?
+    let fd = try {
+        std.sys.Fs.open_os(std.path.OsPath.from_str(pack_path), .Read)?
     } catch {
         std.sys.IoError { .. } => fail .Message("could not read packfile '${pack_path}'")
     }
-    let _header = pack_parse_header(raw)?
-    let entry = pack_parse_entry(raw, idx_entry.offset)?
-    if entry.crc != idx_entry.crc {
-        fail .Message("pack object CRC mismatch")
+    let obj: GitObject = try {
+        let pack_size = std.sys.Fs.size(fd)?
+        if pack_size < 32u64 { fail .Message("packfile is too small") }
+        let prefix = std.sys.Fs.read_exact_at(fd, 0u64, 12u64)?
+        if prefix[0] != 80u8 || prefix[1] != 65u8 || prefix[2] != 67u8 || prefix[3] != 75u8 {
+            fail .Message("pack signature mismatch")
+        }
+        let version = pack_u32_be(prefix, 4u64)?
+        if version != 2u32 && version != 3u32 { fail .Message("unsupported pack version") }
+        let offsets: Vec<u64> = []
+        for ie in index.entries { offsets.push(ie.offset) }
+        offsets.sort_by { a, b => a.cmp(b) }
+        let end = match packed_next_offset(offsets, idx_entry.offset) { .Some(next) => next, .None => pack_size - 20u64 }
+        if end <= idx_entry.offset || end > pack_size - 20u64 { fail .Message("pack object offset out of bounds") }
+        let first_chunk = std.sys.Fs.read_exact_at(fd, idx_entry.offset, end - idx_entry.offset)?
+        let first_entry = pack_parse_entry_window(first_chunk, idx_entry.offset)?
+        if first_entry.crc != idx_entry.crc { fail .Message("pack object CRC mismatch") }
+        let read_obj = pack_read_fd_at(git_dir, fd, index, offsets, pack_size, idx_entry.offset, depth)?
+        read_obj
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            fail .Message("could not read packfile '${pack_path}'")
+        }
+        GitError.Message(text) => {
+            std.sys.Fs.close_quiet(move fd)
+            fail .Message(text)
+        }
     }
-    let obj = pack_read_at(git_dir, raw, index, idx_entry.offset, depth)?
+    std.sys.Fs.close_quiet(move fd)
     let actual = object_id(obj.kind, obj.data)
     if actual != oid {
         fail .Message("wrong hash for object '${oid}'")
@@ -143,3 +177,224 @@ pub fn packed_read_depth(git_dir: str, oid: str, depth: u64) -> Option<GitObject
 pub fn packed_read(git_dir: str, oid: str) -> Option<GitObject> needs { std.sys.Fs } fails { GitError } {
     packed_read_depth(git_dir, oid, 0u64)?
 }
+
+struct LoadedPack {
+    idx_path: str,
+    pack_path: str,
+    index: PackIndex,
+    offsets: Vec<u64>,
+    pack_size: u64,
+}
+
+pub struct PackedStore {
+    packs: Vec<LoadedPack>,
+}
+
+fn pack_path_for_idx_public(idx_path: str) -> str {
+    pack_path_for_idx(idx_path)
+}
+
+pub fn packed_store_open(git_dir: str) -> PackedStore needs { std.sys.Fs } fails { GitError } {
+    let packs: Vec<LoadedPack> = []
+    let idx_paths = pack_idx_paths(git_dir)
+    for idx_path in idx_paths.clone() {
+        let raw = try { std.sys.Fs.read(idx_path.clone())? } catch { std.sys.IoError { .. } => fail .Message("could not read pack index '${idx_path}'") }
+        let index = pack_parse_index(raw)?
+        let pack_path = pack_path_for_idx(idx_path.clone())
+        let fd = try {
+            std.sys.Fs.open_os(std.path.OsPath.from_str(pack_path.clone()), .Read)?
+        } catch {
+            std.sys.IoError { .. } => fail .Message("could not read packfile '${pack_path}'")
+        }
+        let size_read = try { std.sys.Fs.size(fd)? } catch { std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            fail .Message("could not read packfile '${pack_path}'")
+        } }
+        let prefix_check = try {
+            if size_read < 32u64 { fail .Message("packfile is too small") }
+            let prefix = std.sys.Fs.read_exact_at(fd, 0u64, 12u64)?
+            if prefix[0] != 80u8 || prefix[1] != 65u8 || prefix[2] != 67u8 || prefix[3] != 75u8 {
+                fail .Message("pack signature mismatch")
+            }
+            let version = pack_u32_be(prefix, 4u64)?
+            if version != 2u32 && version != 3u32 { fail .Message("unsupported pack version") }
+            true
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Fs.close_quiet(move fd)
+                fail .Message("could not read packfile '${pack_path}'")
+            }
+            GitError.Message(text) => {
+                std.sys.Fs.close_quiet(move fd)
+                fail .Message(text)
+            }
+        }
+        std.sys.Fs.close_quiet(move fd)
+        let _ = prefix_check
+        let offsets: Vec<u64> = []
+        for ie in index.entries.clone() {
+            offsets.push(ie.offset)
+        }
+        offsets.sort_by { a, b => a.cmp(b) }
+        packs.push(LoadedPack {
+            idx_path: idx_path.clone(),
+            pack_path: pack_path.clone(),
+            index: index,
+            offsets: offsets,
+            pack_size: size_read,
+        })
+    }
+    PackedStore { packs: packs }
+}
+
+fn store_find_pack(store: PackedStore, oid: str) -> Option<(u64, PackIndexEntry)> {
+    let pi = 0u64
+    while pi < store.packs.len() {
+        let pack = store.packs[pi]
+        match pack_index_find(pack.index, oid.clone()) {
+            .Some(entry) => return .Some((pi, entry)),
+            .None => (),
+        }
+        pi = pi + 1u64
+    }
+    .None
+}
+
+fn store_decode_entry(git_dir: str, store: PackedStore, pack_i: u64, fd: std.os.Fd, move entry: PackRawEntry, depth: u64) -> GitObject needs { std.sys.Fs } fails { GitError } {
+    if depth > 512u64 { fail .Message("pack delta chain is too deep") }
+    if entry.kind_code >= PACK_TYPE_COMMIT && entry.kind_code <= PACK_TYPE_TAG {
+        return GitObject { kind: pack_type_name(entry.kind_code)?, data: entry.payload }
+    }
+    if entry.kind_code == PACK_TYPE_OFS_DELTA {
+        let base = store_read_offset(git_dir, store, pack_i, fd, entry.base_offset, 0u32, false, depth + 1u64)?
+        let data = apply_delta(base.data, entry.payload)?
+        return GitObject { kind: base.kind, data: data }
+    }
+    if entry.kind_code == PACK_TYPE_REF_DELTA {
+        let base_oid = entry.base_oid.clone()
+        match store_find_pack(store, base_oid.clone()) {
+            .Some(found) => {
+                if found.0 == pack_i {
+                    let base = store_read_offset(git_dir, store, pack_i, fd, found.1.offset, found.1.crc, false, depth + 1u64)?
+                    let data = apply_delta(base.data, entry.payload)?
+                    return GitObject { kind: base.kind, data: data }
+                }
+                let base = packed_store_read_depth(git_dir, store, base_oid, depth + 1u64)?
+                match base {
+                    .Some(obj) => {
+                        let data = apply_delta(obj.data, entry.payload)?
+                        return GitObject { kind: obj.kind, data: data }
+                    }
+                    .None => fail .Message("pack delta base '${base_oid}' not found")
+                }
+            }
+            .None => {
+                let base = read_depth(git_dir, base_oid.clone(), depth + 1u64)?
+                let data = apply_delta(base.data, entry.payload)?
+                return GitObject { kind: base.kind, data: data }
+            }
+        }
+    }
+    fail .Message("invalid pack object type")
+}
+
+fn store_read_offset(git_dir: str, store: PackedStore, pack_i: u64, fd: std.os.Fd, offset: u64, expected_crc: u32, check_crc: bool, depth: u64) -> GitObject needs { std.sys.Fs } fails { GitError } {
+    if depth > 512u64 { fail .Message("pack delta chain is too deep") }
+    let pack = store.packs[pack_i]
+    let pack_size = pack.pack_size
+    if pack_size < 32u64 || offset < 12u64 || offset >= pack_size - 20u64 { fail .Message("pack object offset out of bounds") }
+    let end = match packed_next_offset(pack.offsets, offset) { .Some(next) => next, .None => pack_size - 20u64 }
+    if end <= offset || end > pack_size - 20u64 { fail .Message("pack object offset out of bounds") }
+    let chunk = try { std.sys.Fs.read_exact_at(fd, offset, end - offset)? } catch { std.sys.IoError { .. } => fail .Message("could not read packfile") }
+    let entry = pack_parse_entry_window(chunk, offset)?
+    if check_crc && entry.crc != expected_crc { fail .Message("pack object CRC mismatch") }
+    store_decode_entry(git_dir, store, pack_i, fd, move entry, depth)?
+}
+
+fn store_read_offset_fast(git_dir: str, store: PackedStore, pack_i: u64, fd: std.os.Fd, offset: u64, depth: u64) -> GitObject needs { std.sys.Fs } fails { GitError } {
+    if depth > 512u64 { fail .Message("pack delta chain is too deep") }
+    let pack = store.packs[pack_i]
+    let pack_size = pack.pack_size
+    if pack_size < 32u64 || offset < 12u64 || offset >= pack_size - 20u64 { fail .Message("pack object offset out of bounds") }
+    let end = match packed_next_offset(pack.offsets, offset) { .Some(next) => next, .None => pack_size - 20u64 }
+    if end <= offset || end > pack_size - 20u64 { fail .Message("pack object offset out of bounds") }
+    let chunk = try { std.sys.Fs.read_exact_at(fd, offset, end - offset)? } catch { std.sys.IoError { .. } => fail .Message("could not read packfile") }
+    let entry = pack_parse_entry_window_fast(chunk, offset)?
+    if entry.kind_code >= PACK_TYPE_COMMIT && entry.kind_code <= PACK_TYPE_TAG {
+        return GitObject { kind: pack_type_name(entry.kind_code)?, data: entry.payload }
+    }
+    if entry.kind_code == PACK_TYPE_OFS_DELTA {
+        let base = store_read_offset_fast(git_dir, store, pack_i, fd, entry.base_offset, depth + 1u64)?
+        let data = apply_delta(base.data, entry.payload)?
+        return GitObject { kind: base.kind, data: data }
+    }
+    if entry.kind_code == PACK_TYPE_REF_DELTA {
+        let base_oid = entry.base_oid.clone()
+        match store_find_pack(store, base_oid.clone()) {
+            .Some(found) => {
+                if found.0 == pack_i {
+                    let base = store_read_offset_fast(git_dir, store, pack_i, fd, found.1.offset, depth + 1u64)?
+                    let data = apply_delta(base.data, entry.payload)?
+                    return GitObject { kind: base.kind, data: data }
+                }
+                let base = packed_store_read_depth(git_dir, store, base_oid, depth + 1u64)?
+                match base {
+                    .Some(obj) => {
+                        let data = apply_delta(obj.data, entry.payload)?
+                        return GitObject { kind: obj.kind, data: data }
+                    }
+                    .None => fail .Message("pack delta base '${base_oid}' not found")
+                }
+            }
+            .None => {
+                let base = read_depth(git_dir, base_oid.clone(), depth + 1u64)?
+                let data = apply_delta(base.data, entry.payload)?
+                return GitObject { kind: base.kind, data: data }
+            }
+        }
+    }
+    fail .Message("invalid pack object type")
+}
+
+pub fn packed_store_read_fast_fd(git_dir: str, store: PackedStore, pack_i: u64, fd: std.os.Fd, oid: str) -> Option<GitObject> needs { std.sys.Fs } fails { GitError } {
+    let pack = store.packs[pack_i]
+    match pack_index_find(pack.index, oid) {
+        .Some(entry) => {
+            let obj = store_read_offset_fast(git_dir, store, pack_i, fd, entry.offset, 0u64)?
+            .Some(obj)
+        }
+        .None => .None,
+    }
+}
+
+pub fn packed_store_read_depth(git_dir: str, store: PackedStore, oid: str, depth: u64) -> Option<GitObject> needs { std.sys.Fs } fails { GitError } {
+    let found = match store_find_pack(store, oid.clone()) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let pack_i = found.0
+    let entry = found.1
+    let pack = store.packs[pack_i]
+    let fd = try {
+        std.sys.Fs.open_os(std.path.OsPath.from_str(pack.pack_path.clone()), .Read)?
+    } catch {
+        std.sys.IoError { .. } => fail .Message("could not read packfile '${pack.pack_path}'")
+    }
+    let obj: GitObject = try {
+        store_read_offset(git_dir, store, pack_i, fd, entry.offset, entry.crc, true, depth)?
+    } catch {
+        GitError.Message(text) => {
+            std.sys.Fs.close_quiet(move fd)
+            fail .Message(text)
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    let actual = object_id(obj.kind, obj.data)
+    if actual != oid { fail .Message("wrong hash for object '${oid}'") }
+    .Some(obj)
+}
+
+pub fn packed_store_read(git_dir: str, store: PackedStore, oid: str) -> Option<GitObject> needs { std.sys.Fs } fails { GitError } {
+    packed_store_read_depth(git_dir, store, oid, 0u64)?
+}
+

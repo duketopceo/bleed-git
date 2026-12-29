@@ -9,6 +9,7 @@ from bench.fixtures import (
     Context,
     fresh,
     ref_reachable_objects,
+    verify_pack_layout,
     verify_repo_matches,
 )
 
@@ -39,6 +40,16 @@ def check_repack_all_medium(ctx: Context) -> None:
     after = ref_reachable_objects(ctx, repo)
     if before != after:
         raise AssertionError("repack changed the reachable object graph")
+    oids = {line.split()[0] for line in before}
+    verify_pack_layout(ctx, repo, oids)
+    forced = ctx.run(["repack", "-adfq"], cwd=repo, check=False)
+    if forced.returncode != 0:
+        raise AssertionError(
+            f"{ctx.impl} forced repack failed ({forced.returncode}): "
+            f"{forced.stderr.decode(errors='replace').strip()}"
+        )
+    verify_repo_matches(ctx, ctx.fixtures.medium_bare(), repo)
+    verify_pack_layout(ctx, repo, oids)
 
 
 CASES = {

@@ -1,0 +1,218 @@
+namespace git_core
+
+struct PackWriteItem {
+    oid: str,
+    kind: str,
+    kind_code: u8,
+    data: Vec<u8>,
+    base_index: Option<u64>,
+    depth: u64,
+    delta: Vec<u8>,
+}
+
+pub struct BuiltPack {
+    pub raw: Vec<u8>,
+    pub entries: Vec<PackIndexEntry>,
+    pub checksum: str,
+    pub count: u64,
+}
+
+fn pack_kind_code(kind: str) -> u8 fails { GitError } {
+    if kind == "commit" { return PACK_TYPE_COMMIT }
+    if kind == "tree" { return PACK_TYPE_TREE }
+    if kind == "blob" { return PACK_TYPE_BLOB }
+    if kind == "tag" { return PACK_TYPE_TAG }
+    fail .Message("invalid object type '${kind}'")
+}
+
+fn pack_read_any(git_dir: str, store: PackedStore, has_store: bool, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
+    if has_store {
+        match packed_store_read(git_dir, store, oid.clone())? {
+            .Some(obj) => return obj,
+            .None => (),
+        }
+    }
+    read(git_dir, oid)?
+}
+
+fn pack_append_entry_bytes(mut raw: std.bytes.Bytes, entry: [u8]) -> u32 {
+    raw.push_bytes(entry)
+    pack_crc32(entry)
+}
+
+pub fn build_pack(git_dir: str, oids: Vec<str>, ofs_delta: bool, window: u64, max_depth: u64) -> BuiltPack needs { std.sys.Fs } fails { GitError } {
+    let store = packed_store_open(git_dir)?
+    let has_store = store.packs.len() > 0u64
+    let items: Vec<PackWriteItem> = []
+    for oid in oids.clone() {
+        let obj = pack_read_any(git_dir, store, has_store, oid.clone())?
+        items.push(PackWriteItem {
+            oid: oid.clone(),
+            kind: obj.kind.clone(),
+            kind_code: pack_kind_code(obj.kind)?,
+            data: obj.data,
+            base_index: Option.None,
+            depth: 0u64,
+            delta: [],
+        })
+    }
+    items.sort_by { a, b =>
+        let kc = a.kind_code.cmp(b.kind_code)
+        if kc is .Equal {
+            let sz = b.data.len().cmp(a.data.len())
+            if sz is .Equal { a.oid.cmp(b.oid) } else { sz }
+        } else { kc }
+    }
+    let i = 0u64
+    while i < items.len() {
+        let best_base: Option<u64> = Option.None
+        let best_delta: Vec<u8> = []
+        let best_len = items[i].data.len()
+        let start = if i > window { i - window } else { 0u64 }
+        let j = start
+        while j < i {
+            if items[j].kind == items[i].kind && items[j].depth < max_depth {
+                match create_delta(items[j].data, items[i].data) {
+                    .Some(candidate) => {
+                        if candidate.len() < best_len {
+                            best_len = candidate.len()
+                            best_base = Option.Some(j)
+                            best_delta = candidate
+                        }
+                    }
+                    .None => (),
+                }
+            }
+            j = j + 1u64
+        }
+        match best_base {
+            .Some(base_j) => {
+                items[i].base_index = Option.Some(base_j)
+                items[i].depth = items[base_j].depth + 1u64
+                items[i].delta = best_delta
+            }
+            .None => (),
+        }
+        i = i + 1u64
+    }
+    let raw = std.bytes.Bytes.with_capacity(4096u64)
+    raw.push_bytes(b"PACK")
+    raw.push_u32_be(2u32)
+    raw.push_u32_be(items.len().to_u32())
+    let entries: Vec<PackIndexEntry> = []
+    let offsets: Vec<u64> = []
+    let k = 0u64
+    while k < items.len() {
+        let offset = raw.len()
+        let entry = std.bytes.Bytes.with_capacity(items[k].data.len() + 128u64)
+        match items[k].base_index {
+            .Some(base_j) => {
+                let delta = items[k].delta.clone()
+                let delta_kind = if ofs_delta { PACK_TYPE_OFS_DELTA } else { PACK_TYPE_REF_DELTA }
+                entry.push_bytes(pack_object_header_bytes(delta_kind, delta.len()))
+                if ofs_delta {
+                    let base_offset = offsets[base_j]
+                    if base_offset >= offset {
+                        fail .Message("invalid offset delta base")
+                    }
+                    entry.push_bytes(pack_ofs_delta_bytes(offset - base_offset)?)
+                } else {
+                    entry.push_bytes(pack_oid_bytes(items[base_j].oid.clone())?)
+                }
+                entry.push_bytes(compress(delta))
+            }
+            .None => {
+                let data = items[k].data.clone()
+                entry.push_bytes(pack_object_header_bytes(items[k].kind_code, data.len()))
+                entry.push_bytes(compress(data))
+            }
+        }
+        let entry_bytes = entry.into_vec()
+        let crc = pack_append_entry_bytes(mut raw, entry_bytes)
+        offsets.push(offset)
+        entries.push(PackIndexEntry { oid: items[k].oid.clone(), crc: crc, offset: offset })
+        k = k + 1u64
+    }
+    let body = raw.into_vec()
+    let checksum = pack_sha1_hex(body)
+    let final_raw = std.bytes.Bytes.with_capacity(body.len() + 20u64)
+    final_raw.push_bytes(body)
+    final_raw.push_bytes(pack_oid_bytes(checksum.clone())?)
+    BuiltPack { raw: final_raw.into_vec(), entries: entries, checksum: checksum, count: items.len() }
+}
+
+pub struct PackFilePaths {
+    pub pack_path: str,
+    pub idx_path: str,
+    pub checksum: str,
+    pub count: u64,
+}
+
+fn pack_write_atomic(path: str, bytes: [u8]) -> () needs { std.sys.Fs } fails { GitError } {
+    try {
+        std.sys.Fs.write_atomic(path, bytes)?
+    } catch {
+        std.sys.IoError { .. } => fail .Message("could not write '${path}'")
+    }
+}
+
+pub fn write_built_pack(git_dir: str, built: BuiltPack) -> PackFilePaths needs { std.sys.Fs } fails { GitError } {
+    let dir = pack_dir_path(git_dir)
+    try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => fail .Message("could not create pack directory") }
+    let pack_path = std.path.join(dir, "pack-${built.checksum}.pack")
+    let idx_path = std.path.join(dir, "pack-${built.checksum}.idx")
+    let idx_raw = encode_pack_index(built.checksum.clone(), built.entries)?
+    pack_write_atomic(pack_path.clone(), built.raw)?
+    pack_write_atomic(idx_path.clone(), idx_raw)?
+    PackFilePaths { pack_path: pack_path, idx_path: idx_path, checksum: built.checksum.clone(), count: built.count }
+}
+
+pub fn write_pack_from_oids(git_dir: str, oids: Vec<str>, ofs_delta: bool) -> PackFilePaths needs { std.sys.Fs } fails { GitError } {
+    let built = build_pack(git_dir, oids, ofs_delta, PACK_DELTA_WINDOW, PACK_DELTA_MAX_DEPTH)?
+    write_built_pack(git_dir, built)?
+}
+
+pub fn reuse_single_pack_paths(git_dir: str, reachable_oids: Vec<str>) -> Option<(str, str)> needs { std.sys.Fs } {
+    if loose_oids(git_dir).len() != 0u64 {
+        return Option.None
+    }
+    let idx_paths = pack_idx_paths(git_dir)
+    if idx_paths.len() != 1u64 {
+        return Option.None
+    }
+    let idx_path = idx_paths[0].clone()
+    let raw = try { std.sys.Fs.read(idx_path.clone())? } catch { std.sys.IoError { .. } => return Option.None }
+    let parsed = try { pack_parse_index(raw)? } catch { GitError.Message(_) => return Option.None }
+    let index = parsed
+    if index.entries.len() != reachable_oids.len() {
+        return Option.None
+    }
+    for oid in reachable_oids {
+        match pack_index_find(index, oid) {
+            .Some(_e) => (),
+            .None => return Option.None,
+        }
+    }
+    let pack_path = "${idx_path[0..idx_path.len() - 4u64].clone()}.pack"
+    let pack_exists = try { std.sys.Fs.exists(pack_path.clone())? } catch { std.sys.IoError { .. } => false }
+    if !pack_exists {
+        return Option.None
+    }
+    Option.Some((pack_path, idx_path))
+}
+
+pub fn copy_pack_to_repo(src_pack: str, src_idx: str, dest_git_dir: str) -> () needs { std.sys.Fs } fails { GitError } {
+    let dir = pack_dir_path(dest_git_dir)
+    try { std.sys.Fs.make_dir_all(dir.clone())? } catch { std.sys.IoError { .. } => fail .Message("could not create pack directory") }
+    let psegs = src_pack.split("/")
+    let isegs = src_idx.split("/")
+    if psegs.len() == 0u64 || isegs.len() == 0u64 {
+        fail .Message("invalid source pack path")
+    }
+    let pfile = psegs[psegs.len() - 1u64].clone()
+    let ifile = isegs[isegs.len() - 1u64].clone()
+    let dest_pack = std.path.join(dir.clone(), pfile)
+    let dest_idx = std.path.join(dir, ifile)
+    let _ = try { std.sys.Fs.copy_file(src_pack, dest_pack)? } catch { std.sys.IoError { .. } => fail .Message("could not copy source pack") }
+    let _ = try { std.sys.Fs.copy_file(src_idx, dest_idx)? } catch { std.sys.IoError { .. } => fail .Message("could not copy source pack index") }
+}

@@ -91,10 +91,96 @@ fn checkout_remove_path(abs: str) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.remove_tree(abs)?; true } catch { std.sys.IoError { .. } => false }
 }
 
+
+fn checkout_store_obj(git_dir: str, store: PackedStore, has_store: bool, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
+    if has_store {
+        match packed_store_read(git_dir, store, oid.clone())? {
+            .Some(obj) => return obj,
+            .None => (),
+        }
+    }
+    read(git_dir, oid)?
+}
+
+fn checkout_flatten_store_into(git_dir: str, store: PackedStore, has_store: bool, tree_oid: str, prefix: str, mut out: Vec<IndexEntry>) needs { std.sys.Fs } fails { GitError } {
+    let obj = checkout_store_obj(git_dir, store, has_store, tree_oid.clone())?
+    if obj.kind != "tree" { fail .Message("object '${tree_oid}' is not a tree") }
+    let entries = parse_tree(obj.data)?
+    for entry in entries {
+        let path = "${prefix}${entry.name}"
+        if mode_is_tree(entry.mode) {
+            checkout_flatten_store_into(git_dir, store, has_store, entry.oid, "${path}/", mut out)?
+        } else {
+            out.push(zero_stat_entry(path, entry.oid, entry.mode, 0u8))
+        }
+    }
+}
+
+fn checkout_flatten_store(git_dir: str, store: PackedStore, has_store: bool, tree_oid: str) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
+    let out: Vec<IndexEntry> = []
+    checkout_flatten_store_into(git_dir, store, has_store, tree_oid, "", mut out)?
+    let sorted = out
+    sort_index_entries(mut sorted)
+}
+
+fn checkout_write_file_stat(path: str, data: Vec<u8>) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let fd = try {
+        std.sys.Fs.open_os(std.path.OsPath.from_str(path), .ReadWriteCreateTrunc)?
+    } catch {
+        std.sys.IoError { .. } => return Option.None
+    }
+    let wrote = try {
+        std.sys.Fs.write_all(fd, data)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !wrote {
+        std.sys.Fs.close_quiet(move fd)
+        return Option.None
+    }
+    let st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat_fd(fd)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None
+    }
+    std.sys.Fs.close_quiet(move fd)
+    st
+}
+
 pub fn checkout_apply_tree(git_dir: str, work_tree: str, current_tree: Option<str>, target_tree: str, force: bool) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
-    let current = checkout_flatten(git_dir, current_tree)
-    let target = try { flatten_tree(git_dir, target_tree)? } catch { GitError.Message(text) => fail .Message(text) }
-    if !force {
+    checkout_apply_tree_inner(git_dir, work_tree, current_tree, target_tree, force, false)?
+}
+
+pub fn checkout_apply_tree_fresh(git_dir: str, work_tree: str, target_tree: str) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
+    checkout_apply_tree_inner(git_dir, work_tree, Option.None, target_tree, true, true)?
+}
+
+fn checkout_apply_tree_inner(git_dir: str, work_tree: str, current_tree: Option<str>, target_tree: str, force: bool, fresh: bool) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
+    let store = packed_store_open(git_dir)?
+    let fast_fd: Option<std.os.Fd> = if store.packs.len() == 1u64 {
+        try {
+            let pack_path = store.packs[0].pack_path.clone()
+            Option.Some(std.sys.Fs.open_os(std.path.OsPath.from_str(pack_path), .Read)?)
+        } catch { std.sys.IoError { .. } => Option.None }
+    } else { Option.None }
+    let finished: Vec<IndexEntry> = try {
+        checkout_apply_tree_body(git_dir, work_tree, current_tree, target_tree, force, fresh, store, fast_fd)?
+    } catch {
+        GitError.Message(text) => {
+            match fast_fd { .Some(fd) => std.sys.Fs.close_quiet(move fd), .None => () }
+            fail .Message(text)
+        }
+    }
+    match fast_fd { .Some(fd) => std.sys.Fs.close_quiet(move fd), .None => () }
+    finished
+}
+
+fn checkout_apply_tree_body(git_dir: str, work_tree: str, current_tree: Option<str>, target_tree: str, force: bool, fresh: bool, store: PackedStore, fast_fd: Option<std.os.Fd>) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
+    let has_store = store.packs.len() > 0u64
+    let current = if fresh { [] } else { checkout_flatten(git_dir, current_tree) }
+    let target = try { checkout_flatten_store(git_dir, store, has_store, target_tree)? } catch { GitError.Message(text) => fail .Message(text) }
+    if !force && !fresh {
         match checkout_safety_error(git_dir, work_tree, current_tree, target_tree) {
             .Some(message) => fail .Message(message),
             .None => (),
@@ -107,6 +193,7 @@ pub fn checkout_apply_tree(git_dir: str, work_tree: str, current_tree: Option<st
         }
     }
     let updated: Vec<IndexEntry> = []
+    let last_parent = ""
     for entry in target.clone() {
         let abs = std.path.join(work_tree, entry.name)
         if mode_is_gitlink(entry.mode) {
@@ -115,10 +202,18 @@ pub fn checkout_apply_tree(git_dir: str, work_tree: str, current_tree: Option<st
             continue
         }
         let parent = std.path.parent(abs) ?? work_tree
-        if parent.len() > 0u64 {
+        if parent.len() > 0u64 && parent != last_parent {
             try { std.sys.Fs.make_dir_all(parent)? } catch { std.sys.IoError { .. } => fail .Message("could not create directory '${parent}'") }
+            last_parent = parent.clone()
         }
-        let obj = read(git_dir, entry.oid)?
+        let obj = match fast_fd {
+            .Some(fd) => match packed_store_read_fast_fd(git_dir, store, 0u64, fd, entry.oid.clone())? {
+                .Some(found) => found,
+                .None => checkout_store_obj(git_dir, store, has_store, entry.oid)?,
+            },
+            .None => checkout_store_obj(git_dir, store, has_store, entry.oid)?,
+        }
+        let st_opt: Option<std.sys.Stat> = Option.None
         if mode_is_symlink(entry.mode) {
             if checkout_exists(abs) {
                 checkout_remove_path(abs)
@@ -126,22 +221,24 @@ pub fn checkout_apply_tree(git_dir: str, work_tree: str, current_tree: Option<st
             let link_target = try { std.text.from_utf8_slice(obj.data)? } catch { std.Malformed { .. } => fail .Message("invalid symlink target") }
             try { std.sys.Fs.symlink(link_target, abs)? } catch { std.sys.IoError { .. } => fail .Message("could not create symlink '${abs}'") }
         } else {
-            let existing_symlink = try {
-                let st = std.sys.Fs.lstat(abs)?
-                st.kind is .Symlink
-            } catch { std.sys.IoError { .. } => false }
-            if existing_symlink {
-                checkout_remove_path(abs)
-            }
-            if checkout_exists(abs) {
-                let is_dir = try { let st = std.sys.Fs.lstat(abs)?; st.kind is .Dir } catch { std.sys.IoError { .. } => false }
-                if is_dir {
+            if !fresh {
+                let needs_remove = try {
+                    let st = std.sys.Fs.lstat(abs)?
+                    st.kind is .Symlink || st.kind is .Dir
+                } catch { std.sys.IoError { .. } => false }
+                if needs_remove {
                     checkout_remove_path(abs)
                 }
             }
-            try { std.sys.Fs.write(abs, obj.data)? } catch { std.sys.IoError { .. } => fail .Message("could not write '${abs}'") }
+            match checkout_write_file_stat(abs, obj.data) {
+                .Some(found) => { st_opt = Option.Some(found) }
+                .None => fail .Message("could not write '${abs}'"),
+            }
         }
-        let st = try { std.sys.Fs.lstat(abs)? } catch { std.sys.IoError { .. } => fail .Message("could not stat '${abs}'") }
+        let st = match st_opt {
+            .Some(found) => found,
+            .None => try { std.sys.Fs.lstat(abs)? } catch { std.sys.IoError { .. } => fail .Message("could not stat '${abs}'") },
+        }
         updated.push(fill_entry_stat(zero_stat_entry(entry.name, entry.oid, entry.mode, 0u8), st, entry.mode))
     }
     let sorted = updated

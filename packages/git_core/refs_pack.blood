@@ -1,0 +1,66 @@
+namespace git_core
+
+fn peel_ref_fully(git_dir: str, oid: str) -> Option<str> needs { std.sys.Fs } fails { GitError } {
+    let current = oid.clone()
+    let peeled: Option<str> = Option.None
+    let depth = 0u64
+    while depth < 32u64 {
+        match peel_once(git_dir, current.clone())? {
+            .Some(target) => {
+                peeled = Option.Some(target.clone())
+                current = target
+                depth = depth + 1u64
+            }
+            .None => break,
+        }
+    }
+    peeled
+}
+
+pub fn pack_refs_all(git_dir: str, all: bool, prune: bool) -> () needs { std.sys.Fs } fails { GitError, LockError } {
+    let packed: Vec<PackedRef> = []
+    for entry in list_refs(git_dir)? {
+        if !all && !entry.name.starts_with("refs/tags/") {
+            continue
+        }
+        let peeled = peel_ref_fully(git_dir, entry.oid.clone())?
+        packed.push(PackedRef { name: entry.name.clone(), oid: entry.oid.clone(), peeled: peeled })
+    }
+    packed.sort_by { a, b => a.name.cmp(b.name) }
+    save_packed_refs_locked(git_dir, packed.clone())?
+    let loose = loose_ref_names(git_dir)
+    for name in loose {
+        if name.starts_with("refs/heads/") && !all {
+            continue
+        }
+        if !all && !name.starts_with("refs/tags/") {
+            continue
+        }
+        let path = std.path.join(git_dir, name.clone())
+        let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    let _ = prune
+}
+
+pub fn pack_refs_selected(git_dir: str, patterns: Vec<str>) -> () needs { std.sys.Fs } fails { GitError, LockError } {
+    let packed: Vec<PackedRef> = []
+    for entry in list_refs(git_dir)? {
+        let matched = for pat in patterns.clone() {
+            if pat == entry.name || entry.name.starts_with("${pat}/") {
+                break true
+            }
+        } else {
+            false
+        }
+        if !matched { continue }
+        let peeled = peel_ref_fully(git_dir, entry.oid.clone())?
+        packed.push(PackedRef { name: entry.name.clone(), oid: entry.oid.clone(), peeled: peeled })
+    }
+    if packed.len() == 0u64 { return () }
+    packed.sort_by { a, b => a.name.cmp(b.name) }
+    save_packed_refs_locked(git_dir, packed.clone())?
+    for p in packed {
+        let path = std.path.join(git_dir, p.name.clone())
+        let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}

@@ -1,0 +1,90 @@
+namespace git_core
+
+pub struct ReachableObject {
+    pub oid: str,
+    pub kind: str,
+}
+
+fn tag_target_oid(data: [u8]) -> Option<str> {
+    let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed { .. } => return .None }
+    for line in std.text.lines(text) {
+        if line.starts_with("object ") && line.len() >= 47u64 {
+            let oid = line[7..47].clone()
+            if is_hex_oid(oid) {
+                return .Some(oid)
+            }
+        }
+    }
+    .None
+}
+
+fn reach_object(git_dir: str, store: PackedStore, has_store: bool, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
+    if has_store {
+        match packed_store_read(git_dir, store, oid.clone())? {
+            .Some(obj) => return obj,
+            .None => (),
+        }
+    }
+    read(git_dir, oid)?
+}
+
+pub fn collect_reachable_objects(git_dir: str, tips: Vec<str>) -> Vec<ReachableObject> needs { std.sys.Fs } fails { GitError } {
+    let store = packed_store_open(git_dir)?
+    let has_store = store.packs.len() > 0u64
+    let seen: Set<str> = Set.new<str>()
+    let result: Vec<ReachableObject> = []
+    let stack: Vec<str> = []
+    for tip in tips.clone() {
+        stack.push(tip.clone())
+    }
+    while stack.len() > 0u64 {
+        let oid = match stack.try_pop() {
+            .Some(v) => v,
+            .None => break,
+        }
+        if seen.contains(oid.clone()) {
+            continue
+        }
+        seen.insert(oid.clone())
+        let obj = reach_object(git_dir, store, has_store, oid.clone())?
+        result.push(ReachableObject { oid: oid.clone(), kind: obj.kind.clone() })
+        if obj.kind == "commit" {
+            let commit = match parse_commit(obj.data)? {
+                .Some(v) => v,
+                .None => fail .Message("corrupt commit object '${oid}'"),
+            }
+            stack.push(commit.tree.clone())
+            for parent in commit.parents.clone() {
+                stack.push(parent.clone())
+            }
+        } else if obj.kind == "tree" {
+            let entries = parse_tree(obj.data)?
+            for entry in entries {
+                if entry.mode == 57344u32 {
+                    continue
+                }
+                if entry.mode == 16384u32 {
+                    stack.push(entry.oid.clone())
+                } else if !seen.contains(entry.oid.clone()) {
+                    seen.insert(entry.oid.clone())
+                    result.push(ReachableObject { oid: entry.oid.clone(), kind: "blob" })
+                }
+            }
+        } else if obj.kind == "tag" {
+            match tag_target_oid(obj.data) {
+                .Some(target) => stack.push(target),
+                .None => fail .Message("corrupt tag object '${oid}'"),
+            }
+        }
+    }
+    result
+}
+
+pub fn collect_reachable_oids(git_dir: str, tips: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { GitError } {
+    let objs = collect_reachable_objects(git_dir, tips)?
+    let out: Vec<str> = []
+    for obj in objs {
+        out.push(obj.oid.clone())
+    }
+    out
+}

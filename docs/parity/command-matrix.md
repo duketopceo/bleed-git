@@ -2,7 +2,7 @@
 
 Stock Git 2.56.1 parity target: 149 builtins plus `submodule`, `daemon`, and `http-backend` (152 names).
 
-Status reflects the current committed unit (U8). Unimplemented commands and flags exit 129.
+Status reflects the current committed unit (U9). Unimplemented commands and flags exit 129.
 
 ## Summary
 
@@ -30,13 +30,13 @@ Status reflects the current committed unit (U8). Unimplemented commands and flag
 | `cherry` | Deferred | Deferred; exits 129. |
 | `cherry-pick` | Deferred | Deferred; exits 129. |
 | `clean` | Implemented | Implemented in U6 with `-n`/`--dry-run`, `-f`/`--force`, `-d`, `-x`, `-X`, `-q`/`--quiet`, and pathspecs. Refuses without `-f` under default `clean.requireForce`. |
-| `clone` | Implemented | Implemented in U7 for local hardlink/copy clone and `--bare`. `--no-local` waits for U9. |
+| `clone` | Implemented | Implemented in U7 for local hardlink/copy clone and `--bare`; U9 adds `--no-local` pack writing and checkout. |
 | `column` | Deferred | Deferred; exits 129. |
 | `commit` | Implemented | Implemented in U7 with `-m`, `-F`, `-a`, `--allow-empty`, `--allow-empty-message`, `--amend`, `--author`, `--date`, and `-q`. Nothing-to-commit exits 1 with stock output; hooks and editor flows wait for U15. |
 | `commit-graph` | Deferred | Deferred; exits 129. |
 | `commit-tree` | Implemented | Implemented in U7 with stdin messages, `-F`, and repeated `-p`. |
 | `config` | Implemented | Implemented in U4 for get, set, unset, and list with `--local`, `--global`, `--type=bool|int|path`, `--null`, and `--name-only`. `--file`, `--system`, `--show-origin`, `--show-scope`, `--all`, and `include.path` are deferred. |
-| `count-objects` | Deferred | Deferred; exits 129. |
+| `count-objects` | Implemented | Implemented in U9 with `-v`/`--verbose` and `-H`/`--human-readable` accepted. |
 | `credential` | Deferred | Deferred; exits 129. |
 | `credential-cache` | Deferred | Deferred; exits 129. |
 | `credential-cache--daemon` | Deferred | Deferred; exits 129. |
@@ -59,10 +59,10 @@ Status reflects the current committed unit (U8). Unimplemented commands and flag
 | `for-each-repo` | Deferred | Deferred; exits 129. |
 | `format-patch` | Deferred | Deferred; exits 129. |
 | `format-rev` | Deferred | Deferred; exits 129. |
-| `fsck` | Deferred | Deferred; exits 129. |
-| `fsck-objects` | Deferred | Deferred; exits 129. |
+| `fsck` | Implemented | Implemented in U9 with `--full`, `--no-dangling`, `--dangling`, `-q`, and stock-style corrupt/missing exit codes. `--strict` and `--connectivity-only` are accepted without full strict semantics. |
+| `fsck-objects` | Implemented | Implemented in U9 as an alias of `fsck`. |
 | `fsmonitor--daemon` | Deferred | Deferred; exits 129. |
-| `gc` | Deferred | Deferred; exits 129. |
+| `gc` | Implemented | Implemented in U9 with `--auto`, `--prune[=now|never]`, `--no-prune`, `--quiet`, and pack consolidation. `--aggressive` and cruft/keep-largest flags are accepted as fallbacks. |
 | `get-tar-commit-id` | Deferred | Deferred; exits 129. |
 | `grep` | Deferred | Deferred; exits 129. |
 | `hash-object` | Implemented | Implemented in U3. |
@@ -98,13 +98,13 @@ Status reflects the current committed unit (U8). Unimplemented commands and flag
 | `mv` | Implemented | Implemented in U6 with `-f`/`--force`, `-n`/`--dry-run`, `-v`/`--verbose`, and `-k` skip-errors for tracked and untracked sources. |
 | `name-rev` | Deferred | Deferred; exits 129. |
 | `notes` | Deferred | Deferred; exits 129. |
-| `pack-objects` | Deferred | Deferred; exits 129. |
+| `pack-objects` | Implemented | Implemented in U9 for `--stdout`, named base output, `--all`, `--revs`, stdin revision lists, `--delta-base-offset`, `--window`, and `--depth`. `--thin` and bitmap/reuse flags are accepted as no-ops. |
 | `pack-redundant` | Implemented | Implemented in U8 with `--all`, `--verbose`, explicit pack arguments, and stdin object ignores. `--alt-odb` is deferred; exits 129. `--all` output order follows sorted directory listing. |
-| `pack-refs` | Deferred | Deferred; exits 129. |
+| `pack-refs` | Implemented | Implemented in U9 with `--all`, `--prune`, `--no-prune`, and patterns; writes peeled annotated tags. |
 | `patch-id` | Deferred | Deferred; exits 129. |
 | `pickaxe` | Deferred | Deferred; exits 129. |
-| `prune` | Deferred | Deferred; exits 129. |
-| `prune-packed` | Deferred | Deferred; exits 129. |
+| `prune` | Implemented | Implemented in U9 with `-n`/`--dry-run`, `-v`/`--verbose`, and `--expire[=now|never]`. |
+| `prune-packed` | Implemented | Implemented in U9 with `-n`/`--dry-run` and `-q`/`--quiet`. |
 | `pull` | Deferred | Deferred; exits 129. |
 | `push` | Deferred | Deferred; exits 129. |
 | `range-diff` | Deferred | Deferred; exits 129. |
@@ -116,7 +116,7 @@ Status reflects the current committed unit (U8). Unimplemented commands and flag
 | `remote` | Deferred | Deferred; exits 129. |
 | `remote-ext` | Deferred | Deferred; exits 129. |
 | `remote-fd` | Deferred | Deferred; exits 129. |
-| `repack` | Deferred | Deferred; exits 129. |
+| `repack` | Implemented | Implemented in U9 with `-a`, `-A`, `-d`, `-f`, `-q`, and `-l`; writes a fresh pack and removes redundant packs. |
 | `replace` | Deferred | Deferred; exits 129. |
 | `replay` | Deferred | Deferred; exits 129. |
 | `repo` | Implemented | Implemented in U4 for `info` and `structure` with the baseline formats. |
@@ -249,7 +249,7 @@ Status reflects the current committed unit (U8). Unimplemented commands and flag
 | `reset` | `--soft`, `--mixed`, `--hard`, `-- <paths>`, `ORIG_HEAD` | Implemented |
 | `reflog` | show, `--format`, `-n`, `exists`, expire/delete | Implemented |
 | `clone` | local default hardlink or copy, `--bare` | Implemented |
-| `clone` | `--no-local` | Deferred to U9. |
+| `clone` | `--no-local` | Implemented in U9 with Blood-written pack and stock-verified idx. |
 | `checkout-index` | `-a`, `-f`, `--stdin`, `-z`, `--prefix`, pathspecs | Implemented |
 | `checkout--worker` | stdin work-item protocol | Implemented |
 | `mktag`, `verify-tag`, `verify-commit` | tag/commit validation | Implemented |
@@ -268,3 +268,18 @@ Status reflects the current committed unit (U8). Unimplemented commands and flag
 | `pack-redundant` | `--all`, `--verbose`, explicit pack arguments, stdin ignores, `--i-still-use-this` | Implemented; `--all` output order follows sorted directory listing. |
 | `pack-redundant` | `--alt-odb` | Deferred; exits 129. |
 | `cat-file`, `unpack-file`, `ls-tree`, `rev-parse` | packed object reads | Implemented through the shared object store. |
+
+
+## U9 flag matrix
+
+| Command | Flag or form | Status |
+|---|---|---|
+| `pack-objects` | `--stdout`, named base, `--all`, `--revs`, stdin lists, `--delta-base-offset`, `--window`, `--depth` | Implemented; `--thin` and bitmap/reuse flags are accepted as no-ops. |
+| `repack` | `-a`, `-A`, `-d`, `-f`, `-q`, `-l` | Implemented. |
+| `gc` | `--auto`, `--prune`, `--prune=now`, `--prune=never`, `--no-prune`, `--quiet` | Implemented; `--aggressive` and cruft/keep-largest flags are accepted as fallbacks. |
+| `fsck`, `fsck-objects` | `--full`, `--no-dangling`, `--dangling`, `-q`, corrupt/missing exit 1 | Implemented; `--strict` and `--connectivity-only` are accepted without full strict semantics. |
+| `pack-refs` | `--all`, `--prune`, `--no-prune`, patterns, peeled tags | Implemented. |
+| `prune` | `-n`, `--dry-run`, `-v`, `--verbose`, `--expire=now|never` | Implemented. |
+| `prune-packed` | `-n`, `--dry-run`, `-q`, `--quiet` | Implemented. |
+| `count-objects` | `-v`, `--verbose`, `-H`, `--human-readable` | Implemented; human-readable flag is accepted. |
+| `clone` | `--no-local` | Implemented with pack writing and stock-verified idx. |

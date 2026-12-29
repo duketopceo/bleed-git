@@ -191,6 +191,15 @@ fn loose_ref_names_under(base_dir: str, rel: str) -> Vec<str> needs { std.sys.Fs
     result
 }
 
+pub fn loose_ref_names(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let refs_dir = std.path.join(git_dir, "refs")
+    let result: Vec<str> = []
+    for loose in loose_ref_names_under(refs_dir, "") {
+        result.push("refs/${loose}")
+    }
+    result
+}
+
 pub fn list_refs(git_dir: str) -> Vec<RefEntry> needs { std.sys.Fs } fails { GitError } {
     let refs_dir = std.path.join(git_dir, "refs")
     let loose_names = loose_ref_names_under(refs_dir, "")

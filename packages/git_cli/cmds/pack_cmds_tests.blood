@@ -236,3 +236,128 @@ test "deferred pack options fail with usage exit" {
         assert run_in(pack_cli_args(["pack-redundant", "--alt-odb", "--i-still-use-this"]), "/work") == 129
     }
 }
+
+priv fn pack_cli_seed_commit(git_dir: str) -> (str, str, str) needs { std.sys.Fs } fails { git_core.GitError, git_core.RefUpdateError } {
+    let blob = git_core.write(git_dir, "blob", b"hello\n")?
+    let tree_data = git_core.encode_tree([git_core.TreeEntry { mode: 33188u32, name: "file.txt", oid: blob.clone() }])?
+    let tree = git_core.write(git_dir, "tree", tree_data)?
+    let sig = git_core.Signature { name: "A U Thor", email: "author@example.com", timestamp: 1700000000i64, zone: "+0000" }
+    let commit = git_core.write_commit(git_dir, git_core.Commit {
+        tree: tree.clone(),
+        parents: Vec.new<str>(),
+        author: sig.clone(),
+        committer: sig.clone(),
+        message: "base\n",
+    })?
+    git_core.update_ref(git_dir, git_core.RefUpdate {
+        name: "refs/heads/main",
+        new_oid: .Some(commit.clone()),
+        old_oid: .None,
+        no_deref: false,
+        message: "seed",
+        ident: "A U Thor <author@example.com> 1700000000 +0000",
+        log_refs: Vec.new<str>(),
+    })?
+    (blob, tree, commit)
+}
+
+test "maintenance commands pack repack prune refs gc and count objects" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/work")?
+        assert run_in(pack_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        let git_dir = "/repo/.git"
+        let (blob, _tree, commit) = pack_cli_seed_commit(git_dir)?
+        let dangling = git_core.write(git_dir, "blob", b"orphan-data\n")?
+
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "pack-objects", "--all", "/work/out"]), "/work") == 0
+        let checksum = std.sys.Stdio.Capture.stdout_text()?.trim()
+        assert checksum.len() == 40u64
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert std.sys.Fs.exists("/work/out-${checksum}.pack")?
+        assert std.sys.Fs.exists("/work/out-${checksum}.idx")?
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["verify-pack", "/work/out-${checksum}.idx"]), "/work") == 0
+
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "repack", "-a", "-d", "-f"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "count-objects", "-v"]), "/work") == 0
+        let counts = std.sys.Stdio.Capture.stdout_text()?
+        assert counts.contains("count: 1\n")
+        assert counts.contains("in-pack: 3\n")
+        assert counts.contains("packs: 1\n")
+
+        let duplicate_path = git_core.object_path(git_dir.clone(), blob.clone())
+        let _ = git_core.write(git_dir.clone(), "blob", b"hello\n")?
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "prune-packed", "-n"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("Would remove ${duplicate_path}\n")
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "prune-packed", "-q"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert !std.sys.Fs.exists(duplicate_path.clone())?
+
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "prune", "--expire=now", "-v"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("Removing ")
+        assert !git_core.exists(git_dir.clone(), dangling.clone())
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "count-objects", "-v"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("count: 0\n")
+
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "pack-refs", "--all", "--prune"]), "/work") == 0
+        assert std.sys.Fs.exists("/repo/.git/packed-refs")?
+        let packed = std.sys.Fs.read_text("/repo/.git/packed-refs")?
+        assert packed.contains("${commit} refs/heads/main\n")
+        assert !std.sys.Fs.exists("/repo/.git/refs/heads/main")?
+        match git_core.resolve_ref(git_dir.clone(), "refs/heads/main")? {
+            .Some(value) => assert value == commit,
+            .None => assert false,
+        }
+
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "gc", "--prune=now"]), "/work") == 0
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "count-objects", "-v"]), "/work") == 0
+        let final_counts = std.sys.Stdio.Capture.stdout_text()?
+        assert final_counts.contains("count: 0\n")
+        assert final_counts.contains("in-pack: 3\n")
+        assert final_counts.contains("packs: 1\n")
+    }
+}
+
+test "fsck CLI reports corrupt and missing objects with exit one" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        assert run_in(pack_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        let git_dir = "/repo/.git"
+        let (blob, _tree, _commit) = pack_cli_seed_commit(git_dir)?
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "fsck", "--full"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+
+        let orphan = git_core.write(git_dir, "blob", b"orphan\n")?
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "fsck", "--full"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "dangling blob ${orphan}\n"
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "fsck", "--full", "--no-dangling"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+
+        std.sys.Fs.write(git_core.object_path(git_dir, blob.clone()), b"corrupt")?
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo", "fsck", "--full"]), "/work") == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("unreadable object '${blob}'")
+
+        assert run_in(pack_cli_args(["init", "-q", "-b", "main", "/repo2"]), "/work") == 0
+        let git_dir2 = "/repo2/.git"
+        let (missing_blob, _tree2, _commit2) = pack_cli_seed_commit(git_dir2)?
+        std.sys.Fs.remove(git_core.object_path(git_dir2, missing_blob.clone()))?
+        pack_cli_clear()
+        assert run_in(pack_cli_args(["-C", "/repo2", "fsck", "--full"]), "/work") == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("missing object ${missing_blob}")
+    }
+}

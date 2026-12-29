@@ -1,0 +1,188 @@
+namespace git_core
+
+pub struct FsckResult {
+    pub errors: Vec<str>,
+    pub dangling: Vec<str>,
+    pub checked: u64,
+}
+
+fn fsck_add_unique(items: Vec<str>, value: str) -> Vec<str> {
+    let present = for item in items.clone() {
+        if item == value { break true }
+    } else { false }
+    let out = items.clone()
+    if !present { out.push(value.clone()) }
+    out.clone()
+}
+
+fn fsck_read(git_dir: str, store: PackedStore, has_store: bool, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
+    if has_store {
+        match packed_store_read(git_dir, store, oid.clone())? {
+            .Some(obj) => return obj,
+            .None => (),
+        }
+    }
+    read(git_dir, oid)?
+}
+
+fn fsck_validate(obj: GitObject, oid: str) -> Option<str> fails { GitError } {
+    if obj.kind == "commit" {
+        match parse_commit(obj.data)? {
+            .Some(_) => .None,
+            .None => .Some("corrupt commit object '${oid}'"),
+        }
+    } else if obj.kind == "tree" {
+        let _ = parse_tree(obj.data)?
+        .None
+    } else if obj.kind == "tag" {
+        match parse_tag(obj.data)? {
+            .Some(_) => .None,
+            .None => .Some("corrupt tag object '${oid}'"),
+        }
+    } else if obj.kind == "blob" {
+        .None
+    } else {
+        .Some("invalid object type '${obj.kind}' for object '${oid}'")
+    }
+}
+
+fn fsck_object_links(obj: GitObject, oid: str) -> Vec<str> fails { GitError } {
+    let links: Vec<str> = []
+    if obj.kind == "commit" {
+        match parse_commit(obj.data)? {
+            .Some(commit) => {
+                links.push(commit.tree.clone())
+                for parent in commit.parents {
+                    links.push(parent.clone())
+                }
+            }
+            .None => (),
+        }
+    } else if obj.kind == "tree" {
+        let entries = parse_tree(obj.data)?
+        for entry in entries {
+            if entry.mode == 57344u32 { continue }
+            links.push(entry.oid.clone())
+        }
+    } else if obj.kind == "tag" {
+        match parse_tag(obj.data)? {
+            .Some(tag) => links.push(tag.object.clone()),
+            .None => (),
+        }
+    }
+    let _ = oid
+    links
+}
+
+pub fn fsck_scan(git_dir: str, full: bool, no_dangling: bool) -> FsckResult needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    let dangling: Vec<str> = []
+    let checked = 0u64
+    let store = try { packed_store_open(git_dir)? } catch { GitError.Message(text) => {
+        errors = fsck_add_unique(errors.clone(), text.clone())
+        return FsckResult { errors: errors.clone(), dangling: dangling.clone(), checked: 0u64 }
+    } }
+    let has_store = store.packs.len() > 0u64
+    let all_oids: Vec<str> = []
+    let seen_all: Set<str> = Set.new<str>()
+    for oid in loose_oids(git_dir) {
+        if seen_all.insert(oid.clone()) { all_oids.push(oid.clone()) }
+    }
+    for oid in packed_oids(git_dir) {
+        if seen_all.insert(oid.clone()) { all_oids.push(oid.clone()) }
+    }
+    let kinds: Map<str, str> = Map.new<str, str>()
+    let object_errors: Set<str> = Set.new<str>()
+    for oid in all_oids.clone() {
+        checked = checked + 1u64
+        let obj = try { fsck_read(git_dir, store, has_store, oid.clone())? } catch { GitError.Message(text) => {
+            errors = fsck_add_unique(errors.clone(), "unreadable object '${oid}': ${text}")
+            object_errors.insert(oid.clone())
+            continue
+        } }
+        let bad = try { fsck_validate(obj.clone(), oid.clone())? } catch { GitError.Message(text) => Option.Some(text) }
+        match bad {
+            .Some(text) => {
+                errors = fsck_add_unique(errors.clone(), text.clone())
+                object_errors.insert(oid.clone())
+            }
+            .None => {
+                kinds.insert(oid.clone(), obj.kind.clone())
+            }
+        }
+    }
+    let tips: Vec<str> = []
+    let refs = try { list_refs(git_dir)? } catch { GitError.Message(text) => {
+        errors = fsck_add_unique(errors.clone(), text.clone())
+        Vec.new<RefEntry>()
+    } }
+    for ref in refs {
+        tips.push(ref.oid.clone())
+        if !seen_all.contains(ref.oid.clone()) {
+            errors = fsck_add_unique(errors.clone(), "ref ${ref.name} points to missing object ${ref.oid}")
+        }
+    }
+    let head_value: Option<RefValue> = try { read_ref_value(git_dir, "HEAD")? } catch { GitError.Message(text) => {
+        errors = fsck_add_unique(errors.clone(), text.clone())
+        Option.None
+    } }
+    match head_value {
+        .Some(RefValue.Symbolic(target)) => {
+            let resolved_opt: Option<str> = try { resolve_ref(git_dir, target.clone())? } catch { GitError.Message(text) => {
+                errors = fsck_add_unique(errors.clone(), text.clone())
+                Option.None
+            } }
+            match resolved_opt {
+                .Some(oid) => tips.push(oid),
+                .None => errors = fsck_add_unique(errors.clone(), "HEAD points to missing ref ${target}"),
+            }
+        }
+        .Some(RefValue.Direct(oid)) => tips.push(oid),
+        .None => (),
+    }
+    let index = try { read_index(git_dir)? } catch { GitError.Message(text) => {
+        errors = fsck_add_unique(errors.clone(), text.clone())
+        empty_index()
+    } }
+    for entry in index.entries {
+        tips.push(entry.oid.clone())
+        if !seen_all.contains(entry.oid.clone()) {
+            errors = fsck_add_unique(errors.clone(), "index entry '${entry.name}' points to missing object ${entry.oid}")
+        }
+    }
+    let reached: Set<str> = Set.new<str>()
+    let queue: Vec<str> = []
+    for tip in tips { queue.push(tip.clone()) }
+    while queue.len() > 0u64 {
+        let oid = match queue.try_pop() { .Some(v) => v, .None => break }
+        if reached.contains(oid.clone()) { continue }
+        reached.insert(oid.clone())
+        if object_errors.contains(oid.clone()) { continue }
+        if !seen_all.contains(oid.clone()) {
+            errors = fsck_add_unique(errors.clone(), "missing object ${oid}")
+            continue
+        }
+        let obj = try { fsck_read(git_dir, store, has_store, oid.clone())? } catch { GitError.Message(text) => {
+            errors = fsck_add_unique(errors.clone(), text.clone())
+            continue
+        } }
+        let links = try { fsck_object_links(obj, oid.clone())? } catch { GitError.Message(text) => {
+            errors = fsck_add_unique(errors.clone(), text.clone())
+            continue
+        } }
+        for link in links {
+            if !reached.contains(link.clone()) { queue.push(link.clone()) }
+        }
+    }
+    if full && !no_dangling {
+        let sorted = all_oids.clone()
+        sorted.sort_by { a, b => a.cmp(b) }
+        for oid in sorted {
+            if reached.contains(oid.clone()) { continue }
+            if object_errors.contains(oid.clone()) { continue }
+            let kind = try { kinds.get(oid.clone())? } catch { std.NotFound { .. } => "unknown" }
+            dangling.push("${kind} ${oid}")
+        }
+    }
+    FsckResult { errors: errors, dangling: dangling, checked: checked }
+}

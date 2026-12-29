@@ -1,0 +1,36 @@
+namespace git_cli
+
+pub fn run_pack_refs(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let all = false
+    let prune = false
+    let patterns: Vec<str> = []
+    for arg in opts.command_args.clone() {
+        if arg == "--all" { all = true }
+        else if arg == "--prune" { prune = true }
+        else if arg == "--no-prune" { prune = false }
+        else if arg == "-h" || arg == "--help" {
+            write_stderr("usage: git pack-refs [--all] [--prune] [--no-prune] [<patterns>...]\n")
+            return 129
+        } else if arg.starts_with("-") {
+            write_stderr("error: unknown option `$arg'\n")
+            return 129
+        } else {
+            patterns.push(arg.clone())
+        }
+    }
+    let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    if patterns.len() > 0u64 && !all {
+        try { git_core.pack_refs_selected(git_dir.clone(), patterns.clone())? } catch {
+            git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 }
+            git_core.LockError.Busy(path) => { write_stderr("fatal: unable to create '${path}': File exists.\n"); return 128 }
+            git_core.LockError.Io(text) => { write_stderr("fatal: could not write '${text}'\n"); return 128 }
+        }
+        return 0u8
+    }
+    try { git_core.pack_refs_all(git_dir.clone(), all, prune)? } catch {
+        git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 }
+        git_core.LockError.Busy(path) => { write_stderr("fatal: unable to create '${path}': File exists.\n"); return 128 }
+        git_core.LockError.Io(text) => { write_stderr("fatal: could not write '${text}'\n"); return 128 }
+    }
+    0u8
+}

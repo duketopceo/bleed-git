@@ -1,0 +1,79 @@
+namespace git_core
+
+pub const PACK_DELTA_WINDOW: u64 = 10u64
+pub const PACK_DELTA_MAX_DEPTH: u64 = 50u64
+
+fn delta_push_varint(mut out: std.bytes.Bytes, value: u64) {
+    let n = value
+    loop {
+        let b = (n & 127u64).to_u8()
+        n = n >> 7u64
+        if n != 0u64 {
+            out.push_byte(b | 128u8)
+        } else {
+            out.push_byte(b)
+            break
+        }
+    }
+}
+
+fn delta_push_copy(mut out: std.bytes.Bytes, offset: u64, size: u64) {
+    let remaining = size
+    let at = offset
+    while remaining > 0u64 {
+        let chunk = if remaining > 65535u64 { 65535u64 } else { remaining }
+        out.push_byte(0x80u8 | 0x0fu8 | 0x70u8)
+        out.push_byte((at & 255u64).to_u8())
+        out.push_byte(((at >> 8u64) & 255u64).to_u8())
+        out.push_byte(((at >> 16u64) & 255u64).to_u8())
+        out.push_byte(((at >> 24u64) & 255u64).to_u8())
+        out.push_byte((chunk & 255u64).to_u8())
+        out.push_byte(((chunk >> 8u64) & 255u64).to_u8())
+        out.push_byte(((chunk >> 16u64) & 255u64).to_u8())
+        at = at + chunk
+        remaining = remaining - chunk
+    }
+}
+
+fn delta_push_insert(mut out: std.bytes.Bytes, bytes: [u8]) {
+    let pos = 0u64
+    while pos < bytes.len() {
+        let remaining = bytes.len() - pos
+        let chunk = if remaining > 127u64 { 127u64 } else { remaining }
+        out.push_byte(chunk.to_u8())
+        out.push_bytes(bytes[pos..pos + chunk])
+        pos = pos + chunk
+    }
+}
+
+pub fn create_delta(base: [u8], target: [u8]) -> Option<Vec<u8>> {
+    if target.len() > 4294967295u64 || base.len() > 4294967295u64 {
+        return Option.None
+    }
+    let prefix = 0u64
+    let common = if base.len() < target.len() { base.len() } else { target.len() }
+    while prefix < common && base[prefix] == target[prefix] {
+        prefix = prefix + 1u64
+    }
+    let suffix = 0u64
+    while suffix < common - prefix && base[base.len() - 1u64 - suffix] == target[target.len() - 1u64 - suffix] {
+        suffix = suffix + 1u64
+    }
+    if prefix == target.len() && base.len() == target.len() {
+        return Option.None
+    }
+    let out = std.bytes.Bytes.with_capacity(target.len() + 32u64)
+    delta_push_varint(mut out, base.len())
+    delta_push_varint(mut out, target.len())
+    if prefix > 0u64 {
+        delta_push_copy(mut out, 0u64, prefix)
+    }
+    let mid_end = target.len() - suffix
+    if mid_end > prefix {
+        delta_push_insert(mut out, target[prefix..mid_end])
+    }
+    if suffix > 0u64 {
+        delta_push_copy(mut out, base.len() - suffix, suffix)
+    }
+    Option.Some(out.into_vec())
+}

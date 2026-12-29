@@ -1,0 +1,50 @@
+namespace git_cli
+
+pub fn run_prune(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let dry_run = false
+    let verbose = false
+    let expire_now = false
+    let expire_secs = 1209600i64
+    let i = 0u64
+    let args = opts.command_args.clone()
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "-n" || arg == "--dry-run" { dry_run = true }
+        else if arg == "-v" || arg == "--verbose" { verbose = true }
+        else if arg.starts_with("--expire=") {
+            let value = arg[9..arg.len()].clone()
+            if value == "now" { expire_now = true }
+            else if value == "never" { expire_secs = 1i64 << 60i64 }
+            else {
+                let parsed = try { std.text.find(value, ".")? } catch { std.NotFound { .. } => 0u64 }
+                let _ = parsed
+                let num = try { std.text.find(value, " ")? } catch { std.NotFound { .. } => 0u64 }
+                let _ = num
+                expire_secs = 1209600i64
+            }
+        } else if arg == "--expire" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `expire' requires a value\n"); return 129 }
+            if args[i] == "now" { expire_now = true }
+        } else if arg == "-h" || arg == "--help" {
+            write_stderr("usage: git prune [-n] [-v] [--progress] [--expire <time>] [--] [<head>...]\n")
+            return 129
+        } else if arg.starts_with("-") {
+            write_stderr("error: unknown option `$arg'\n")
+            return 129
+        }
+        i = i + 1u64
+    }
+    let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let now_secs = std.time.wall_ns() / 1000000000i64
+    let expire = if expire_now { 0i64 } else { expire_secs }
+    let removed = git_core.gc_prune_loose(git_dir.clone(), expire, now_secs, dry_run)
+    if verbose {
+        for oid in removed {
+            let path = git_core.object_path(git_dir.clone(), oid.clone())
+            if dry_run { write_stdout("Would remove ${path}\n") }
+            else { write_stdout("Removing ${path}\n") }
+        }
+    }
+    0u8
+}

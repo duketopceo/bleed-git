@@ -1,0 +1,65 @@
+namespace git_cli
+
+fn count_disk_kib(size: u64) -> u64 {
+    if size == 0u64 { return 0u64 }
+    ((size + 4095u64) / 4096u64) * 4u64
+}
+
+pub fn run_count_objects(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let verbose = false
+    let human = false
+    for arg in opts.command_args.clone() {
+        if arg == "-v" || arg == "--verbose" { verbose = true }
+        else if arg == "-H" || arg == "--human-readable" { human = true }
+        else if arg == "-h" || arg == "--help" {
+            write_stderr("usage: git count-objects [-v] [-H | --human-readable]\n")
+            return 129
+        } else if arg.starts_with("-") {
+            write_stderr("error: unknown option `$arg'\n")
+            return 129
+        }
+    }
+    let _ = human
+    let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let loose = git_core.loose_oids(git_dir.clone())
+    let loose_size = 0u64
+    for oid in loose.clone() {
+        let path = git_core.object_path(git_dir.clone(), oid.clone())
+        let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => continue }
+        loose_size = loose_size + count_disk_kib(st.len)
+    }
+    let idx_paths = git_core.pack_idx_paths(git_dir.clone())
+    let in_pack = 0u64
+    let size_pack = 0u64
+    for idx in idx_paths.clone() {
+        match try { std.sys.Fs.read(idx.clone())? } catch { std.sys.IoError { .. } => [] } {
+            raw => match try { git_core.pack_parse_index(raw)? } catch { git_core.GitError.Message(_) => continue } {
+                index => { in_pack = in_pack + index.entries.len() }
+            }
+        }
+        let pack_path = pack_replace_suffix(idx.clone(), ".idx", ".pack")
+        let st = try { std.sys.Fs.stat(pack_path)? } catch { std.sys.IoError { .. } => continue }
+        size_pack = size_pack + count_disk_kib(st.len)
+    }
+    let packed = git_core.packed_oids(git_dir.clone())
+    let pack_set: Set<str> = Set.new<str>()
+    for oid in packed { pack_set.insert(oid.clone()) }
+    let prune_packable = 0u64
+    for oid in loose.clone() {
+        if pack_set.contains(oid.clone()) { prune_packable = prune_packable + 1u64 }
+    }
+    if verbose {
+        write_stdout("count: ${pack_u64_text(loose.len())}\n")
+        write_stdout("size: ${pack_u64_text(loose_size)}\n")
+        write_stdout("in-pack: ${pack_u64_text(in_pack)}\n")
+        write_stdout("packs: ${pack_u64_text(idx_paths.len())}\n")
+        write_stdout("size-pack: ${pack_u64_text(size_pack)}\n")
+        write_stdout("prune-packable: ${pack_u64_text(prune_packable)}\n")
+        write_stdout("garbage: 0\n")
+        write_stdout("size-garbage: 0\n")
+    } else {
+        let total_size = loose_size
+        write_stdout("${pack_u64_text(loose.len())} objects, ${pack_u64_text(total_size)} kilobytes\n")
+    }
+    0u8
+}

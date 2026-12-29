@@ -574,6 +574,40 @@ def ref_reachable_objects(ctx: Context, repo: Path) -> list[str]:
     return sorted(line.strip() for line in out.splitlines() if line.strip())
 
 
+
+def verify_pack_layout(
+    ctx: Context, repo: Path, expected_objects: set[str] | None = None
+) -> None:
+    """Verify every idx with stock verify-pack and assert no duplicate objects."""
+    git_dir = repo if (repo / "objects").is_dir() else repo / ".git"
+    pack_dir = git_dir / "objects" / "pack"
+    idxs = sorted(pack_dir.glob("*.idx")) if pack_dir.is_dir() else []
+    packs = sorted(pack_dir.glob("*.pack")) if pack_dir.is_dir() else []
+    if len(idxs) != len(packs) or not idxs:
+        raise AssertionError(
+            f"expected matching non-empty pack/idx sets, got {len(packs)} packs and {len(idxs)} idxs"
+        )
+    seen: set[str] = set()
+    for idx in idxs:
+        out = ctx.ref(["verify-pack", "-v", str(idx)], cwd=repo).stdout.decode()
+        for line in out.splitlines():
+            parts = line.split()
+            if (
+                len(parts) < 5
+                or len(parts[0]) != 40
+                or any(c not in "0123456789abcdef" for c in parts[0])
+                or parts[1] not in {"commit", "tree", "blob", "tag"}
+            ):
+                continue
+            oid = parts[0]
+            if oid in seen:
+                raise AssertionError(f"duplicate packed object across packs: {oid}")
+            seen.add(oid)
+    if expected_objects is not None and seen != expected_objects:
+        raise AssertionError(
+            f"packed object set differs ({len(seen)} packed vs {len(expected_objects)} reachable)"
+        )
+
 def ref_refs(ctx: Context, repo: Path, prefix: str = "refs/heads/") -> set[str]:
     out = ctx.ref(["for-each-ref", "--format=%(refname) %(objectname)", prefix], cwd=repo)
     return set(out.stdout.decode().splitlines())

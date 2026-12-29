@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import shutil
 
-from bench.fixtures import CaseSpec, Context, fresh, verify_repo_matches
+from bench.fixtures import (
+    CaseSpec,
+    Context,
+    fresh,
+    ref_reachable_objects,
+    verify_pack_layout,
+    verify_repo_matches,
+)
 
 
 def measure_clone_local_medium(ctx: Context, i: int) -> tuple[float, int]:
@@ -44,6 +51,8 @@ def check_clone_local_medium(ctx: Context) -> None:
             f"{got.stderr.decode(errors='replace').strip()}"
         )
     verify_repo_matches(ctx, ctx.fixtures.medium_bare(), dest)
+    reachable = ref_reachable_objects(ctx, ctx.fixtures.medium_bare())
+    verify_pack_layout(ctx, dest, {line.split()[0] for line in reachable})
 
 
 CASES = {

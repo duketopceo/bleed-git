@@ -1,0 +1,43 @@
+namespace git_cli
+
+pub fn run_fsck(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let full = false
+    let no_dangling = false
+    let quiet = false
+    let args = opts.command_args.clone()
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--full" { full = true }
+        else if arg == "--no-dangling" { no_dangling = true }
+        else if arg == "--dangling" { no_dangling = false }
+        else if arg == "--strict" || arg == "--connectivity-only" || arg == "--no-reflogs" || arg == "--root" || arg == "--unreachable" || arg == "--lost-found" || arg == "--no-progress" || arg == "--progress" || arg == "--no-full" { () }
+        else if arg == "-q" || arg == "--quiet" { quiet = true }
+        else if arg == "--" { () }
+        else if arg == "-h" || arg == "--help" {
+            write_stderr("usage: git fsck [--strict] [--full] [--no-dangling] [--connectivity-only] [<object>*]\n")
+            return 129
+        } else if arg.starts_with("-") {
+            write_stderr("error: unknown option `$arg'\n")
+            return 129
+        }
+        i = i + 1u64
+    }
+    let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let result = git_core.fsck_scan(git_dir.clone(), full, no_dangling)
+    let _ = quiet
+    let out = ""
+    for detail in result.dangling.clone() {
+        out = "${out}dangling ${detail}\n"
+    }
+    if out.len() > 0u64 { write_stdout(out) }
+    let bad = false
+    for message in result.errors.clone() {
+        write_stderr("error: ${message}\n")
+        bad = true
+    }
+    let missing_ref = false
+    let _ = missing_ref
+    if bad || result.errors.len() > 0u64 { return 1 }
+    0u8
+}

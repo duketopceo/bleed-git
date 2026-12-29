@@ -231,6 +231,23 @@ pub fn write(git_dir: str, kind: str, data: [u8]) -> str needs { std.sys.Fs } fa
     oid
 }
 
+pub fn loose_oids(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let result: Vec<str> = []
+    let objects_dir = std.path.join(git_dir, "objects")
+    let dirs = try { std.sys.Fs.list(objects_dir)? } catch { std.sys.IoError { .. } => return result }
+    for entry in dirs {
+        if entry.hidden || !(entry.kind is .Dir) || entry.name.len() != 2u64 { continue }
+        let fanout = std.path.join(objects_dir, entry.name)
+        let files = try { std.sys.Fs.list(fanout)? } catch { std.sys.IoError { .. } => continue }
+        for child in files {
+            if child.hidden || !(child.kind is .File) || child.name.len() != 38u64 { continue }
+            let candidate = "${entry.name}${child.name}"
+            if is_hex_oid(candidate) { result.push(candidate) }
+        }
+    }
+    result
+}
+
 pub fn list_oids(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
     let result: Vec<str> = []
     let objects_dir = std.path.join(git_dir, "objects")

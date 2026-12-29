@@ -18,14 +18,15 @@ fn index_entry_before(name_a: str, flags_a: u16, name_b: str, flags_b: u16) -> b
 }
 
 pub fn sort_index_entries(mut entries: Vec<IndexEntry>) -> Vec<IndexEntry> {
-    let i = 1u64
-    while i < entries.len() {
-        let j = i
-        while j > 0u64 && index_entry_before(entries[j].name, entries[j].flags, entries[j - 1].name, entries[j - 1].flags) {
-            entries.swap(j, j - 1u64)
-            j = j - 1u64
+    entries.sort_by { a, b =>
+        match a.name.cmp(b.name) {
+            .Equal => {
+                let as = (a.flags >> 12u16) & 3u16
+                let bs = (b.flags >> 12u16) & 3u16
+                if as < bs { .Less } else if as > bs { .Greater } else { .Equal }
+            }
+            other => other,
         }
-        i = i + 1u64
     }
     entries.clone()
 }

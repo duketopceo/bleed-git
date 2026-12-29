@@ -208,6 +208,30 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "pack-redundant" {
         return run_pack_redundant(opts)
     }
+    if name == "pack-objects" {
+        return run_pack_objects(opts)
+    }
+    if name == "repack" {
+        return run_repack(opts)
+    }
+    if name == "gc" {
+        return run_gc(opts)
+    }
+    if name == "fsck" || name == "fsck-objects" {
+        return run_fsck(opts)
+    }
+    if name == "pack-refs" {
+        return run_pack_refs(opts)
+    }
+    if name == "prune" {
+        return run_prune(opts)
+    }
+    if name == "prune-packed" {
+        return run_prune_packed(opts)
+    }
+    if name == "count-objects" {
+        return run_count_objects(opts)
+    }
     if is_known_command(name) {
         return report_not_implemented(name)
     }

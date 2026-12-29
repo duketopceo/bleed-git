@@ -1,0 +1,248 @@
+namespace git_core
+
+priv fn pw_vec_has(items: Vec<str>, wanted: str) -> bool {
+    for item in items.clone() {
+        if item == wanted { return true }
+    }
+    false
+}
+
+priv fn pw_sig() -> Signature {
+    Signature { name: "A U Thor", email: "author@example.com", timestamp: 1700000000i64, zone: "+0000" }
+}
+
+priv fn pw_blob(git_dir: str, label: str) -> str needs { std.sys.Fs } fails { GitError } {
+    let shared = "the quick brown fox jumps over the lazy dog and keeps running through the quiet valley while the river winds past tall green trees and old stone walls under a clear morning sky"
+    let body = "${shared} ${label}\n"
+    write(git_dir, "blob", std.bytes.of_str(body))?
+}
+
+priv fn pw_base_commit(git_dir: str) -> (str, str, str) needs { std.sys.Fs } fails { GitError } {
+    let blob = pw_blob(git_dir, "base")?
+    let tree_data = encode_tree([TreeEntry { mode: 33188u32, name: "file.txt", oid: blob.clone() }])?
+    let tree = write(git_dir, "tree", tree_data)?
+    let sig = pw_sig()
+    let commit = write_commit(git_dir, Commit {
+        tree: tree.clone(),
+        parents: Vec.new<str>(),
+        author: sig.clone(),
+        committer: sig.clone(),
+        message: "base\n",
+    })?
+    (blob, tree, commit)
+}
+
+priv fn pw_set_ref(git_dir: str, name: str, oid: str) -> () needs { std.sys.Fs } fails { RefUpdateError } {
+    update_ref(git_dir, RefUpdate {
+        name: name.clone(),
+        new_oid: .Some(oid.clone()),
+        old_oid: .None,
+        no_deref: false,
+        message: "pw test",
+        ident: "A U Thor <author@example.com> 1700000000 +0000",
+        log_refs: Vec.new<str>(),
+    })?;
+}
+
+test "blood pack writer round trips objects enforces depth cap and reuses single pack" {
+    provide { std.sys.MemFs } {
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let git_dir = "/repo/.git"
+        let oids: Vec<str> = []
+        let expected: Vec<Vec<u8>> = []
+        let i = 0u64
+        while i < 12u64 {
+            let oid = pw_blob(git_dir, "variant-${i}")?
+            let obj = read(git_dir, oid.clone())?
+            oids.push(oid.clone())
+            expected.push(obj.data.clone())
+            i = i + 1u64
+        }
+        let built = build_pack(git_dir, oids.clone(), true, 10u64, 2u64)?
+        assert built.count == 12u64
+        let indexed = index_pack_objects(built.raw.clone(), .None)?
+        assert indexed.objects.len() == 12u64
+        let deepest = 0u64
+        for obj in indexed.objects {
+            if obj.depth > deepest { deepest = obj.depth.clone() }
+        }
+        assert deepest >= 1u64
+        assert deepest <= 2u64
+        let wrote = write_built_pack(git_dir, built)?
+        for oid in oids.clone() {
+            let path = object_path(git_dir, oid.clone())
+            let _ = std.sys.Fs.remove(path)?
+        }
+        assert loose_oids(git_dir).len() == 0u64
+        let store = packed_store_open(git_dir)?
+        let r = 0u64
+        while r < oids.len() {
+            let oid = oids[r].clone()
+            match packed_store_read(git_dir, store, oid.clone())? {
+                .Some(obj) => {
+                    assert obj.kind == "blob"
+                    assert pack_bytes_equal(obj.data, expected[r])
+                }
+                .None => assert false,
+            }
+            r = r + 1u64
+        }
+        match reuse_single_pack_paths(git_dir, oids.clone()) {
+            .Some(paths) => assert paths.1.ends_with(".idx"),
+            .None => assert false,
+        }
+        let extra = pw_blob(git_dir, "extra")?
+        let with_loose = oids.clone()
+        with_loose.push(extra)
+        match reuse_single_pack_paths(git_dir, with_loose) {
+            .Some(_) => assert false,
+            .None => (),
+        }
+    }
+}
+
+test "repack with delete leaves one pack and preserves every reachable object" {
+    provide { std.sys.MemFs } {
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let git_dir = "/repo/.git"
+        let (blob, tree, commit) = pw_base_commit(git_dir)?
+        pw_set_ref(git_dir, "refs/heads/main", commit.clone())?
+        let dangling = pw_blob(git_dir, "dangling")?
+        let all = list_oids(git_dir)
+        let built = build_pack(git_dir, all, true, PACK_DELTA_WINDOW, PACK_DELTA_MAX_DEPTH)?
+        let first = write_built_pack(git_dir, built)?
+        assert gc_pack_count(git_dir) == 1u64
+        assert packed_oids(git_dir).len() == 4u64
+        let removedp = gc_prune_packed(git_dir, false)
+        assert removedp.len() == 4u64
+        assert loose_oids(git_dir).len() == 0u64
+        assert gc_pack_count(git_dir) == 1u64
+        let reachable = gc_protected_oids(git_dir)
+        assert pw_vec_has(reachable.clone(), commit.clone())
+        assert pw_vec_has(reachable.clone(), tree.clone())
+        assert pw_vec_has(reachable.clone(), blob.clone())
+        assert !pw_vec_has(reachable.clone(), dangling.clone())
+        assert reachable.len() == 3u64
+        match reuse_single_pack_paths(git_dir, reachable.clone()) {
+            .Some(_) => assert false,
+            .None => (),
+        }
+        let rebuilt = build_pack(git_dir, reachable.clone(), true, PACK_DELTA_WINDOW, PACK_DELTA_MAX_DEPTH)?
+        let second = write_built_pack(git_dir, rebuilt)?
+        let _ = gc_remove_pack_set(git_dir, [second.checksum.clone()])
+        let _ = first
+        assert gc_pack_count(git_dir) == 1u64
+        let packed = packed_oids(git_dir)
+        assert packed.len() == 3u64
+        for oid in reachable.clone() {
+            assert pw_vec_has(packed.clone(), oid.clone())
+        }
+        assert !pw_vec_has(packed, dangling.clone())
+    }
+}
+
+test "pack refs writes peeled tags and removes selected loose refs" {
+    provide { std.sys.MemFs } {
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let git_dir = "/repo/.git"
+        let (_blob, _tree, commit) = pw_base_commit(git_dir)?
+        pw_set_ref(git_dir, "refs/heads/main", commit.clone())?
+        let tag_oid = write(git_dir, "tag", encode_tag(Tag {
+            object: commit.clone(),
+            kind: "commit",
+            name: "v1",
+            tagger: Option.Some(pw_sig()),
+            message: "tag v1\n",
+        }))?
+        pw_set_ref(git_dir, "refs/tags/v1", tag_oid.clone())?
+        try { pack_refs_all(git_dir, true, false)? } catch {
+            GitError.Message(_) => assert false
+            LockError.Busy(_) => assert false
+            LockError.Io(_) => assert false
+        }
+        let text = std.sys.Fs.read_text("/repo/.git/packed-refs")?
+        assert text.contains("${tag_oid} refs/tags/v1\n")
+        assert text.contains("^${commit}\n")
+        assert !std.sys.Fs.exists("/repo/.git/refs/tags/v1")?
+        assert !std.sys.Fs.exists("/repo/.git/refs/heads/main")?
+        let resolved = resolve_ref(git_dir, "refs/tags/v1")?
+        match resolved {
+            .Some(value) => assert value == tag_oid,
+            .None => assert false,
+        }
+        let parsed = parse_packed_refs(text)?
+        let found = for entry in parsed {
+            if entry.name == "refs/tags/v1" {
+                break match entry.peeled { .Some(value) => value == commit, .None => false }
+            }
+        } else { false }
+        assert found
+    }
+}
+
+test "fsck reports dangling corrupt and missing objects" {
+    provide { std.sys.MemFs } {
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let git_dir = "/repo/.git"
+        let (blob, tree, commit) = pw_base_commit(git_dir)?
+        pw_set_ref(git_dir, "refs/heads/main", commit.clone())?
+        let clean = fsck_scan(git_dir, true, false)
+        assert clean.errors.len() == 0u64
+        assert clean.dangling.len() == 0u64
+        let dangling = pw_blob(git_dir, "orphan")?
+        let full = fsck_scan(git_dir, true, false)
+        assert full.errors.len() == 0u64
+        assert full.dangling.len() == 1u64
+        assert full.dangling[0] == "blob ${dangling}"
+        let quiet = fsck_scan(git_dir, true, true)
+        assert quiet.dangling.len() == 0u64
+        std.sys.Fs.write(object_path(git_dir, blob.clone()), b"corrupt")?
+        let corrupt = fsck_scan(git_dir, false, true)
+        assert corrupt.errors.len() > 0u64
+        let corrupt_body = for message in corrupt.errors.clone() {
+            if message.contains(blob.clone()) { break true }
+        } else { false }
+        assert corrupt_body
+        let _ = fsck_scan(git_dir, true, false)
+        let _ = tree
+        let _ = dangling
+    }
+}
+
+test "fsck reports a missing reachable object" {
+    provide { std.sys.MemFs } {
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let git_dir = "/repo/.git"
+        let (blob, _tree, commit) = pw_base_commit(git_dir)?
+        pw_set_ref(git_dir, "refs/heads/main", commit)?
+        std.sys.Fs.remove(object_path(git_dir, blob.clone()))?
+        let result = fsck_scan(git_dir, false, true)
+        assert result.errors.len() > 0u64
+        let missing = for message in result.errors.clone() {
+            if message.contains("missing object ${blob}") { break true }
+        } else { false }
+        assert missing
+    }
+}
+
+test "gc keeps protected reachable objects and prunes dangling loose objects" {
+    provide { std.sys.MemFs } {
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let git_dir = "/repo/.git"
+        let (blob, tree, commit) = pw_base_commit(git_dir)?
+        pw_set_ref(git_dir, "refs/heads/main", commit.clone())?
+        let dangling = pw_blob(git_dir, "gc-orphan")?
+        let protected = gc_protected_oids(git_dir)
+        assert protected.len() == 3u64
+        assert pw_vec_has(protected.clone(), blob.clone())
+        assert pw_vec_has(protected, commit.clone())
+        assert !pw_vec_has(gc_protected_oids(git_dir), dangling.clone())
+        let removed = gc_prune_loose(git_dir, 0i64, 9223372036854775807i64, false)
+        assert removed.len() == 1u64
+        assert removed[0] == dangling
+        assert !exists(git_dir, dangling.clone())
+        assert exists(git_dir, blob.clone())
+        assert exists(git_dir, tree.clone())
+        assert exists(git_dir, commit.clone())
+    }
+}

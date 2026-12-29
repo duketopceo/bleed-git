@@ -167,14 +167,16 @@ pub fn index_pack_objects(raw: [u8], git_dir: Option<str>) -> PackIndexBuild nee
 }
 
 pub fn encode_pack_index(pack_checksum: str, entries: Vec<PackIndexEntry>) -> Vec<u8> fails { GitError } {
-    let out = std.bytes.Bytes.with_capacity(8u64 + 1024u64 + entries.len() * 32u64 + 64u64)
+    let sorted = entries.clone()
+    sorted.sort_by { a, b => a.oid.cmp(b.oid) }
+    let out = std.bytes.Bytes.with_capacity(8u64 + 1024u64 + sorted.len() * 32u64 + 64u64)
     out.push_byte(255u8)
     out.push_byte(116u8)
     out.push_byte(79u8)
     out.push_byte(99u8)
     out.push_u32_be(2u32)
     let buckets = [0u64; 256]
-    for entry in entries {
+    for entry in sorted.clone() {
         let first = entry.oid[0..2].clone()
         let pair = try { std.enc.hex_decode_vec(first)? } catch { std.Malformed { .. } => fail .Message("invalid object id '${entry.oid}'") }
         let b = pair[0].to_u64()
@@ -187,15 +189,15 @@ pub fn encode_pack_index(pack_checksum: str, entries: Vec<PackIndexEntry>) -> Ve
         out.push_u32_be(cumulative.to_u32())
         b = b + 1u64
     }
-    for entry in entries {
+    for entry in sorted.clone() {
         let raw_oid = pack_oid_bytes(entry.oid)?
         out.push_bytes(raw_oid)
     }
-    for entry in entries {
+    for entry in sorted.clone() {
         out.push_u32_be(entry.crc)
     }
     let large_offsets: Vec<u64> = []
-    for entry in entries {
+    for entry in sorted.clone() {
         if entry.offset >= 2147483648u64 {
             let li = large_offsets.len()
             large_offsets.push(entry.offset)

@@ -1,0 +1,27 @@
+namespace git_cli
+
+pub fn run_prune_packed(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let dry_run = false
+    let quiet = false
+    for arg in opts.command_args.clone() {
+        if arg == "-n" || arg == "--dry-run" { dry_run = true }
+        else if arg == "-q" || arg == "--quiet" { quiet = true }
+        else if arg == "-h" || arg == "--help" {
+            write_stderr("usage: git prune-packed [-n | --dry-run] [-q | --quiet]\n")
+            return 129
+        } else if arg.starts_with("-") {
+            write_stderr("error: unknown option `$arg'\n")
+            return 129
+        }
+    }
+    let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let removed = git_core.gc_prune_packed(git_dir.clone(), dry_run)
+    if !quiet {
+        for oid in removed {
+            let path = git_core.object_path(git_dir.clone(), oid.clone())
+            if dry_run { write_stdout("Would remove ${path}\n") }
+            else { write_stdout("rm -f ${path}\n") }
+        }
+    }
+    0u8
+}

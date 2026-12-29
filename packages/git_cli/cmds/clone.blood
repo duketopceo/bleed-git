@@ -62,6 +62,7 @@ fn clone_copy_optional(src: str, dst: str) -> () needs { std.sys.Fs } {
 pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let bare = false
     let quiet = false
+    let no_local = false
     let branch: Option<str> = Option.None
     let positional: Vec<str> = []
     let i = 0u64
@@ -69,6 +70,7 @@ pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     while i < args.len() {
         let arg = args[i].clone()
         if arg == "--bare" { bare = true }
+        else if arg == "--no-local" { no_local = true }
         else if arg == "--no-hardlinks" || arg == "--no-checkout" || arg == "--quiet" || arg == "-q" { if arg == "--quiet" || arg == "-q" { quiet = true } }
         else if arg == "-b" || arg == "--branch" {
             i = i + 1u64
@@ -107,7 +109,25 @@ pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     let _ = source_repo.is_bare
     let dst_objects = std.path.join(dest_git, "objects")
     let _ = try { std.sys.Fs.remove_tree(dst_objects)?; true } catch { std.sys.IoError { .. } => false }
-    try { clone_copy_dir(std.path.join(source_git, "objects"), dst_objects)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    if no_local {
+        try { std.sys.Fs.make_dir_all(dst_objects.clone())? } catch { std.sys.IoError { .. } => { write_stderr("fatal: could not create destination objects\n"); return 128 } }
+        let tips = git_core.collect_ref_tips(source_git, true)
+        let reachable = try { git_core.collect_reachable_oids(source_git, tips)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        match git_core.reuse_single_pack_paths(source_git, reachable.clone()) {
+            Some(pair) => {
+                try { git_core.copy_pack_to_repo(pair.0, pair.1, dest_git.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+            }
+            None => {
+                if reachable.len() > 0u64 {
+                    try { let _written = git_core.write_pack_from_oids(dest_git.clone(), reachable, true)?; true } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+                }
+            }
+        }
+        let pack_dir = std.path.join(dst_objects.clone(), "pack")
+        try { std.sys.Fs.make_dir_all(pack_dir)?; true } catch { std.sys.IoError { .. } => false }
+    } else {
+        try { clone_copy_dir(std.path.join(source_git, "objects"), dst_objects)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    }
     let source_refs = std.path.join(source_git, "refs")
     if clone_exists(source_refs) {
         try { clone_copy_dir(source_refs, std.path.join(dest_git, "refs"))? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
@@ -124,7 +144,7 @@ pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             .Some(oid) => {
                 match git_core.peel_to_tree_oid(dest_git, oid) {
                     .Some(tree_oid) => {
-                        let entries = try { git_core.checkout_apply_tree(dest_git, dest_abs, Option.None, tree_oid, true)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+                        let entries = try { git_core.checkout_apply_tree_fresh(dest_git, dest_abs, tree_oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
                         try { git_core.write_index(dest_git, git_core.Index { version: 2u32, entries: entries })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
                     }
                     .None => ()
