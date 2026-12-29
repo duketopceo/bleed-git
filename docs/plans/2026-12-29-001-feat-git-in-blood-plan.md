@@ -433,6 +433,9 @@ packages/git_ext/     hooks, editor, pager, credentials, aliases; added in U15
 
 ### U11. Push, receive-pack, and smart HTTP(S)
 
+**Implementation status:** Plain HTTP smart transport shipped. HTTPS is recorded as a gap in `docs/blood-gaps.md` under KTD15 because std lacks TLS and certificate verification.
+
+
 - **Goal:** Push over local paths and smart HTTP (and HTTPS where KTD15 permits), and serve smart HTTP through a CGI-compatible `http-backend`.
 - **Requirements:** R2, R4, R7, R13, R14, R16, R18; KTD10, KTD11, KTD15.
 - **Dependencies:** U10, U9.

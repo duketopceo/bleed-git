@@ -1,0 +1,71 @@
+namespace git_cli
+
+pub fn run_update_server_info(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let positional: Vec<str> = []
+    for arg in opts.command_args.clone() {
+        if arg == "-h" || arg == "--help" {
+            write_stderr("usage: git update-server-info\n")
+            return 129
+        } else if arg.starts_with("-") {
+            write_stderr("fatal: unknown option '${arg}'\n")
+            return 129
+        } else {
+            positional.push(arg.clone())
+        }
+    }
+    let git_dir = if positional.len() > 0u64 {
+        match git_dir_for_upload_path(positional[0].clone()) {
+            .Some(value) => value,
+            .None => {
+                write_stderr("fatal: '${positional[0]}' does not appear to be a git repository\n")
+                return 128
+            }
+        }
+    } else {
+        try { pack_require_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    }
+    let refs = try { git_core.list_refs(git_dir.clone())? } catch { git_core.GitError.Message(text) => {
+        write_stderr("fatal: ${text}\n")
+        return 128
+    } }
+    let info_text = ""
+    for entry in refs.clone() {
+        info_text = "${info_text}${entry.oid}\t${entry.name}\n"
+        if entry.name.starts_with("refs/tags/") {
+            let peeled = try { git_core.peel_object(git_dir.clone(), entry.oid.clone())? } catch { git_core.GitError.Message(_) => ("".clone(), "".clone()) }
+            if peeled.1 != entry.oid {
+                info_text = "${info_text}${peeled.1}\t${entry.name}^{}\n"
+            }
+        }
+    }
+    let info_dir = std.path.join(git_dir.clone(), "info")
+    let _ = try { std.sys.Fs.make_dir_all(info_dir.clone())?; true } catch { std.sys.IoError { .. } => false }
+    let refs_path = std.path.join(info_dir, "refs")
+    let _ = try { std.sys.Fs.write_atomic(refs_path, std.bytes.of_str(info_text))?; true } catch { std.sys.IoError { .. } => false }
+
+    let pack_dir = std.path.join(std.path.join(git_dir.clone(), "objects"), "pack")
+    let packs: Vec<str> = []
+    let listed = try { std.sys.Fs.list(pack_dir.clone())? } catch { std.sys.IoError { .. } => [] }
+    for entry in listed.clone() {
+        if entry.name.ends_with(".pack") {
+            if entry.kind is .File {
+                packs.push(entry.name.clone())
+            }
+        }
+    }
+    packs.sort_by { a, b => a.cmp(b) }
+    let pack_text = ""
+    for name in packs.clone() {
+        pack_text = "${pack_text}P ${name}\n"
+    }
+    if pack_text.len() == 0u64 {
+        pack_text = "\n".clone()
+    } else {
+        pack_text = "${pack_text}\n"
+    }
+    let objects_info = std.path.join(std.path.join(git_dir, "objects"), "info")
+    let _ = try { std.sys.Fs.make_dir_all(objects_info.clone())?; true } catch { std.sys.IoError { .. } => false }
+    let packs_path = std.path.join(objects_info, "packs")
+    let _ = try { std.sys.Fs.write_atomic(packs_path, std.bytes.of_str(pack_text))?; true } catch { std.sys.IoError { .. } => false }
+    0
+}

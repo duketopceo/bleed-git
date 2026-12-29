@@ -86,7 +86,7 @@ pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         write_stderr("fatal: You must specify a repository to clone.\n")
         return 129
     }
-    if is_git_url(positional[0].clone()) {
+    if is_git_url(positional[0].clone()) || positional[0].clone().starts_with("http://") || positional[0].clone().starts_with("https://") {
         let dest_arg: Option<str> = if positional.len() >= 2u64 { Option.Some(positional[1].clone()) } else { Option.None }
         return run_clone_git(opts, positional[0].clone(), dest_arg, bare, branch, quiet)
     }
@@ -207,8 +207,8 @@ fn clone_git_ref_exists(refs: Vec<git_core.RemoteRef>, name: str) -> bool {
     false
 }
 
-fn clone_git_default_name(url: GitUrl) -> str {
-    let base = std.path.file_name(url.path.clone()) ?? ""
+fn clone_git_default_name_path(path: str) -> str {
+    let base = std.path.file_name(path) ?? ""
     if base.len() > 4u64 && base.ends_with(".git") {
         let trimmed = base[0..base.len() - 4u64].clone()
         if trimmed.len() > 0u64 {
@@ -221,21 +221,82 @@ fn clone_git_default_name(url: GitUrl) -> str {
     "repository"
 }
 
+fn clone_git_default_name(url: GitUrl) -> str {
+    clone_git_default_name_path(url.path.clone())
+}
+
+fn clone_git_name_from_git_source(source: str) -> str {
+    let u = try { parse_git_url(source)? } catch { UrlError.Message(_) => return "repository".clone() }
+    clone_git_default_name(u)
+}
+
+fn clone_git_name_from_http_source(source: str) -> str {
+    let u = try { parse_http_url(source)? } catch { HttpError.Message(_) => return "repository".clone() }
+    clone_git_default_name_path(u.path.clone())
+}
+
 pub fn run_clone_git(opts: GlobalOptions, source: str, dest_arg: Option<str>, bare: bool, branch_arg: Option<str>, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
-    let url = try { parse_git_url(source.clone())? } catch { err => {
-        write_stderr("fatal: ${match err { UrlError.Message(text) => text.clone() }}\n")
-        return 128
-    } }
-    let mut_io = try { net_connect(url.clone())? } catch { err => {
-        write_stderr("fatal: could not connect to ${source}: ${match err { NetError.Message(text) => text.clone(), NetError.Eof => "eof", NetError.Protocol(t) => t.clone() }}\n")
-        return 128
-    } }
-    let caps = try { v2_handshake(mut mut_io, url.clone())? } catch { err => {
-        pktio_close_conn(mut mut_io)
-        write_stderr("fatal: remote protocol handshake failed: ${match err { NetError.Message(text) => text.clone(), NetError.Eof => "eof", NetError.Protocol(t) => t.clone() }}\n")
-        return 128
-    } }
-    let _ = caps
+    let is_http = source.starts_with("http://") || source.starts_with("https://")
+    let mut_io_opt: Option<PktIo> = Option.None
+    let connect_error = ""
+    if is_http {
+        let opened: Option<PktIo> = try {
+            let io = pktio_http_open(source.clone())?
+            Option.Some(io)
+        } catch {
+            NetError.Message(text) => { connect_error = text.clone(); Option.None }
+            NetError.Eof => { connect_error = "eof".clone(); Option.None }
+            NetError.Protocol(text) => { connect_error = text.clone(); Option.None }
+        }
+        mut_io_opt = opened
+    } else {
+        let parsed_opt = try {
+            let u = parse_git_url(source.clone())?
+            Option.Some(u)
+        } catch {
+            UrlError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 }
+        }
+        match parsed_opt {
+            .Some(url) => {
+                let opened: Option<PktIo> = try {
+                    let io = net_connect(url.clone())?
+                    Option.Some(io)
+                } catch {
+                    NetError.Message(text) => { connect_error = text.clone(); Option.None }
+                    NetError.Eof => { connect_error = "eof".clone(); Option.None }
+                    NetError.Protocol(text) => { connect_error = text.clone(); Option.None }
+                }
+                mut_io_opt = opened
+            }
+            .None => (),
+        }
+    }
+    let mut_io = match mut_io_opt {
+        .Some(io) => io,
+        .None => {
+            write_stderr("fatal: could not connect to ${source}: ${connect_error}\n")
+            return 128
+        }
+    }
+    let caps = try {
+        let c = if is_http {
+            v2_read_handshake(mut mut_io)?
+        } else {
+            let url_opt = try {
+                let u = parse_git_url(source.clone())?
+                Option.Some(u)
+            } catch { UrlError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+            match url_opt {
+                .Some(url) => v2_handshake(mut mut_io, url.clone())?,
+                .None => { write_stderr("fatal: invalid URL\n"); return 128 },
+            }
+        }
+        c
+    } catch {
+        NetError.Message(text) => { pktio_close_conn(mut mut_io); write_stderr("fatal: remote protocol handshake failed: ${text}\n"); return 128 }
+        NetError.Eof => { pktio_close_conn(mut mut_io); write_stderr("fatal: remote protocol handshake failed: eof\n"); return 128 }
+        NetError.Protocol(text) => { pktio_close_conn(mut mut_io); write_stderr("fatal: remote protocol handshake failed: ${text}\n"); return 128 }
+    }
     let prefixes: Vec<str> = ["HEAD", "refs/heads/", "refs/tags/"]
     let refs = try { v2_ls_refs(mut mut_io, prefixes, true, true, true)? } catch { err => {
         pktio_close_conn(mut mut_io)
@@ -264,7 +325,11 @@ pub fn run_clone_git(opts: GlobalOptions, source: str, dest_arg: Option<str>, ba
         }
         .None => remote_head_branch,
     }
-    let default_name = clone_git_default_name(url.clone())
+    let default_name = if is_http {
+        clone_git_name_from_http_source(source.clone())
+    } else {
+        clone_git_name_from_git_source(source.clone())
+    }
     let dest_raw = match dest_arg.clone() {
         .Some(value) => value,
         .None => if bare { "${default_name}.git" } else { default_name.clone() },

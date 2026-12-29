@@ -1,0 +1,84 @@
+namespace git_core
+
+pub struct PushRefspec {
+    pub force: bool,
+    pub src: str,
+    pub dst: str,
+    pub delete: bool,
+}
+
+pub fn parse_push_refspec(raw: str, delete_flag: bool) -> Option<PushRefspec> {
+    if raw.len() == 0u64 || raw.starts_with("-") {
+        return Option.None
+    }
+    let force = raw.starts_with("+")
+    let body = if force { raw[1..raw.len()].clone() } else { raw.clone() }
+    if body.len() == 0u64 {
+        return Option.None
+    }
+    let colon = std.text.find_sub_in(body, 0u64, body.len(), ":")
+    if delete_flag {
+        if colon is .Some(_) {
+            return Option.None
+        }
+        return .Some(PushRefspec { force: force, src: "", dst: body.clone(), delete: true })
+    }
+    match colon {
+        .Some(pos) => {
+            let src = body[0..pos].clone()
+            let dst = body[pos + 1u64..body.len()].clone()
+            if src.len() == 0u64 {
+                if dst.len() == 0u64 {
+                    return Option.None
+                }
+                return .Some(PushRefspec { force: force, src: "", dst: dst.clone(), delete: true })
+            }
+            if dst.len() == 0u64 {
+                return Option.None
+            }
+            .Some(PushRefspec { force: force, src: src.clone(), dst: dst.clone(), delete: false })
+        }
+        .None => .Some(PushRefspec { force: force, src: body.clone(), dst: body.clone(), delete: false }),
+    }
+}
+
+pub fn parse_refspec_list(args: Vec<str>, delete_flag: bool) -> Vec<PushRefspec> {
+    let out: Vec<PushRefspec> = []
+    for raw in args {
+        match parse_push_refspec(raw.clone(), delete_flag) {
+            .Some(spec) => out.push(spec),
+            .None => (),
+        }
+    }
+    out
+}
+
+test "refspec parses force delete and branch shorthands" {
+    match parse_push_refspec("main:refs/heads/other", false) {
+        .Some(plain) => {
+            assert !plain.force
+            assert plain.src == "main"
+            assert plain.dst == "refs/heads/other"
+            assert !plain.delete
+        }
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    match parse_push_refspec("+HEAD:refs/heads/main", false) {
+        .Some(forced) => {
+            assert forced.force
+            assert forced.src == "HEAD"
+            assert forced.dst == "refs/heads/main"
+        }
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    match parse_push_refspec(":refs/heads/old", false) {
+        .Some(deleted) => {
+            assert deleted.delete
+            assert deleted.src == ""
+            assert deleted.dst == "refs/heads/old"
+        }
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    assert parse_push_refspec("src:", false) is .None
+    assert parse_push_refspec("-bad", false) is .None
+}

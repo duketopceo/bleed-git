@@ -48,7 +48,7 @@ fn v2_empty_request() -> V2Request {
     }
 }
 
-fn v2_read_request(mut io: PktIo) -> Option<V2Request> needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+fn v2_read_request(mut io: PktIo) -> Option<V2Request> needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     let req = v2_empty_request()
     let in_args = false
     let saw_any = false
@@ -121,7 +121,7 @@ fn v2_error_bytes(message: str) -> Vec<u8> {
     git_core.protocol_error_packet(message)
 }
 
-fn v2_write_error(mut io: PktIo, message: str) -> () needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+fn v2_write_error(mut io: PktIo, message: str) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     pktio_write_bytes(mut io, v2_error_bytes(message))?
     pktio_write_bytes(mut io, v2_flush_bytes())?
 }

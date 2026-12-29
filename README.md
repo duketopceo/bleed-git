@@ -5,14 +5,24 @@ built with Blood 0.0.23 and no FFI, shims, or shelling out.
 
 ## Status
 
-U10 implements git:// protocol v2 transport, fetch, clone, fetch-pack, ls-remote, upload-pack, and daemon.
+U11 implements local and smart HTTP push, `receive-pack`, `send-pack`, `http-backend`, `update-server-info`, and `url-parse`.
+
+- `push` updates local bare repositories and smart HTTP remotes with refspecs, forced updates, deletions, `--tags`, fast-forward checks, `report-status`, tracking reflogs, and non-bare checked-out branch refusal.
+- Smart HTTP supports protocol v2 `info/refs`, upload-pack fetch, receive-pack push, Basic auth, gzip, and chunked decoding. Blood clients clone, fetch, push, and `ls-remote` against stock `http-backend`; stock clients clone, fetch, and push against the Blood `http-backend`.
+- Compressed sideband fetch responses are compacted in memory before pack installation, avoiding extra file and buffer copies.
+- `update-server-info` writes refs with peeled annotated tags and `objects/info/packs`; `url-parse` extracts normalized URL and SCP components.
+- HTTPS refuses by default with an explicit error because Blood std lacks TLS and certificate verification. This is recorded in `docs/blood-gaps.md` under KTD15.
+- Known U11 limits: smart HTTP protocol v2 only, no receive-pack sideband or atomic push, and received packs always install through the pack indexer instead of loose unpacking.
+- `push_one_commit_bare`, `clone_http_local`, and `push_http_local` pass functional parity and the strict wall-time and peak-RSS gate against stock. See `bench/results/u11-push-blood.json` and `bench/results/u11-http-blood.json`.
+
+U10 remains in place: git:// protocol v2 transport, fetch, clone, fetch-pack, ls-remote, upload-pack, and daemon.
 
 - `clone git://host/path` and `fetch` speak protocol v2 to stock daemons and to the Blood daemon. Pack data streams to a temporary file and installs through the lean indexer.
 - `fetch` writes remote-tracking refs, tags, `FETCH_HEAD`, and reflogs like stock. Empty remote clones leave an unborn HEAD.
 - `fetch-pack` and `ls-remote` match stock plumbing output, including keep checksum lines, patterns, tags, symrefs, exit codes, and `--quiet`.
 - `upload-pack` and `daemon` serve stock Git clients. Unknown client capabilities are ignored; protocol v0/v1 requests receive a clean ERR message.
 - Stock `git fsck --strict` accepts packs fetched by Blood clients from stock daemons and packs fetched by stock clients from the Blood daemon.
-- Known U10 limits: `git://` only, protocol v2 only, IPv4 listener, sequential daemon sessions. HTTP(S) push and smart HTTP wait for U11.
+- Known U10 limits: `git://`, protocol v2 only, IPv4 listener, sequential daemon sessions.
 - `clone_git_daemon_medium` and `fetch_uptodate_daemon_medium` pass functional parity and the strict wall-time and peak-RSS gate against the stock baseline. See `bench/results/u10-blood.json`.
 
 U9 remains in place: pack writing, maintenance, integrity, and local pack clone.
@@ -73,8 +83,8 @@ peak-RSS gate against the stock baseline. See `bench/results/u4-blood.json`.
 The three U3 object cases remain recorded in `bench/results/u3-blood.json`.
 
 U1 and U2 remain in place: the benchmark harness, workspace, global option
-parsing, help, version, and error contract. Commands outside U7 exit 129 as
-unimplemented. See `docs/parity/command-matrix.md` and
+parsing, help, version, and error contract. Commands outside the shipped units
+exit 129 as unimplemented. See `docs/parity/command-matrix.md` and
 `docs/plans/2026-12-29-001-feat-git-in-blood-plan.md`.
 
 ## Build

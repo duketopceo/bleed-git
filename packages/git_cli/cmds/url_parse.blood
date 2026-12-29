@@ -1,0 +1,200 @@
+namespace git_cli
+
+struct ParsedUrlParts {
+    scheme: str,
+    host: str,
+    port: str,
+    path: str,
+    user: str,
+    password: str,
+}
+
+fn url_parse_component_valid(name: str) -> bool {
+    name == "scheme" || name == "host" || name == "port" || name == "path" || name == "user" || name == "password"
+}
+
+fn url_parse_scp_parts(raw: str) -> Option<ParsedUrlParts> {
+    if raw.contains("://") {
+        return Option.None
+    }
+    let colon = match std.text.find_sub_in(raw, 0u64, raw.len(), ":") {
+        .Some(pos) => pos,
+        .None => return Option.None,
+    }
+    let prefix = raw[0..colon].clone()
+    if prefix.len() == 0u64 || prefix.contains("/") {
+        return Option.None
+    }
+    let user = ""
+    let host = prefix.clone()
+    let at = std.text.find_sub_in(prefix.clone(), 0u64, prefix.len(), "@")
+    match at {
+        .Some(pos) => {
+            user = prefix[0..pos].clone()
+            host = prefix[pos + 1u64..prefix.len()].clone()
+        }
+        .None => (),
+    }
+    if host.len() == 0u64 || host.contains("/") {
+        return Option.None
+    }
+    let tail = raw[colon + 1u64..raw.len()].clone()
+    let path = if tail.starts_with("~") {
+        tail.clone()
+    } else if tail.starts_with("/") {
+        std.path.normalize(tail.clone())
+    } else {
+        std.path.normalize("/${tail}")
+    }
+    .Some(ParsedUrlParts {
+        scheme: "ssh".clone(),
+        host: host,
+        port: "".clone(),
+        path: path,
+        user: user,
+        password: "".clone(),
+    })
+}
+
+fn url_parse_http_parts(raw: str) -> Option<ParsedUrlParts> {
+    let parsed = try {
+        std.url.parse(raw.clone())?
+    } catch {
+        std.Malformed { .. } => return Option.None
+    }
+    if parsed.scheme.len() == 0u64 {
+        return Option.None
+    }
+    let userinfo = parsed.userinfo.clone()
+    let user = userinfo.clone()
+    let password = ""
+    if userinfo.contains(":") {
+        let idx = match std.text.find_sub_in(userinfo, 0u64, userinfo.len(), ":") {
+            .Some(pos) => pos,
+            .None => 0u64,
+        }
+        user = userinfo[0..idx].clone()
+        password = userinfo[idx + 1u64..userinfo.len()].clone()
+    }
+    let host_raw = parsed.host.clone()
+    let host = if host_raw.contains(":") && !host_raw.starts_with("[") {
+        "[${host_raw}]"
+    } else if host_raw.len() == 0u64 && parsed.scheme == "file" {
+        "".clone()
+    } else {
+        host_raw.clone()
+    }
+    let port = match parsed.port {
+        .Some(value) => "${value}",
+        .None => "".clone(),
+    }
+    .Some(ParsedUrlParts {
+        scheme: parsed.scheme.clone(),
+        host: host,
+        port: port,
+        path: parsed.path.clone(),
+        user: user,
+        password: password,
+    })
+}
+
+fn url_parse_component(parts: ParsedUrlParts, component: str) -> str {
+    if component == "scheme" { return parts.scheme.clone() }
+    if component == "host" { return parts.host.clone() }
+    if component == "port" { return parts.port.clone() }
+    if component == "path" { return parts.path.clone() }
+    if component == "user" { return parts.user.clone() }
+    if component == "password" { return parts.password.clone() }
+    "".clone()
+}
+
+pub fn run_url_parse(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
+    let component = ""
+    let has_component = false
+    let urls: Vec<str> = []
+    let args = opts.command_args.clone()
+    let i = 0u64
+    let end_opts = false
+    while i < args.len() {
+        let arg = args[i].clone()
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && (arg == "-c" || arg == "--component") {
+            i = i + 1u64
+            if i >= args.len() {
+                write_stderr("error: option `component' requires a value\n")
+                return 129
+            }
+            component = args[i].clone()
+            has_component = true
+        } else if !end_opts && arg.starts_with("--component=") {
+            component = arg[12..arg.len()].clone()
+            has_component = true
+        } else if !end_opts && arg.starts_with("-c") && arg.len() > 2u64 {
+            component = arg[2..arg.len()].clone()
+            has_component = true
+        } else if !end_opts && arg.starts_with("-") {
+            write_stderr("error: unknown option `${arg}'\n")
+            return 129
+        } else {
+            urls.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    if urls.len() == 0u64 {
+        write_stderr("usage: git url-parse [-c <component>] [--] <url>...\n\n    -c, --[no-]component <component>\n                          which URL component to extract\n")
+        return 129
+    }
+    if has_component && !url_parse_component_valid(component.clone()) {
+        write_stderr("fatal: invalid git URL component '${component}'\n")
+        return 128
+    }
+    for raw in urls.clone() {
+        let parts: Option<ParsedUrlParts> = match url_parse_scp_parts(raw.clone()) {
+            .Some(value) => .Some(value.clone()),
+            .None => match url_parse_http_parts(raw.clone()) {
+                .Some(value) => .Some(value.clone()),
+                .None => Option.None,
+            },
+        }
+        match parts {
+            .Some(value) => {
+                if has_component {
+                    let text = url_parse_component(value.clone(), component.clone())
+                    write_stdout("${text}\n")
+                }
+            }
+            .None => {
+                if raw.starts_with("/") {
+                    write_stderr("fatal: '${raw}' is not a URL; if you meant a local repository, use 'file://${raw}'\n")
+                } else {
+                    write_stderr("fatal: '${raw}' is not a URL; if you meant a local repository, use a 'file://' URL with an absolute path\n")
+                }
+                return 128
+            }
+        }
+    }
+    0
+}
+
+test "url parse scp form normalizes paths and keeps tilde" {
+    let scp = match url_parse_scp_parts("git@example.com:repo.git") {
+        .Some(value) => value,
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    assert scp.scheme == "ssh"
+    assert scp.host == "example.com"
+    assert scp.user == "git"
+    assert scp.path == "/repo.git"
+    let nested = match url_parse_scp_parts("host:a/../b") {
+        .Some(value) => value,
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    assert nested.path == "/b"
+    let tilde = match url_parse_scp_parts("user@host:~u/x") {
+        .Some(value) => value,
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    assert tilde.path == "~u/x"
+    assert url_parse_scp_parts("a/b:c") is .None
+}

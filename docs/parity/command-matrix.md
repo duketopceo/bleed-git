@@ -2,7 +2,7 @@
 
 Stock Git 2.56.1 parity target: 149 builtins plus `submodule`, `daemon`, and `http-backend` (152 names).
 
-Status reflects the current committed unit (U10). Unimplemented commands and flags exit 129.
+Status reflects the current committed unit (U11). Unimplemented commands and flags exit 129.
 
 ## Summary
 
@@ -30,7 +30,7 @@ Status reflects the current committed unit (U10). Unimplemented commands and fla
 | `cherry` | Deferred | Deferred; exits 129. |
 | `cherry-pick` | Deferred | Deferred; exits 129. |
 | `clean` | Implemented | Implemented in U6 with `-n`/`--dry-run`, `-f`/`--force`, `-d`, `-x`, `-X`, `-q`/`--quiet`, and pathspecs. Refuses without `-f` under default `clean.requireForce`. |
-| `clone` | Implemented | Local hardlink/copy and `--bare` in U7; `--no-local` in U9; `git://` protocol v2 clone in U10. |
+| `clone` | Implemented | Local hardlink/copy and `--bare` in U7; `--no-local` in U9; `git://` and smart HTTP protocol v2 clone in U10 and U11. HTTPS refuses with a recorded gap. |
 | `column` | Deferred | Deferred; exits 129. |
 | `commit` | Implemented | Implemented in U7 with `-m`, `-F`, `-a`, `--allow-empty`, `--allow-empty-message`, `--amend`, `--author`, `--date`, and `-q`. Nothing-to-commit exits 1 with stock output; hooks and editor flows wait for U15. |
 | `commit-graph` | Deferred | Deferred; exits 129. |
@@ -52,7 +52,7 @@ Status reflects the current committed unit (U10). Unimplemented commands and fla
 | `difftool` | Deferred | Deferred; exits 129. |
 | `fast-export` | Deferred | Deferred; exits 129. |
 | `fast-import` | Deferred | Deferred; exits 129. |
-| `fetch` | Implemented | Implemented in U10 over `git://` protocol v2; writes remote-tracking refs, tags, `FETCH_HEAD`, and reflogs. |
+| `fetch` | Implemented | Implemented over `git://` in U10 and smart HTTP protocol v2 in U11; writes remote-tracking refs, tags, `FETCH_HEAD`, and reflogs. HTTPS refuses with a recorded gap. |
 | `fetch-pack` | Implemented | Implemented in U10 over `git://` protocol v2 with `--all`, `--stdin`, `--keep`, `--quiet`, and `--thin` accepted. |
 | `fmt-merge-msg` | Deferred | Deferred; exits 129. |
 | `for-each-ref` | Implemented | Implemented in U4 for the baseline atoms, `--format`, `--count`, `--sort`, and patterns. Escaping and case-folding modes are deferred. |
@@ -69,7 +69,7 @@ Status reflects the current committed unit (U10). Unimplemented commands and fla
 | `help` | Deferred | Deferred; exits 129. |
 | `history` | Deferred | Deferred; exits 129. |
 | `hook` | Deferred | Deferred; exits 129. |
-| `http-backend` | Deferred | Deferred; exits 129. |
+| `http-backend` | Implemented | Implemented in U11 as a CGI-compatible smart HTTP backend for protocol v2 upload-pack and receive-pack, gzip requests, export policy, and receive-pack authorization. Protocol v0/v1 is not served. |
 | `index-pack` | Implemented | Implemented in U8 with `--stdin`, `--fix-thin`, `--keep`, `-o`, and `-v`. `--rev-index` and `--no-rev-index` are deferred; exits 129. |
 | `init` | Implemented | Implemented in U4 with `-b`/`--initial-branch`, `--bare`, `--shared`, and `-q`/`--quiet`. Hook samples are deferred to U15. |
 | `init-db` | Implemented | Implemented in U4 as an alias of `init`. |
@@ -77,7 +77,7 @@ Status reflects the current committed unit (U10). Unimplemented commands and fla
 | `last-modified` | Deferred | Deferred; exits 129. |
 | `log` | Implemented | Implemented in U7 with default, `--oneline`, `--format`, `--all`, `-n`, `--reverse`, and pathspec limiting. `--graph` waits for U16. |
 | `ls-files` | Implemented | Implemented in U5 with `-s`/`--stage`, `-z`, `--cached`, `--full-name`, and path specs. |
-| `ls-remote` | Implemented | Implemented in U10 over `git://` protocol v2 with `--heads`, `--tags`, `--refs`, `--symref`, `--quiet`, `--exit-code`, and patterns. |
+| `ls-remote` | Implemented | Implemented over `git://` protocol v2 and smart HTTP in U10 and U11 with `--heads`, `--tags`, `--refs`, `--symref`, `--quiet`, `--exit-code`, and patterns. HTTPS refuses with a recorded gap. |
 | `ls-tree` | Implemented | Implemented in U5 with `-r`, `-t`, `-d`, `-z`, `--name-only`, and `--long` for loose objects. |
 | `mailinfo` | Deferred | Deferred; exits 129. |
 | `mailsplit` | Deferred | Deferred; exits 129. |
@@ -106,11 +106,11 @@ Status reflects the current committed unit (U10). Unimplemented commands and fla
 | `prune` | Implemented | Implemented in U9 with `-n`/`--dry-run`, `-v`/`--verbose`, and `--expire[=now|never]`. |
 | `prune-packed` | Implemented | Implemented in U9 with `-n`/`--dry-run` and `-q`/`--quiet`. |
 | `pull` | Deferred | Deferred; exits 129. |
-| `push` | Deferred | Deferred; exits 129. |
+| `push` | Implemented | Implemented in U11 for local paths and smart HTTP protocol v2 with refspecs, `+`, `--force`, `--delete`, `--tags`, report-status, tracking reflogs, and non-bare checked-out branch refusal. HTTPS refuses with a recorded gap. |
 | `range-diff` | Deferred | Deferred; exits 129. |
 | `read-tree` | Implemented | Implemented in U5 for a single tree-ish. |
 | `rebase` | Deferred | Deferred; exits 129. |
-| `receive-pack` | Deferred | Deferred; exits 129. |
+| `receive-pack` | Implemented | Implemented in U11 for `--advertise-refs`, `--stateless-rpc`, report-status, delete-refs, ofs-delta, and pack installation. Sideband progress and atomic push are deferred. |
 | `reflog` | Implemented | Implemented in U7 for show, `--format`, `-n`, `exists`, and expire/delete. |
 | `refs` | Deferred | Deferred; exits 129. |
 | `remote` | Deferred | Deferred; exits 129. |
@@ -127,7 +127,7 @@ Status reflects the current committed unit (U10). Unimplemented commands and fla
 | `rev-parse` | Implemented | Implemented in U4 for repository info flags, refs, abbreviated OIDs, `--verify`, `--short`, `--abbrev-ref`, `--symbolic`, and `--symbolic-full-name`. U7 adds revision operators including `~N`, `^N`, `^{type}`, `^{}`, ranges, and `:path`. |
 | `revert` | Deferred | Deferred; exits 129. |
 | `rm` | Implemented | Implemented in U6 with `-r`/`--recursive`, `-f`/`--force`, `--cached`, `-n`/`--dry-run`, `-q`/`--quiet`, `--ignore-unmatch`, and pathspecs. Modified files require `-f`. |
-| `send-pack` | Deferred | Deferred; exits 129. |
+| `send-pack` | Implemented | Implemented in U11 as the stdio push client wrapper with `--stdin`; signed-push options are accepted without signing. |
 | `shortlog` | Deferred | Deferred; exits 129. |
 | `show` | Implemented | Implemented in U7 for commits, tags, trees, and blobs. |
 | `show-branch` | Implemented | Implemented in U7 for baseline branch summaries. |
@@ -147,11 +147,11 @@ Status reflects the current committed unit (U10). Unimplemented commands and fla
 | `unpack-objects` | Implemented | Implemented in U8 with `-n` and normal unpacking. |
 | `update-index` | Implemented | Implemented in U5 with `--add`, `--remove`, `--cacheinfo`, `--index-info`, `--refresh`, `--chmod`, and `-q`. |
 | `update-ref` | Implemented | Implemented in U4 with `-d`, `-m`, `--no-deref`, `--create-reflog`, `--stdin`, and `-z`. |
-| `update-server-info` | Deferred | Deferred; exits 129. |
+| `update-server-info` | Implemented | Implemented in U11 for `info/refs` with peeled annotated tags and `objects/info/packs`. |
 | `upload-archive` | Deferred | Deferred; exits 129. |
 | `upload-archive--writer` | Deferred | Deferred; exits 129. |
 | `upload-pack` | Implemented | Implemented in U10 for protocol v2 stdio, `--advertise-refs`, and `--stateless-rpc`; protocol v0/v1 requests return a clean error. |
-| `url-parse` | Deferred | Deferred; exits 129. |
+| `url-parse` | Implemented | Implemented in U11 for URL and SCP-like inputs with scheme, host, port, path, user, and password components. |
 | `var` | Implemented | Implemented in U4 for `-l` and the baseline variables including `GIT_DEFAULT_BRANCH`. |
 | `verify-commit` | Implemented | Implemented in U7 commit and tree checks. |
 | `verify-pack` | Implemented | Implemented in U8 with `-v`/`--verbose`, `-s`/`--stat-only`, and corrupt-input rejection. |
@@ -295,3 +295,16 @@ Status reflects the current committed unit (U10). Unimplemented commands and fla
 | `ls-remote` | `--heads`, `--tags`, `--refs`, `--symref`, `--quiet`, `--exit-code`, patterns | Implemented. `--quiet` still prints refs to stdout, matching stock. |
 | `daemon` | `--listen`, `--port`, `--base-path`, `--export-all`, `--reuseaddr`, `--inetd`, `--verbose` | Implemented for protocol v2 git:// sessions. IPv4 listener; sequential sessions. |
 | Transport | protocol v2 capability negotiation | Implemented; unknown server capabilities are ignored and `ls-refs`/`fetch` are dispatched. |
+
+
+## U11 flag matrix
+
+| Command | Flag or form | Status |
+|---|---|---|
+| `push`, `send-pack` | local path and smart HTTP remotes, refspecs, `+`, `--force`, `--delete`, `--tags`, `--set-upstream`, `--all` forms | Implemented for the U11 baseline; `--stdin` in `send-pack`; signed-push options are accepted without signing. |
+| `push` | checked-out branch refusal, fast-forward policy, report-status `ok`/`ng`, tracking reflogs | Implemented. HTTPS refuses with a recorded gap in `docs/blood-gaps.md`. |
+| `receive-pack` | `--advertise-refs`, `--stateless-rpc`, report-status, delete-refs, ofs-delta | Implemented; sideband progress and atomic push are deferred. |
+| `http-backend` | CGI GET `info/refs`, POST `git-upload-pack`, POST `git-receive-pack`, gzip bodies, export and receive policy | Implemented for protocol v2; protocol v0/v1 is not served. |
+| `fetch`, `clone`, `ls-remote` | smart HTTP protocol v2 | Implemented; HTTPS refuses by default because Blood std lacks TLS and certificate verification. |
+| `update-server-info` | `info/refs`, peeled annotated tags, `objects/info/packs` | Implemented. |
+| `url-parse` | `-c`, `--component`, URL and SCP-like forms | Implemented with stock-normalized paths and comments. |

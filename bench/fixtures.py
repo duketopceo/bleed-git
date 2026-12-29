@@ -13,7 +13,11 @@ import re
 import shutil
 import socket
 import subprocess
+import threading
 import time
+import http.server
+import socketserver
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
@@ -305,6 +309,8 @@ class Context:
     _daemon_port: int = field(default=0, init=False, repr=False)
     _daemon_proc: subprocess.Popen[bytes] | None = field(default=None, init=False, repr=False)
     _push_counter: int = field(default=0, init=False, repr=False)
+    _http_server: object | None = field(default=None, init=False, repr=False)
+    _http_root: Path | None = field(default=None, init=False, repr=False)
 
     def ensure_work(self) -> None:
         self.work.mkdir(parents=True, exist_ok=True)
@@ -497,7 +503,101 @@ class Context:
             raise RuntimeError("daemon exited before serving")
         return f"git://127.0.0.1:{self._daemon_port}/medium.git"
 
+
+    def ensure_http_root(self) -> Path:
+        if self._http_root is None:
+            self.ensure_work()
+            root = fresh(self.work / "http-repos")
+            root.mkdir(parents=True)
+            bare = root / "medium.git"
+            self.ensure_work()
+            shutil.copytree(self.fixtures.medium_bare(), bare)
+            run([self.reference_git, "config", "http.receivepack", "true"], cwd=bare)
+            self._http_root = root
+        return self._http_root
+
+    def ensure_http_url(self) -> str:
+        if self._http_server is None:
+            root = self.ensure_http_root()
+            binary = self.server_binary
+            env_base = dict(ENV)
+            env_base["GIT_PROJECT_ROOT"] = str(root)
+            env_base["GIT_HTTP_EXPORT_ALL"] = "1"
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, format: str, *args: object) -> None:
+                    return
+                def _cgi(self, method: str, body: bytes) -> None:
+                    parsed = urlsplit(self.path)
+                    cenv = dict(env_base)
+                    cenv.update({
+                        "REQUEST_METHOD": method,
+                        "PATH_INFO": parsed.path,
+                        "QUERY_STRING": parsed.query,
+                        "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                        "CONTENT_LENGTH": str(len(body)),
+                        "REMOTE_ADDR": "127.0.0.1",
+                        "REMOTE_USER": "bench",
+                    })
+                    proto = self.headers.get("Git-Protocol")
+                    if proto:
+                        cenv["HTTP_GIT_PROTOCOL"] = proto
+                    enc = self.headers.get("Content-Encoding")
+                    if enc:
+                        cenv["HTTP_CONTENT_ENCODING"] = enc
+                    proc = subprocess.run(
+                        [binary, "http-backend"],
+                        input=body,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        env=cenv,
+                    )
+                    data = proc.stdout
+                    head, sep, rest = data.partition(b"\r\n\r\n")
+                    if not sep:
+                        self.send_response(500)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    status = 200
+                    headers: list[tuple[str, str]] = []
+                    for line in head.split(b"\r\n"):
+                        if b":" not in line:
+                            continue
+                        key, _, value = line.partition(b":")
+                        ks = key.decode(errors="replace").strip()
+                        vs = value.decode(errors="replace").strip()
+                        if ks.lower() == "status":
+                            status = int(vs.split()[0])
+                        else:
+                            headers.append((ks, vs))
+                    self.send_response(status)
+                    for key, value in headers:
+                        self.send_header(key, value)
+                    self.send_header("Content-Length", str(len(rest)))
+                    self.end_headers()
+                    self.wfile.write(rest)
+                def do_GET(self) -> None:
+                    self._cgi("GET", b"")
+                def do_POST(self) -> None:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    self._cgi("POST", self.rfile.read(length))
+            class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+                daemon_threads = True
+            srv = Server(("127.0.0.1", 0), Handler)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self._http_server = srv
+        port = self._http_server.server_address[1]
+        return f"http://127.0.0.1:{port}/medium.git"
+
     def cleanup(self) -> None:
+        srv = self._http_server
+        if srv is not None:
+            self._http_server = None
+            try:
+                srv.shutdown()
+                srv.server_close()
+            except Exception:
+                pass
         proc = self._daemon_proc
         if proc is None:
             return

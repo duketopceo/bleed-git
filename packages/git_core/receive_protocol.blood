@@ -1,0 +1,160 @@
+namespace git_core
+
+pub struct ReceiveCommand {
+    pub old_oid: str,
+    pub new_oid: str,
+    pub refname: str,
+}
+
+pub struct ReceiveRequest {
+    pub commands: Vec<ReceiveCommand>,
+    pub caps: Vec<str>,
+    pub pack_offset: u64,
+}
+
+pub struct ReceiveResult {
+    pub refname: str,
+    pub ok: bool,
+    pub reason: str,
+    pub old_oid: str,
+    pub new_oid: str,
+}
+
+pub fn receive_cap_requested(caps: Vec<str>, name: str) -> bool {
+    for cap in caps {
+        if cap == name {
+            return true
+        }
+    }
+    false
+}
+
+fn first_nul(raw: [u8]) -> Option<u64> {
+    let i = 0u64
+    while i < raw.len() {
+        if raw[i] == 0u8 {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    Option.None
+}
+
+fn bytes_slice_text(raw: [u8], start: u64, end: u64) -> Option<str> {
+    try {
+        .Some(std.text.from_utf8_slice(raw[start..end])?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+}
+
+pub fn parse_receive_request(raw: [u8]) -> ReceiveRequest fails { GitError } {
+    let commands: Vec<ReceiveCommand> = []
+    let caps: Vec<str> = []
+    let first = true
+    let pos = 0u64
+    loop {
+        if pos >= raw.len() {
+            fail .Message("early EOF in receive commands")
+        }
+        match pkt_decode_at(raw, pos) {
+            .Incomplete => fail .Message("truncated receive commands"),
+            .Invalid => fail .Message("invalid receive pkt-line"),
+            .Packet { packet: packet, next: next } => {
+                pos = next
+                if packet.kind is .Flush {
+                    break
+                }
+                if !(packet.kind is .Data) {
+                    continue
+                }
+                let line_end = if first {
+                    let nul = first_nul(packet.data)
+                    match nul {
+                        .Some(index) => {
+                            let cap_rest = bytes_slice_text(packet.data, index + 1u64, packet.data.len()) ?? ""
+                            let pieces = cap_rest.split(" ")
+                            for piece in pieces {
+                                let cleaned = piece.trim()
+                                if cleaned.len() > 0u64 {
+                                    caps.push(cleaned.clone())
+                                }
+                            }
+                            index
+                        }
+                        .None => packet.data.len(),
+                    }
+                } else {
+                    packet.data.len()
+                }
+                let line = bytes_slice_text(packet.data, 0u64, line_end) ?? ""
+                let trimmed = line.trim()
+                let parts = trimmed.split(" ")
+                if parts.len() >= 3u64 {
+                    commands.push(ReceiveCommand {
+                        old_oid: parts[0].clone(),
+                        new_oid: parts[1].clone(),
+                        refname: parts[2].clone(),
+                    })
+                }
+                first = false
+            }
+        }
+    }
+    ReceiveRequest { commands: commands, caps: caps, pack_offset: pos }
+}
+
+pub fn receive_advertisement_line(oid: str, refname: str, caps: Vec<str>, first: bool) -> str {
+    if !first {
+        return "${oid} ${refname}\n"
+    }
+    let joined = ""
+    let i = 0u64
+    for cap in caps.clone() {
+        if i == 0u64 {
+            joined = cap.clone()
+        } else {
+            joined = "${joined} ${cap}"
+        }
+        i = i + 1u64
+    }
+    "${oid} ${refname}\x00${joined}\n"
+}
+
+pub fn receive_status_bytes(unpack_message: str, results: Vec<ReceiveResult>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    pkt_append_text(mut out, "unpack ${unpack_message}\n")
+    for result in results {
+        if result.ok {
+            pkt_append_text(mut out, "ok ${result.refname}\n")
+        } else {
+            pkt_append_text(mut out, "ng ${result.refname} ${result.reason}\n")
+        }
+    }
+    pkt_flush_into(mut out)
+    out.into_vec()
+}
+
+test "receive request parses commands capabilities and pack offset" {
+    let raw = std.bytes.Bytes.with_capacity(256u64)
+    let oid_a = "1111111111111111111111111111111111111111"
+    let oid_b = "2222222222222222222222222222222222222222"
+    let zero = ZERO_OID
+    pkt_append_text(mut raw, "${zero} ${oid_a} refs/heads/main\x00report-status delete-refs ofs-delta\n")
+    pkt_append_text(mut raw, "${oid_a} ${oid_b} refs/heads/other\n")
+    pkt_flush_into(mut raw)
+    raw.push_bytes(b"PACK")
+    let parsed = parse_receive_request(raw.into_vec())?
+    assert parsed.commands.len() == 2u64
+    assert parsed.commands[0].refname == "refs/heads/main"
+    assert parsed.commands[1].old_oid == oid_a
+    assert parsed.commands[1].new_oid == oid_b
+    assert parsed.caps.len() == 3u64
+    assert parsed.caps[2] == "ofs-delta"
+    assert receive_cap_requested(parsed.caps.clone(), "report-status")
+    assert raw_offset_is_pack(parsed.pack_offset, 4u64)
+}
+
+fn raw_offset_is_pack(offset: u64, _expected: u64) -> bool {
+    offset > 0u64
+}

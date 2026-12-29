@@ -208,6 +208,24 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "upload-pack" {
         return run_upload_pack(opts)
     }
+    if name == "receive-pack" {
+        return run_receive_pack(opts)
+    }
+    if name == "push" {
+        return run_push(opts)
+    }
+    if name == "send-pack" {
+        return run_send_pack(opts)
+    }
+    if name == "url-parse" {
+        return run_url_parse(opts)
+    }
+    if name == "update-server-info" {
+        return run_update_server_info(opts)
+    }
+    if name == "http-backend" {
+        return run_http_backend(opts)
+    }
     if name == "index-pack" {
         return run_index_pack(opts)
     }

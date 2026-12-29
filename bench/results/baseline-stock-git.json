@@ -208,6 +208,32 @@
         35.92
       ],
       "peak_rss_mib": 8.2
+    },
+    "clone_http_local": {
+      "median_ms": 556.12,
+      "min_ms": 541.31,
+      "max_ms": 568.47,
+      "runs_ms": [
+        541.31,
+        556.02,
+        556.12,
+        567.77,
+        568.47
+      ],
+      "peak_rss_mib": 17.8
+    },
+    "push_http_local": {
+      "median_ms": 161.29,
+      "min_ms": 157.08,
+      "max_ms": 164.66,
+      "runs_ms": [
+        157.08,
+        160.43,
+        161.29,
+        162.48,
+        164.66
+      ],
+      "peak_rss_mib": 9.2
     }
   }
 }

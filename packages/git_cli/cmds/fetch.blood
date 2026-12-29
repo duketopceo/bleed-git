@@ -95,9 +95,44 @@ fn fetch_install_pack_temp(git_dir: str, temp_path: str, temp_bytes: u64, quiet:
         git_core.GitError.Message(text) => fail CliError.Fatal("fatal: could not encode pack index: ${text}\n")
     }
     pack_fs_write_atomic(idx_path, encoded)?
-    if !quiet {
-        write_stderr("Pack installed (${summary.count} objects)\n")
+    (summary.count, checksum)
+}
+
+fn fetch_install_pack_view(git_dir: str, temp_path: str, raw: [u8], quiet: bool) -> (u64, str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    if raw.len() < 32u64 || raw[0] != 80u8 || raw[1] != 65u8 || raw[2] != 67u8 || raw[3] != 75u8 {
+        let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+        fail CliError.Fatal("fatal: remote sent an invalid packfile signature\n")
     }
+    let summary = try {
+        git_core.index_pack_summary(raw, Option.Some(git_dir.clone()))?
+    } catch {
+        git_core.GitError.Message(text) => {
+            let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+            fail CliError.Fatal("fatal: remote pack is corrupt: ${text}\n")
+        }
+    }
+    let checksum = summary.pack_checksum.clone()
+    let pack_dir = std.path.join(std.path.join(git_dir.clone(), "objects"), "pack")
+    let pack_path = std.path.join(pack_dir.clone(), "pack-${checksum}.pack")
+    let idx_path = std.path.join(pack_dir, "pack-${checksum}.idx")
+    if pack_fs_exists(pack_path.clone()) {
+        let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+    } else {
+        try {
+            std.sys.Fs.rename(temp_path.clone(), pack_path)?;
+        } catch {
+            std.sys.IoError { .. } => {
+                let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+                fail CliError.Fatal("fatal: could not store received packfile\n");
+            }
+        }
+    }
+    let encoded = try {
+        git_core.encode_pack_index(checksum, summary.entries)?
+    } catch {
+        git_core.GitError.Message(text) => fail CliError.Fatal("fatal: could not encode pack index: ${text}\n")
+    }
+    pack_fs_write_atomic(idx_path, encoded)?;
     (summary.count, checksum)
 }
 
@@ -110,6 +145,21 @@ fn fetch_receive_install_pack(mut io: PktIo, git_dir: str, quiet: bool) -> (u64,
     }
     let seed = std.sys.Fs.temp_seed(std.path.join(pack_dir.clone(), "pack-recv"))
     let temp_path = std.path.join(pack_dir, "tmp_pack_${seed.0}_${seed.1}")
+    if io.is_http && io.fd < 0i32 {
+        let pack_bytes = try {
+            v2_receive_pack_compact(mut io, quiet)?
+        } catch { err => fail net_cli_error(err) }
+        let out_fd = try {
+            std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp_path.clone()), .ReadWriteCreateNew, 438u32)?
+        } catch { std.sys.IoError { .. } => fail CliError.Fatal("fatal: could not create temporary pack file\n") }
+        try {
+            std.sys.Fs.write_all(out_fd, io.buf.view_of())?
+        } catch { std.sys.IoError { .. } => { std.sys.Fs.close_quiet(move out_fd); fail CliError.Fatal("fatal: could not write temporary pack file\n") } }
+        std.sys.Fs.close_quiet(move out_fd)
+        let installed = fetch_install_pack_view(git_dir, temp_path, io.buf.view_of(), quiet)?
+        io.buf.clear()
+        return (installed.0, pack_bytes, installed.1)
+    }
     let temp_bytes = try {
         v2_receive_pack_to_file(mut io, quiet, temp_path.clone())?
     } catch {
@@ -121,6 +171,7 @@ fn fetch_receive_install_pack(mut io: PktIo, git_dir: str, quiet: bool) -> (u64,
     let installed = fetch_install_pack_temp(git_dir, temp_path, temp_bytes, quiet)?
     (installed.0, temp_bytes, installed.1)
 }
+
 
 pub fn clone_write_remote_config(git_dir: str, url_raw: str, branch: str) needs { std.sys.Fs } fails { CliError } {
     let cfg = try {
@@ -403,31 +454,62 @@ pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     }
     let remote_name = mut_remote
     let url_raw = mut_url
-    if !is_git_url(url_raw.clone()) {
-        if url_raw.starts_with("http://") || url_raw.starts_with("https://") {
-            write_stderr("fatal: smart HTTP transport is not implemented in this build\n")
-            return 128
-        }
+    let is_http = url_raw.starts_with("http://") || url_raw.starts_with("https://")
+    if !is_git_url(url_raw.clone()) && !is_http {
         write_stderr("fatal: unsupported transport for '${url_raw}'\n")
         return 128
     }
-    let url = try { parse_git_url(url_raw.clone())? } catch { err => {
-        write_stderr("fatal: invalid git:// URL '${url_raw}': ${match err { UrlError.Message(text) => text.clone() }}\n")
-        return 128
-    } }
     let merge_ref: Option<str> = match current_branch.clone() {
         .Some(branch) => git_core.config_get(cfg.clone(), "branch.${branch}.merge"),
         .None => Option.None,
     }
-    let mut_io = try { net_connect(url.clone())? } catch { err => {
-        write_stderr("fatal: could not connect to ${url_raw}: ${match err { NetError.Message(text) => text.clone(), NetError.Eof => "eof", NetError.Protocol(t) => t.clone() }}\n")
-        return 128
-    } }
-    let caps = try { v2_handshake(mut mut_io, url.clone())? } catch { err => {
-        pktio_close_conn(mut mut_io)
-        write_stderr("fatal: remote protocol handshake failed: ${match err { NetError.Message(text) => text.clone(), NetError.Eof => "eof", NetError.Protocol(t) => t.clone() }}\n")
-        return 128
-    } }
+    let mut_io_opt: Option<PktIo> = Option.None
+    let connect_error = ""
+    if is_http {
+        let opened: Option<PktIo> = try {
+            let io = pktio_http_open(url_raw.clone())?
+            Option.Some(io)
+        } catch {
+            NetError.Message(text) => { connect_error = text.clone(); Option.None }
+            NetError.Eof => { connect_error = "eof".clone(); Option.None }
+            NetError.Protocol(text) => { connect_error = text.clone(); Option.None }
+        }
+        mut_io_opt = opened
+    } else {
+        let url = try { parse_git_url(url_raw.clone())? } catch { err => {
+            write_stderr("fatal: invalid git:// URL '${url_raw}': ${match err { UrlError.Message(text) => text.clone() }}\n")
+            return 128
+        } }
+        let opened: Option<PktIo> = try {
+            let io = net_connect(url.clone())?
+            Option.Some(io)
+        } catch {
+            NetError.Message(text) => { connect_error = text.clone(); Option.None }
+            NetError.Eof => { connect_error = "eof".clone(); Option.None }
+            NetError.Protocol(text) => { connect_error = text.clone(); Option.None }
+        }
+        mut_io_opt = opened
+    }
+    let mut_io = match mut_io_opt {
+        .Some(io) => io,
+        .None => {
+            write_stderr("fatal: could not connect to ${url_raw}: ${connect_error}\n")
+            return 128
+        }
+    }
+    let caps = try {
+        let c = if is_http {
+            v2_read_handshake(mut mut_io)?
+        } else {
+            let url2 = try { parse_git_url(url_raw.clone())? } catch { UrlError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+            v2_handshake(mut mut_io, url2.clone())?
+        }
+        c
+    } catch {
+        NetError.Message(text) => { pktio_close_conn(mut mut_io); write_stderr("fatal: remote protocol handshake failed: ${text}\n"); return 128 }
+        NetError.Eof => { pktio_close_conn(mut mut_io); write_stderr("fatal: remote protocol handshake failed: eof\n"); return 128 }
+        NetError.Protocol(text) => { pktio_close_conn(mut mut_io); write_stderr("fatal: remote protocol handshake failed: ${text}\n"); return 128 }
+    }
     let _ = caps
     let prefixes: Vec<str> = ["HEAD", "refs/heads/", "refs/tags/"]
     let refs = try { v2_ls_refs(mut mut_io, prefixes, true, true, true)? } catch { err => {

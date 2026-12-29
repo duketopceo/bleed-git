@@ -1,0 +1,66 @@
+namespace git_cli
+
+priv fn transport_args(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+priv fn transport_clear() needs { std.sys.Stdio.CaptureControl, std.sys.Net } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+}
+
+priv fn transport_env() needs { std.sys.Env.TestControl, std.sys.Net } {
+    std.sys.Env.Test.set("HOME", "/home/tester")
+    std.sys.Env.Test.set("USER", "tester")
+    std.sys.Env.Test.set("GIT_CONFIG_NOSYSTEM", "1")
+    std.sys.Env.Test.set("GIT_AUTHOR_NAME", "bench")
+    std.sys.Env.Test.set("GIT_AUTHOR_EMAIL", "bench@example.com")
+    std.sys.Env.Test.set("GIT_COMMITTER_NAME", "bench")
+    std.sys.Env.Test.set("GIT_COMMITTER_EMAIL", "bench@example.com")
+    std.sys.Env.Test.set("GIT_AUTHOR_DATE", "2026-01-01T00:00:00+0000")
+    std.sys.Env.Test.set("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+0000")
+}
+
+test "update-server-info lists peeled annotated tags and empty pack list" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        transport_env()
+        transport_clear()
+        assert run_in(transport_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        std.sys.Fs.write("/repo/a.txt", b"hello\n")?
+        transport_clear()
+        assert run_in(transport_args(["-C", "/repo", "add", "a.txt"]), "/work") == 0
+        transport_clear()
+        assert run_in(transport_args(["-C", "/repo", "commit", "-qm", "one"]), "/work") == 0
+        transport_clear()
+        assert run_in(transport_args(["-C", "/repo", "tag", "-a", "v1", "-m", "tag one"]), "/work") == 0
+        transport_clear()
+        assert run_in(transport_args(["-C", "/repo", "tag", "light"]), "/work") == 0
+        transport_clear()
+        assert run_in(transport_args(["-C", "/repo", "update-server-info"]), "/work") == 0
+        let refs = std.text.from_utf8_slice(std.sys.Fs.read("/repo/.git/info/refs")?)?
+        assert refs.contains("\trefs/tags/v1\n")
+        assert refs.contains("\trefs/tags/v1^{}\n")
+        assert refs.contains("\trefs/tags/light\n")
+        let packs = std.text.from_utf8_slice(std.sys.Fs.read("/repo/.git/objects/info/packs")?)?
+        assert packs == "\n"
+    }
+}
+
+test "url-parse command prints normalized components" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        transport_env()
+        transport_clear()
+        assert run_in(transport_args(["url-parse", "-c", "path", "git@example.com:repo.git"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "/repo.git\n"
+        transport_clear()
+        assert run_in(transport_args(["url-parse", "-c", "port", "https://example.com:8443/a.git"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "8443\n"
+        transport_clear()
+        assert run_in(transport_args(["url-parse", "-c", "path", "/local/path"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "fatal: '/local/path' is not a URL; if you meant a local repository, use 'file:///local/path'\n"
+    }
+}

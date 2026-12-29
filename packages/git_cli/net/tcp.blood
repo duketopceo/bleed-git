@@ -10,15 +10,58 @@ pub struct PktIo {
     pub fd: i32,
     pub is_stdio: bool,
     pub buf: std.bytes.Bytes,
+    pub is_memory: bool,
+    pub mem_out: Vec<u8>,
+    pub is_http: bool,
+    pub http_url: HttpUrl,
+    pub http_service: str,
 }
 
 pub fn pktio_connected(move fd: std.os.Fd) -> PktIo {
     let raw = std.os.into_raw(move fd)
-    PktIo { fd: raw, is_stdio: false, buf: std.bytes.Bytes.with_capacity(65536u64) }
+    PktIo { fd: raw, is_stdio: false, buf: std.bytes.Bytes.with_capacity(65536u64), is_memory: false, mem_out: [], is_http: false, http_url: http_url_empty(), http_service: "".clone() }
 }
 
 pub fn pktio_stdio() -> PktIo {
-    PktIo { fd: -1i32, is_stdio: true, buf: std.bytes.Bytes.with_capacity(65536u64) }
+    PktIo { fd: -1i32, is_stdio: true, buf: std.bytes.Bytes.with_capacity(65536u64), is_memory: false, mem_out: [], is_http: false, http_url: http_url_empty(), http_service: "".clone() }
+}
+
+pub fn pktio_memory(input: [u8]) -> PktIo {
+    let buf = std.bytes.Bytes.with_capacity(65536u64)
+    buf.push_bytes(input)
+    PktIo { fd: -1i32, is_stdio: false, buf: buf, is_memory: true, mem_out: [], is_http: false, http_url: http_url_empty(), http_service: "".clone() }
+}
+
+pub fn pktio_memory_output(mut io: PktIo) -> Vec<u8> {
+    io.mem_out.clone()
+}
+
+pub fn pktio_http_open(raw_url: str) -> PktIo needs { std.sys.Net, std.sys.Fs } fails { NetError } {
+    let url = try { parse_http_url(raw_url.clone())? } catch { HttpError.Message(text) => fail .Message(text.clone()) }
+    if url.scheme == "https" {
+        fail .Message("HTTPS is not supported in this build (TLS certificate verification is unavailable); refusing to connect without verification")
+    }
+    let resp = try { http_request("GET".clone(), url.clone(), "/info/refs?service=git-upload-pack".clone(), "".clone(), Option.Some("version=2".clone()), std.bytes.of_str(""))? } catch { HttpError.Message(text) => fail .Message(text.clone()) }
+    if resp.status != 200u64 {
+        fail .Message("remote HTTP server returned status ${resp.status} for /info/refs")
+    }
+    let body = resp.body
+    let body_view = body.view_of()
+    let has_service = http_find_bytes(body_view.clone(), 0u64, body_view.len(), std.bytes.of_str("# service="))
+    let skip = match has_service {
+        .Some(_) => match http_find_bytes(body_view, 0u64, body_view.len(), std.bytes.of_str("0000")) {
+            .Some(pos) => pos + 4u64,
+            .None => 0u64,
+        },
+        .None => 0u64,
+    }
+    let buf = std.bytes.Bytes.with_capacity(65536u64)
+    let idx = skip
+    while idx < body.len() {
+        buf.push_byte(body.byte(idx))
+        idx = idx + 1u64
+    }
+    PktIo { fd: -1i32, is_stdio: false, buf: buf, is_memory: false, mem_out: [], is_http: true, http_url: url.clone(), http_service: "git-upload-pack".clone() }
 }
 
 pub fn pktio_close_conn(mut io: PktIo) needs { std.sys.Net } {
@@ -39,7 +82,19 @@ pub fn net_connect(url: GitUrl) -> PktIo needs { std.sys.Net } fails { NetError 
     pktio_connected(move fd)
 }
 
-fn pktio_read_chunk(mut io: PktIo) -> u64 needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+fn pktio_read_chunk(mut io: PktIo) -> u64 needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+    if io.is_memory {
+        return 0u64
+    }
+    if io.is_http {
+        if io.fd < 0i32 {
+            return 0u64
+        }
+        let file_fd = std.os.from_raw(io.fd)
+        let n = try { std.sys.Fs.read_some_max(file_fd, mut io.buf, 65536u64)? } catch { std.sys.IoError { .. } => { let _ = std.os.into_raw(move file_fd); fail .Message("network read failed") } }
+        let _ = std.os.into_raw(move file_fd)
+        return n
+    }
     if io.is_stdio {
         return try {
             std.sys.Stdio.read_in(mut io.buf)?
@@ -60,8 +115,39 @@ fn pktio_read_chunk(mut io: PktIo) -> u64 needs { std.sys.Net, std.sys.Stdio } f
     n
 }
 
-fn pktio_write_raw(mut io: PktIo, bytes: [u8]) -> () needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+fn pktio_write_raw(mut io: PktIo, bytes: [u8]) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     if bytes.len() == 0u64 {
+        return ()
+    }
+    if io.is_memory {
+        let idx = 0u64
+        while idx < bytes.len() {
+            io.mem_out.push(bytes[idx])
+            idx = idx + 1u64
+        }
+        return ()
+    }
+    if io.is_http {
+        let body: Vec<u8> = []
+        let idx = 0u64
+        while idx < bytes.len() {
+            body.push(bytes[idx])
+            idx = idx + 1u64
+        }
+        let resp = try {
+            http_request("POST".clone(), io.http_url.clone(), "/${io.http_service}".clone(), "application/x-${io.http_service}-request".clone(), Option.Some("version=2".clone()), body.clone())?
+        } catch { HttpError.Message(text) => fail .Message(text.clone()) }
+        if resp.status != 200u64 {
+            fail .Message("remote HTTP server returned status ${resp.status} for /${io.http_service}")
+        }
+        if resp.temp_path.len() > 0u64 {
+            let opened = try { std.sys.Fs.open(resp.temp_path.clone(), .Read)? } catch { std.sys.IoError { .. } => fail .Message("could not open HTTP response temp file") }
+            io.fd = std.os.into_raw(move opened)
+            io.buf.clear()
+            let _ = try { std.sys.Fs.remove(resp.temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+        } else {
+            io.buf = resp.body
+        }
         return ()
     }
     if io.is_stdio {
@@ -101,20 +187,20 @@ fn pktio_write_raw(mut io: PktIo, bytes: [u8]) -> () needs { std.sys.Net, std.sy
     let _ = std.os.into_raw(move fd)
 }
 
-pub fn pktio_write_packet(mut io: PktIo, payload: [u8]) -> () needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+pub fn pktio_write_packet(mut io: PktIo, payload: [u8]) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     let raw = git_core.pkt_encode(payload)
     pktio_write_raw(mut io, raw)?
 }
 
-pub fn pktio_write_text(mut io: PktIo, text: str) -> () needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+pub fn pktio_write_text(mut io: PktIo, text: str) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     pktio_write_packet(mut io, std.bytes.of_str(text))?
 }
 
-pub fn pktio_write_bytes(mut io: PktIo, bytes: [u8]) -> () needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+pub fn pktio_write_bytes(mut io: PktIo, bytes: [u8]) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     pktio_write_raw(mut io, bytes)?
 }
 
-pub fn pktio_read_packet(mut io: PktIo) -> Option<git_core.Packet> needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+pub fn pktio_read_packet(mut io: PktIo) -> Option<git_core.Packet> needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     loop {
         if io.buf.len() >= 4u64 {
             match git_core.pkt_decode_at(io.buf.view_of(), 0u64) {
@@ -140,11 +226,11 @@ pub fn packet_data_text(packet: git_core.Packet) -> Option<str> {
     git_core.pkt_payload_text(packet.data)
 }
 
-pub fn net_send_all(mut io: PktIo, bytes: [u8]) needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+pub fn net_send_all(mut io: PktIo, bytes: [u8]) needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     pktio_write_raw(mut io, bytes)?
 }
 
-pub fn pktio_read_until_flush(mut io: PktIo) -> Vec<Vec<u8>> needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+pub fn pktio_read_until_flush(mut io: PktIo) -> Vec<Vec<u8>> needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     let lines: Vec<Vec<u8>> = []
     loop {
         let next = pktio_read_packet(mut io)?
@@ -166,8 +252,19 @@ pub fn pktio_read_until_flush(mut io: PktIo) -> Vec<Vec<u8>> needs { std.sys.Net
     }
 }
 
-test "tcp module is present" {
-    assert true
+test "fetch response compacts sideband pack in memory" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        let stream = std.bytes.Bytes.with_capacity(128u64)
+        git_core.pkt_append_text(mut stream, "packfile\n")
+        stream.push_bytes(git_core.sideband_encode(git_core.SIDEBAND_PROGRESS, b"progress"))
+        stream.push_bytes(git_core.sideband_encode(git_core.SIDEBAND_PACK, b"PACKdata"))
+        git_core.pkt_flush_into(mut stream)
+        let io = pktio_memory(stream.view_of())
+        let total = try { v2_receive_pack_compact(mut io, true)? } catch { NetError.Message(text) => fail std.Malformed { at: text.len() }, NetError.Eof => fail std.Malformed { at: 0u64 }, NetError.Protocol(text) => fail std.Malformed { at: text.len() } }
+        assert total == 8u64
+        assert std.text.from_utf8_slice(io.buf.view_of())? == "PACKdata"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
 }
 
 pub fn v2_service_request_payload(path: str, url: GitUrl) -> Vec<u8> {
@@ -184,9 +281,15 @@ pub fn v2_service_request_payload(path: str, url: GitUrl) -> Vec<u8> {
     git_core.pkt_encode(raw.view_of())
 }
 
-pub fn v2_handshake(mut io: PktIo, url: GitUrl) -> git_core.ProtocolCaps needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
-    let request = v2_service_request_payload(url.path.clone(), url)
-    pktio_write_bytes(mut io, request)?
+pub fn v2_handshake(mut io: PktIo, url: GitUrl) -> git_core.ProtocolCaps needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+    if !io.is_http {
+        let request = v2_service_request_payload(url.path.clone(), url)
+        pktio_write_bytes(mut io, request)?
+    }
+    v2_read_handshake(mut io)?
+}
+
+pub fn v2_read_handshake(mut io: PktIo) -> git_core.ProtocolCaps needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     let lines = pktio_read_until_flush(mut io)?
     let payloads: Vec<Vec<u8>> = []
     for line in lines {
@@ -208,7 +311,7 @@ pub fn v2_handshake(mut io: PktIo, url: GitUrl) -> git_core.ProtocolCaps needs {
     caps
 }
 
-pub fn v2_ls_refs(mut io: PktIo, prefixes: Vec<str>, symrefs: bool, peel: bool, unborn: bool) -> Vec<git_core.RemoteRef> needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+pub fn v2_ls_refs(mut io: PktIo, prefixes: Vec<str>, symrefs: bool, peel: bool, unborn: bool) -> Vec<git_core.RemoteRef> needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     let request = git_core.ls_refs_request(prefixes, symrefs, peel, unborn)
     pktio_write_bytes(mut io, request)?
     let lines = pktio_read_until_flush(mut io)?
@@ -228,7 +331,7 @@ pub fn v2_ls_refs(mut io: PktIo, prefixes: Vec<str>, symrefs: bool, peel: bool, 
     git_core.decode_ls_refs_response(payloads)
 }
 
-pub fn v2_send_fetch_request(mut io: PktIo, wants: Vec<str>, haves: Vec<str>, ofs_delta: bool, no_progress: bool) -> () needs { std.sys.Net, std.sys.Stdio } fails { NetError } {
+pub fn v2_send_fetch_request(mut io: PktIo, wants: Vec<str>, haves: Vec<str>, ofs_delta: bool, no_progress: bool) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     let request = git_core.fetch_request_v2(wants, haves, true, ofs_delta, no_progress)
     pktio_write_bytes(mut io, request)?
 }
@@ -310,6 +413,86 @@ pub fn v2_read_pack_response(mut io: PktIo, quiet: bool) -> Vec<u8> needs { std.
     }
 }
 
+pub fn v2_receive_pack_compact(mut io: PktIo, quiet: bool) -> u64 needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+    let pos = 0u64
+    let write_pos = 0u64
+    let in_pack = false
+    let saw_pack = false
+    let done = false
+    while pos < io.buf.len() {
+        let length = match git_core.pkt_parse_length(io.buf.view_of()[pos..pos + 4u64]) {
+            .Some(v) => v,
+            .None => fail .Protocol("invalid fetch response packet length"),
+        }
+        if length == 0u64 {
+            pos = pos + 4u64
+            if saw_pack && in_pack {
+                done = true
+                break
+            }
+            continue
+        }
+        if length == 1u64 || length == 2u64 {
+            pos = pos + 4u64
+            continue
+        }
+        if length < 4u64 || length > git_core.PKT_MAX_LEN || pos + length > io.buf.len() {
+            fail .Protocol("invalid fetch response packet")
+        }
+        let start = pos + 4u64
+        let end = pos + length
+        if !in_pack {
+            let payload_text = try { std.text.from_utf8_slice(io.buf.view_of()[start..end].clone())? } catch { std.Malformed { .. } => "" }
+            let trimmed = payload_text.trim()
+            if trimmed == "packfile" {
+                in_pack = true
+                saw_pack = true
+                pos = end
+                continue
+            }
+            if trimmed.starts_with("ERR ") {
+                fail .Message(trimmed[4..trimmed.len()].clone())
+            }
+            if trimmed == "acknowledgments" || trimmed.starts_with("ACK ") || trimmed == "NAK" || trimmed == "ready" {
+                pos = end
+                continue
+            }
+            fail .Protocol("unexpected fetch response '${trimmed}'")
+        }
+        let payload_len = end - start
+        if payload_len == 0u64 {
+            pos = end
+            continue
+        }
+        let channel = io.buf.view_of()[start]
+        if channel == git_core.SIDEBAND_PACK {
+            let data_start = start + 1u64
+            let data_len = end - data_start
+            if data_len > 0u64 {
+                io.buf.copy_within(write_pos, data_start, data_len)
+                write_pos = write_pos + data_len
+            }
+        } else if channel == git_core.SIDEBAND_PROGRESS {
+            if !quiet {
+                let data = io.buf.view_of()[start + 1u64..end].clone()
+                let _ = try { std.sys.Stdio.write_err_bytes(data)?; true } catch { std.sys.IoError { .. } => false }
+            }
+        } else if channel == git_core.SIDEBAND_ERROR {
+            let message = try { std.text.from_utf8_slice(io.buf.view_of()[start + 1u64..end].clone())? } catch { std.Malformed { .. } => "remote pack error" }
+            fail .Message(message.trim().clone())
+        } else {
+            fail .Protocol("invalid sideband channel in fetch response")
+        }
+        pos = end
+    }
+    if !saw_pack {
+        fail .Message("remote hung up before sending packfile")
+    }
+    let _ = done
+    io.buf.truncate(write_pos)
+    write_pos
+}
+
 pub fn v2_receive_pack_to_file(mut io: PktIo, quiet: bool, path: str) -> u64 needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     let fd = try {
         std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 438u32)?
@@ -325,6 +508,7 @@ pub fn v2_receive_pack_to_file(mut io: PktIo, quiet: bool, path: str) -> u64 nee
         match next {
             .None => {
                 if saw_pack {
+                    io.buf = std.bytes.Bytes.with_capacity(65536u64)
                     return total
                 }
                 fail .Message("remote hung up before sending packfile")
@@ -332,6 +516,7 @@ pub fn v2_receive_pack_to_file(mut io: PktIo, quiet: bool, path: str) -> u64 nee
             .Some(packet) => {
                 if packet.kind is .Flush {
                     if saw_pack && in_pack {
+                        io.buf = std.bytes.Bytes.with_capacity(65536u64)
                         return total
                     }
                     continue

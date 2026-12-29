@@ -1,0 +1,66 @@
+namespace git_cli
+
+pub fn run_send_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+    let translated: Vec<str> = []
+    let want_stdin = false
+    for arg in opts.command_args.clone() {
+        if arg == "--stdin" {
+            want_stdin = true
+        } else if arg == "--signed" || arg == "--no-signed" || arg.starts_with("--signed=") || arg.starts_with("--helper=") {
+            ()
+        } else {
+            translated.push(arg.clone())
+        }
+    }
+    if want_stdin {
+        let raw = try {
+            read_stdin_bytes()?
+        } catch {
+            CliError.Failure(_) | CliError.Fatal(_) | CliError.Usage(_) | CliError.NotImplemented(_) | CliError.CommandUsage(_) => {
+                write_stderr("fatal: could not read stdin\n")
+                return 128
+            }
+        }
+        let text = try {
+            std.text.from_utf8_slice(raw)?
+        } catch {
+            std.Malformed { .. } => {
+                write_stderr("fatal: invalid UTF-8 on stdin\n")
+                return 128
+            }
+        }
+        for line in text.split("\n") {
+            let trimmed = line.trim()
+            if trimmed.len() > 0u64 {
+                translated.push(trimmed.clone())
+            }
+        }
+    }
+    let push_opts = GlobalOptions {
+        cwd: opts.cwd.clone(),
+        command: Option.Some("push".clone()),
+        command_args: translated,
+        config_overrides: opts.config_overrides.clone(),
+        git_dir: opts.git_dir.clone(),
+        work_tree: opts.work_tree.clone(),
+        is_help_requested: opts.is_help_requested,
+        is_version_requested: opts.is_version_requested,
+        pathspec_mode: opts.pathspec_mode,
+        is_pathspec_icase: opts.is_pathspec_icase,
+    }
+    run_push(push_opts)
+}
+
+test "send pack translates default options" {
+    let args: Vec<str> = ["--force".clone(), "--signed=if-asked".clone(), "origin".clone(), "main".clone()]
+    let translated: Vec<str> = []
+    for arg in args.clone() {
+        if arg == "--signed" || arg == "--no-signed" || arg.starts_with("--signed=") {
+            ()
+        } else {
+            translated.push(arg.clone())
+        }
+    }
+    assert translated.len() == 3u64
+    assert translated[0] == "--force"
+}
