@@ -270,7 +270,7 @@ pub fn run_rev_parse(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdi
             }
             return 128
         }
-        let resolved = git_core.resolve_revision(repo.git_dir, arg)
+        let resolved = git_core.parse_revision(repo.git_dir, arg)
         match resolved {
             .None => {
                 if state.verify {

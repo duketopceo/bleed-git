@@ -1,0 +1,140 @@
+namespace git_core
+
+pub fn dag_parents(git_dir: str, oid: str) -> Vec<str> needs { std.sys.Fs } {
+    let resolved = match peel_to_commit(git_dir, oid) { .Some(v) => v, .None => return [] }
+    let commit = try { read_commit(git_dir, resolved)? } catch { GitError.Message(_) => return [] }
+    commit.parents.clone()
+}
+
+pub fn dag_first_parents(git_dir: str, tip: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let current = match peel_to_commit(git_dir, tip) { .Some(v) => v, .None => return out }
+    let guard = 0u64
+    while guard < 100000u64 {
+        out.push(current.clone())
+        let commit = try { read_commit(git_dir, current)? } catch { GitError.Message(_) => break }
+        if commit.parents.len() == 0u64 {
+            break
+        }
+        current = commit.parents[0].clone()
+    }
+    out
+}
+
+pub fn dag_is_in(items: Vec<str>, value: str) -> bool {
+    for item in items.clone() {
+        if item == value {
+            return true
+        }
+    }
+    false
+}
+
+pub fn dag_exclude_reachable(git_dir: str, tips: Vec<str>, excluded: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let excluded_tips: Vec<str> = []
+    for item in excluded.clone() {
+        match peel_to_commit(git_dir, item) {
+            .Some(oid) => excluded_tips.push(oid.clone()),
+            .None => (),
+        }
+    }
+    let ex_all = try { reachable_commits(git_dir, excluded_tips)? } catch { GitError.Message(_) => [] }
+    let commit_tips: Vec<str> = []
+    for item in tips.clone() {
+        match peel_to_commit(git_dir, item) {
+            .Some(oid) => commit_tips.push(oid.clone()),
+            .None => (),
+        }
+    }
+    let reach = try { reachable_commits(git_dir, commit_tips)? } catch { GitError.Message(_) => [] }
+    let out: Vec<str> = []
+    for oid in reach.clone() {
+        if !dag_is_in(ex_all, oid) {
+            out.push(oid.clone())
+        }
+    }
+    out
+}
+
+pub fn dag_range_commits(git_dir: str, left: str, right: str, symmetric: bool) -> Vec<str> needs { std.sys.Fs } {
+    let left_oid = match peel_to_commit(git_dir, left) { .Some(v) => v, .None => return [] }
+    let right_oid = match peel_to_commit(git_dir, right) { .Some(v) => v, .None => return [] }
+    if symmetric {
+        let bases = merge_bases(git_dir, left_oid, right_oid)
+        let all = try { reachable_commits(git_dir, [left_oid.clone(), right_oid.clone()])? } catch { GitError.Message(_) => return [] }
+        let out: Vec<str> = []
+        let ai = 0u64
+        while ai < all.len() {
+            let oid = all[ai]
+            let excluded = false
+            let bi = 0u64
+            while bi < bases.len() {
+                let base = bases[bi]
+                if oid == base || is_ancestor(git_dir, oid, base) {
+                    excluded = true
+                    break
+                }
+                bi = bi + 1u64
+            }
+            if !excluded {
+                out.push(oid.clone())
+            }
+            ai = ai + 1u64
+        }
+        return out
+    }
+    let reach_left = try { reachable_commits(git_dir, [left_oid.clone()])? } catch { GitError.Message(_) => [] }
+    let reach_right = try { reachable_commits(git_dir, [right_oid.clone()])? } catch { GitError.Message(_) => [] }
+    let out: Vec<str> = []
+    let ri = 0u64
+    while ri < reach_right.len() {
+        let oid = reach_right[ri]
+        let found = false
+        let li = 0u64
+        while li < reach_left.len() {
+            if oid == reach_left[li] {
+                found = true
+                break
+            }
+            li = li + 1u64
+        }
+        if !found {
+            out.push(oid.clone())
+        }
+        ri = ri + 1u64
+    }
+    out
+}
+
+pub fn dag_lane_tip(refs: Vec<RefEntry>, wanted: Vec<str>) -> Vec<RefEntry> {
+    let out: Vec<RefEntry> = []
+    let ri = 0u64
+    while ri < refs.len() {
+        let entry = refs[ri]
+        if entry.name.starts_with("refs/heads/") || entry.name.starts_with("refs/remotes/") {
+            if wanted.len() == 0u64 {
+                out.push(entry.clone())
+            } else {
+                let wi = 0u64
+                while wi < wanted.len() {
+                    if entry.name == wanted[wi] {
+                        out.push(entry.clone())
+                    }
+                    wi = wi + 1u64
+                }
+            }
+        }
+        ri = ri + 1u64
+    }
+    out
+}
+
+pub fn dag_short_branch(name: str) -> str {
+    if name.starts_with("refs/heads/") {
+        return name[11..name.len()].clone()
+    }
+    if name.starts_with("refs/remotes/") {
+        return name[13..name.len()].clone()
+    }
+    name.clone()
+}

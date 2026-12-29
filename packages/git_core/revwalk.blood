@@ -1,0 +1,174 @@
+namespace git_core
+
+pub struct CommitNode {
+    pub oid: str,
+    pub commit: Commit,
+}
+
+fn list_has(items: Vec<str>, value: str) -> bool {
+    for item in items {
+        if item == value {
+            return true
+        }
+    }
+    false
+}
+
+fn walk_collect(git_dir: str, oid: str, excluded: Vec<str>, mut seen: Vec<str>, mut nodes: Vec<CommitNode>) -> () needs { std.sys.Fs } fails { GitError } {
+    if list_has(seen, oid) || list_has(excluded, oid) {
+        return ()
+    }
+    seen.push(oid.clone())
+    let commit = read_commit(git_dir, oid)?;
+    nodes.push(CommitNode { oid: oid.clone(), commit: commit.clone() })
+    for parent in commit.parents.clone() {
+        walk_collect(git_dir, parent, excluded, mut seen, mut nodes)?
+    }
+}
+
+fn sort_nodes_by_date(mut nodes: Vec<CommitNode>) -> Vec<CommitNode> {
+    let i = 1u64
+    while i < nodes.len() {
+        let j = i
+        while j > 0u64 {
+            let a = nodes[j - 1u64]
+            let b = nodes[j]
+            let a_ts = a.commit.committer.timestamp
+            let b_ts = b.commit.committer.timestamp
+            let should_swap = if b_ts > a_ts {
+                true
+            } else if b_ts == a_ts {
+                let ai = a.commit.author.timestamp
+                let bi = b.commit.author.timestamp
+                bi > ai
+            } else {
+                false
+            }
+            if should_swap {
+                nodes.swap(j, j - 1u64)
+                j = j - 1u64
+            } else {
+                break
+            }
+        }
+        i = i + 1u64
+    }
+    nodes.clone()
+}
+
+pub fn walk_tips(git_dir: str, tips: Vec<str>, excluded: Vec<str>) -> Vec<CommitNode> needs { std.sys.Fs } fails { GitError } {
+    let seen: Vec<str> = []
+    let nodes: Vec<CommitNode> = []
+    let excluded_commits: Vec<str> = []
+    for item in excluded.clone() {
+        match peel_to_commit(git_dir, item) {
+            .Some(commit_oid) => excluded_commits.push(commit_oid),
+            .None => (),
+        }
+    }
+    for tip in tips.clone() {
+        let commit_oid = match peel_to_commit(git_dir, tip) {
+            .Some(value) => value,
+            .None => continue,
+        }
+        walk_collect(git_dir, commit_oid, excluded_commits, mut seen, mut nodes)?
+    }
+    sort_nodes_by_date(mut nodes)
+}
+
+pub fn reachable_commits(git_dir: str, tips: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { GitError } {
+    let nodes = walk_tips(git_dir, tips, [])?
+    let out: Vec<str> = []
+    for node in nodes {
+        out.push(node.oid.clone())
+    }
+    out
+}
+
+pub fn is_ancestor(git_dir: str, ancestor: str, descendant: str) -> bool needs { std.sys.Fs } {
+    let ancestor_oid = match peel_to_commit(git_dir, ancestor) {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let descendant_oid = match peel_to_commit(git_dir, descendant) {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let seen: Vec<str> = []
+    let stack: Vec<str> = [descendant_oid.clone()]
+    while stack.len() > 0u64 {
+        match stack.try_pop() {
+            .Some(current) => {
+                if current == ancestor_oid {
+                    return true
+                }
+                if list_has(seen, current) {
+                    continue
+                }
+                seen.push(current.clone())
+                let commit = try { read_commit(git_dir, current)? } catch { GitError.Message(_) => continue }
+                for parent in commit.parents.clone() {
+                    stack.push(parent.clone())
+                }
+            }
+            .None => break,
+        }
+    }
+    false
+}
+
+pub fn merge_bases(git_dir: str, left: str, right: str) -> Vec<str> needs { std.sys.Fs } {
+    let left_commit = match peel_to_commit(git_dir, left) { .Some(v) => v, .None => return [] }
+    let right_commit = match peel_to_commit(git_dir, right) { .Some(v) => v, .None => return [] }
+    let left_all = try { reachable_commits(git_dir, [left_commit.clone()])? } catch { GitError.Message(_) => return [] }
+    let right_all = try { reachable_commits(git_dir, [right_commit.clone()])? } catch { GitError.Message(_) => return [] }
+    let common: Vec<str> = []
+    let li = 0u64
+    while li < left_all.len() {
+        let oid = left_all[li]
+        if list_has(right_all, oid) {
+            common.push(oid.clone())
+        }
+        li = li + 1u64
+    }
+    let best: Vec<str> = []
+    let ci = 0u64
+    while ci < common.len() {
+        let candidate = common[ci]
+        let dominated = false
+        let oi = 0u64
+        while oi < common.len() {
+            let other = common[oi]
+            if candidate != other && is_ancestor(git_dir, candidate, other) {
+                dominated = true
+                break
+            }
+            oi = oi + 1u64
+        }
+        if !dominated {
+            best.push(candidate.clone())
+        }
+        ci = ci + 1u64
+    }
+    best
+}
+
+pub fn collect_ref_tips(git_dir: str, include_all: bool) -> Vec<str> needs { std.sys.Fs } {
+    let tips: Vec<str> = []
+    if include_all {
+        let refs = try { list_refs(git_dir)? } catch { GitError.Message(_) => [] }
+        for entry in refs {
+            tips.push(entry.oid.clone())
+        }
+    }
+    let head: Option<str> = try { resolve_ref(git_dir, "HEAD")? } catch { GitError.Message(_) => Option.None }
+    match head {
+        .Some(oid) => {
+            if !list_has(tips, oid) {
+                tips.push(oid)
+            }
+        }
+        .None => (),
+    }
+    tips
+}

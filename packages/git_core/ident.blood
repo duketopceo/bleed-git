@@ -1,0 +1,199 @@
+namespace git_core
+
+pub struct Signature {
+    pub name: str,
+    pub email: str,
+    pub timestamp: i64,
+    pub zone: str,
+}
+
+pub fn format_signature(sig: Signature) -> str {
+    "${sig.name} <${sig.email}> ${sig.timestamp} ${sig.zone}"
+}
+
+pub fn parse_signature_line(text: str) -> Option<Signature> {
+    let lt = std.text.find(text, "<") ?? 0u64
+    if lt == 0u64 || lt >= text.len() {
+        return Option.None
+    }
+    let gt = std.text.find(text, ">") ?? 0u64
+    if gt <= lt || gt + 1u64 >= text.len() {
+        return Option.None
+    }
+    let name = text[0..lt].trim()
+    let email = text[lt + 1u64..gt].clone()
+    let rest = text[gt + 1u64..text.len()].trim()
+    let parts = rest.split_whitespace()
+    if parts.len() < 2u64 {
+        return Option.None
+    }
+    let seconds: i64 = try {
+        std.num.parse_i64(parts[0].clone())?
+    } catch {
+        std.Malformed { .. } => return Option.None
+        std.Overflow { .. } => return Option.None
+    }
+    Option.Some(Signature {
+        name: name.clone(),
+        email: email,
+        timestamp: seconds,
+        zone: parts[1].clone(),
+    })
+}
+
+fn valid_zone_digits(text: str) -> bool {
+    if text.len() != 4u64 {
+        return false
+    }
+    let i = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+fn normalize_zone(zone: str) -> str {
+    let sign = "+"
+    let digits = zone.clone()
+    if zone.starts_with("-") {
+        sign = "-"
+        digits = zone[1..zone.len()].clone()
+    } else if zone.starts_with("+") {
+        digits = zone[1..zone.len()].clone()
+    }
+    let clean = digits
+    if digits.len() == 5u64 && digits.byte(2) == 58u8 {
+        clean = "${digits[0..2]}${digits[3..5]}"
+    }
+    if clean.len() == 4u64 && valid_zone_digits(clean) {
+        return "${sign}${clean}"
+    }
+    "+0000"
+}
+
+fn parse_iso_like(raw: str) -> Option<(i64, str)> {
+    let trimmed = raw.trim()
+    let zone_start = 0u64
+    let found = false
+    let i = trimmed.len()
+    while i > 10u64 {
+        i = i - 1u64
+        let b = trimmed.byte(i)
+        if b == 43u8 || b == 45u8 {
+            zone_start = i
+            found = true
+            break
+        }
+        if b == 90u8 && i + 1u64 == trimmed.len() {
+            let base = trimmed[0..i].clone()
+            let canonical = iso_canonical_base(base)
+            let ns: i64 = try {
+                let ts = std.time.parse_rfc3339("${canonical}Z")?
+                ts.ns
+            } catch {
+                std.Malformed { .. } => return Option.None
+            }
+            return Option.Some((ns / 1000000000i64, "+0000"))
+        }
+    }
+    let zone = if found {
+        normalize_zone(trimmed[zone_start..trimmed.len()].clone())
+    } else {
+        return Option.None
+    }
+    let base_raw = if found {
+        trimmed[0..zone_start].clone()
+    } else {
+        trimmed.clone()
+    }
+    let base = iso_canonical_base(base_raw)
+    let zone_colon = "${zone[0..3]}:${zone[3..5]}"
+    let ns: i64 = try {
+        let ts = std.time.parse_rfc3339("${base}${zone_colon}")?
+        ts.ns
+    } catch {
+        std.Malformed { .. } => return Option.None
+    }
+    Option.Some((ns / 1000000000i64, zone))
+}
+
+fn iso_canonical_base(raw: str) -> str {
+    if raw.len() < 19u64 {
+        return raw.clone()
+    }
+    let sep = raw.byte(10)
+    if sep == 32u8 {
+        return "${raw[0..10]}T${raw[11..raw.len()]}"
+    }
+    raw.clone()
+}
+
+pub fn parse_git_date(raw: str, fallback_time: i64, fallback_zone: str) -> (i64, str) {
+    let text = raw.trim()
+    if text.len() == 0u64 {
+        return (fallback_time, fallback_zone.clone())
+    }
+    let without_at = if text.starts_with("@") {
+        text[1..text.len()].clone()
+    } else {
+        text.clone()
+    }
+    let parts = without_at.split_whitespace()
+    if parts.len() >= 2u64 {
+        let parsed: Option<i64> = try {
+            Option.Some(std.num.parse_i64(parts[0].clone())?)
+        } catch {
+            std.Malformed { .. } => Option.None
+            std.Overflow { .. } => Option.None
+        }
+        match parsed {
+            .Some(seconds) => return (seconds, normalize_zone(parts[1].clone())),
+            .None => (),
+        }
+    }
+    if parts.len() == 1u64 {
+        let parsed: Option<i64> = try {
+            Option.Some(std.num.parse_i64(parts[0].clone())?)
+        } catch {
+            std.Malformed { .. } => Option.None
+            std.Overflow { .. } => Option.None
+        }
+        match parsed {
+            .Some(seconds) => return (seconds, fallback_zone.clone()),
+            .None => (),
+        }
+    }
+    match parse_iso_like(text) {
+        .Some(value) => value,
+        .None => (fallback_time, fallback_zone.clone()),
+    }
+}
+
+pub fn format_iso_date(timestamp: i64, zone: str) -> str {
+    let sign = 1i64
+    let digits = normalize_zone(zone)
+    if digits.starts_with("-") {
+        sign = -1i64
+    }
+    let hours: i64 = try {
+        std.num.parse_i64(digits[1..3].clone())?
+    } catch {
+        std.Malformed { .. } => 0i64
+        std.Overflow { .. } => 0i64
+    }
+    let minutes: i64 = try {
+        std.num.parse_i64(digits[3..5].clone())?
+    } catch {
+        std.Malformed { .. } => 0i64
+        std.Overflow { .. } => 0i64
+    }
+    let offset = sign * (hours * 3600i64 + minutes * 60i64)
+    let shifted = std.time.Timestamp { ns: (timestamp + offset) * 1000000000i64 }
+    let utc = std.time.format_rfc3339(shifted)
+    let base = if utc.len() >= 19u64 { utc[0..19].clone() } else { utc.clone() }
+    "${base}${digits[0..3]}:${digits[3..5]}"
+}

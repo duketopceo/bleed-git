@@ -1,0 +1,281 @@
+namespace git_cli
+
+@derive(Copy)
+enum DiffOutputMode {
+    Patch
+    Raw
+    NameStatus
+    NameOnly
+    Stat
+    NumStat
+}
+
+struct DiffCliOptions {
+    mode: DiffOutputMode
+    cached: bool
+    context: u64
+    detect_renames: bool
+    rename_threshold: u64
+    filter: str
+    zero: bool
+    revs: Vec<str>
+    specs: Vec<str>
+    root: bool
+}
+
+fn diff_parse_u64(raw: str) -> u64 {
+    let value = 0u64
+    let i = 0u64
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b < 48u8 || b > 57u8 { return value }
+        value = value * 10u64 + (b - 48u8).to_u64()
+        i = i + 1u64
+    }
+    value
+}
+
+fn diff_parse(args: Vec<str>, default_mode: DiffOutputMode) -> DiffCliOptions fails { CliError } {
+    let mode = default_mode
+    let cached = false
+    let context = 3u64
+    let detect_renames = false
+    let rename_threshold = 50u64
+    let filter = ""
+    let zero = false
+    let revs: Vec<str> = []
+    let specs: Vec<str> = []
+    let root = false
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if end_opts {
+            specs.push(arg.clone())
+        } else if arg == "--name-status" {
+            mode = .NameStatus
+        } else if arg == "--name-only" {
+            mode = .NameOnly
+        } else if arg == "--stat" {
+            mode = .Stat
+        } else if arg == "--numstat" {
+            mode = .NumStat
+        } else if arg == "-p" || arg == "--patch" || arg == "-u" {
+            mode = .Patch
+        } else if arg == "--raw" || arg == "--no-patch" || arg == "-s" {
+            mode = .Raw
+        } else if arg == "--cached" || arg == "--staged" {
+            cached = true
+        } else if arg == "-z" {
+            zero = true
+        } else if arg == "--root" {
+            root = true
+        } else if arg == "-M" || arg == "--find-renames" {
+            detect_renames = true
+        } else if arg.starts_with("-M") && arg.len() > 2u64 {
+            detect_renames = true
+            rename_threshold = diff_parse_u64(arg[2..arg.len()].clone())
+        } else if arg.starts_with("--find-renames=") {
+            detect_renames = true
+            rename_threshold = diff_parse_u64(arg[14..arg.len()].clone())
+        } else if arg == "--no-renames" {
+            detect_renames = false
+        } else if arg.starts_with("--diff-filter=") {
+            filter = arg[14..arg.len()].clone()
+        } else if arg == "-U" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: option `U' requires a value\n") }
+            context = diff_parse_u64(args[i].clone())
+        } else if arg.starts_with("-U") && arg.len() > 2u64 {
+            context = diff_parse_u64(arg[2..arg.len()].clone())
+        } else if arg.starts_with("--unified=") {
+            context = diff_parse_u64(arg[10..arg.len()].clone())
+        } else if arg == "--no-color" || arg == "--color=never" || arg == "--color" {
+            ()
+        } else if arg == "-h" || arg == "--help" {
+            fail .CommandUsage("usage: git diff [<options>] [<commit>] [--] [<path>...]\n")
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `$arg'\n")
+        } else {
+            revs.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    let normalized: Vec<str> = []
+    for spec in specs.clone() {
+        normalized.push(normalize_spec(spec))
+    }
+    DiffCliOptions { mode, cached, context, detect_renames, rename_threshold, filter, zero, revs, specs: normalized, root }
+}
+
+fn diff_options_from(parsed: DiffCliOptions) -> git_core.DiffOptions {
+    git_core.DiffOptions {
+        context: parsed.context,
+        detect_renames: parsed.detect_renames,
+        rename_threshold: parsed.rename_threshold,
+        specs: parsed.specs.clone(),
+        filter: parsed.filter.clone(),
+    }
+}
+
+fn diff_raw(git_dir: str, entries: Vec<git_core.DiffEntry>, zero: bool) -> str needs { std.sys.Fs } {
+    let out = ""
+    for entry in entries.clone() {
+        let old_mode = if entry.old_mode == 0u32 { "000000" } else { git_core.format_mode6(entry.old_mode) }
+        let new_mode = if entry.new_mode == 0u32 { "000000" } else { git_core.format_mode6(entry.new_mode) }
+        let old_oid = if entry.old_oid.len() == 0u64 { "0000000" } else { git_core.abbreviate_oid(git_dir, entry.old_oid, 7u64) }
+        let new_oid = if entry.new_oid.len() == 0u64 { "0000000" } else { git_core.abbreviate_oid(git_dir, entry.new_oid, 7u64) }
+        let status = "${entry.status}${git_core.format_rename_score(entry.score)}"
+        if zero {
+            if entry.status == "R" || entry.status == "C" {
+                out = "${out}:${old_mode} ${new_mode} ${old_oid} ${new_oid} ${status}\u{0000}${entry.old_path}\u{0000}${entry.new_path}\u{0000}"
+            } else {
+                let path = if entry.status == "D" { entry.old_path.clone() } else { entry.new_path.clone() }
+                out = "${out}:${old_mode} ${new_mode} ${old_oid} ${new_oid} ${status}\u{0000}${path}\u{0000}"
+            }
+        } else {
+            if entry.status == "R" || entry.status == "C" {
+                out = "${out}:${old_mode} ${new_mode} ${old_oid} ${new_oid} ${status}\t${entry.old_path}\t${entry.new_path}\n"
+            } else {
+                let path = if entry.status == "D" { entry.old_path.clone() } else { entry.new_path.clone() }
+                out = "${out}:${old_mode} ${new_mode} ${old_oid} ${new_oid} ${status}\t${path}\n"
+            }
+        }
+    }
+    out
+}
+
+fn diff_emit(git_dir: str, entries: Vec<git_core.DiffEntry>, mode: DiffOutputMode, context: u64, zero: bool) -> str needs { std.sys.Fs } {
+    match mode {
+        .Patch => git_core.diff_patch(git_dir, entries, context),
+        .Raw => diff_raw(git_dir, entries, zero),
+        .NameStatus => git_core.diff_name_status(entries, zero),
+        .NameOnly => git_core.diff_name_only(entries, zero),
+        .Stat => git_core.diff_stat(entries, git_dir),
+        .NumStat => git_core.diff_numstat(entries, git_dir, zero),
+    }
+}
+
+fn diff_resolve_commit(git_dir: str, spec: str) -> Option<str> needs { std.sys.Fs } {
+    let oid = match git_core.parse_revision(git_dir, spec) { .Some(v) => v, .None => return Option.None }
+    git_core.peel_to_commit(git_dir, oid)
+}
+
+fn diff_tree_for(git_dir: str, commit_oid: str) -> Option<str> needs { std.sys.Fs } {
+    let commit = try { git_core.read_commit(git_dir, commit_oid)? } catch { git_core.GitError.Message(_) => return Option.None }
+    Option.Some(commit.tree.clone())
+}
+
+pub fn run_diff_common(opts: GlobalOptions, kind: str, default_mode: DiffOutputMode) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let parsed = try { diff_parse(opts.command_args, default_mode)? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let dopts = diff_options_from(parsed)
+    let entries: Vec<git_core.DiffEntry> = if kind == "diff-files" {
+        let index = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
+        let work_tree = match repo.work_tree.clone() { .Some(v) => v, .None => { write_stderr("fatal: this operation must be run in a work tree\n"); return 128 } }
+        git_core.diff_index_vs_worktree(git_dir, work_tree, index.entries, dopts)
+    } else if kind == "diff-tree" {
+        let old_commit: Option<str> = if parsed.revs.len() == 0u64 {
+            Option.None
+        } else {
+            match diff_resolve_commit(git_dir, parsed.revs[0].clone()) { .Some(v) => Option.Some(v), .None => { write_stderr("fatal: bad revision '${parsed.revs[0]}'\n"); return 128 } }
+        }
+        let new_commit: Option<str> = if parsed.revs.len() >= 2u64 {
+            match diff_resolve_commit(git_dir, parsed.revs[1].clone()) { .Some(v) => Option.Some(v), .None => { write_stderr("fatal: bad revision '${parsed.revs[1]}'\n"); return 128 } }
+        } else {
+            old_commit.clone()
+        };
+        let new_oid = match new_commit { .Some(v) => v, .None => { write_stderr("fatal: bad revision\n"); return 128 } }
+        let new_tree = match diff_tree_for(git_dir, new_oid) { .Some(v) => v, .None => { write_stderr("fatal: bad revision\n"); return 128 } }
+        let old_tree: Option<str> = if parsed.root && parsed.revs.len() <= 1u64 {
+            Option.None
+        } else {
+            match old_commit {
+                .Some(oid) => {
+                    let c = try { git_core.read_commit(git_dir, oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+                    if c.parents.len() == 0u64 {
+                        Option.None
+                    } else {
+                        diff_tree_for(git_dir, c.parents[0].clone())
+                    }
+                }
+                .None => Option.None,
+            }
+        }
+        git_core.diff_trees(git_dir, old_tree, Option.Some(new_tree), dopts)
+    } else if kind == "diff-index" {
+        let commit_spec = if parsed.revs.len() > 0u64 { parsed.revs[0].clone() } else { "HEAD" }
+        let commit_oid = match diff_resolve_commit(git_dir, commit_spec) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${commit_spec}'\n"); return 128 } }
+        let tree = match diff_tree_for(git_dir, commit_oid) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${commit_spec}'\n"); return 128 } }
+        let index = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
+        if parsed.cached {
+            git_core.diff_index_vs_tree(git_dir, Option.Some(tree), index.entries, dopts)
+        } else {
+            let work_tree = match repo.work_tree.clone() { .Some(v) => v, .None => { write_stderr("fatal: this operation must be run in a work tree\n"); return 128 } }
+            git_core.diff_worktree_vs_tree(git_dir, work_tree, Option.Some(tree), index.entries, dopts)
+        }
+    } else if kind == "diff-pairs" {
+        let old_spec = if parsed.revs.len() > 0u64 { parsed.revs[0].clone() } else { "" }
+        let new_spec = if parsed.revs.len() > 1u64 { parsed.revs[1].clone() } else { "" }
+        let old_oid = match diff_resolve_commit(git_dir, old_spec) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${old_spec}'\n"); return 128 } }
+        let new_oid = match diff_resolve_commit(git_dir, new_spec) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${new_spec}'\n"); return 128 } }
+        let old_tree = match diff_tree_for(git_dir, old_oid) { .Some(v) => v, .None => { write_stderr("fatal: bad revision\n"); return 128 } }
+        let new_tree = match diff_tree_for(git_dir, new_oid) { .Some(v) => v, .None => { write_stderr("fatal: bad revision\n"); return 128 } }
+        git_core.diff_trees(git_dir, Option.Some(old_tree), Option.Some(new_tree), dopts)
+    } else {
+        let index = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
+        if parsed.cached {
+            let commit_spec = if parsed.revs.len() > 0u64 { parsed.revs[0].clone() } else { "HEAD" }
+            let old_tree: Option<str> = if commit_spec == "HEAD" {
+                let head_opt: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+                match head_opt {
+                    .Some(oid) => match diff_resolve_commit(git_dir, oid) { .Some(c) => diff_tree_for(git_dir, c), .None => Option.None },
+                    .None => Option.None,
+                }
+            } else {
+                match diff_resolve_commit(git_dir, commit_spec) { .Some(c) => diff_tree_for(git_dir, c), .None => { write_stderr("fatal: bad revision '${commit_spec}'\n"); return 128 } }
+            }
+            git_core.diff_index_vs_tree(git_dir, old_tree, index.entries, dopts)
+        } else if parsed.revs.len() >= 2u64 {
+            let old_oid = match diff_resolve_commit(git_dir, parsed.revs[0].clone()) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${parsed.revs[0]}'\n"); return 128 } }
+            let new_oid = match diff_resolve_commit(git_dir, parsed.revs[1].clone()) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${parsed.revs[1]}'\n"); return 128 } }
+            let old_tree = match diff_tree_for(git_dir, old_oid) { .Some(v) => v, .None => { write_stderr("fatal: bad revision\n"); return 128 } }
+            let new_tree = match diff_tree_for(git_dir, new_oid) { .Some(v) => v, .None => { write_stderr("fatal: bad revision\n"); return 128 } }
+            git_core.diff_trees(git_dir, Option.Some(old_tree), Option.Some(new_tree), dopts)
+        } else if parsed.revs.len() == 1u64 {
+            let old_oid = match diff_resolve_commit(git_dir, parsed.revs[0].clone()) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${parsed.revs[0]}'\n"); return 128 } }
+            let old_tree = match diff_tree_for(git_dir, old_oid) { .Some(v) => v, .None => { write_stderr("fatal: bad revision\n"); return 128 } }
+            let work_tree = match repo.work_tree.clone() { .Some(v) => v, .None => { write_stderr("fatal: this operation must be run in a work tree\n"); return 128 } }
+            git_core.diff_worktree_vs_tree(git_dir, work_tree, Option.Some(old_tree), index.entries, dopts)
+        } else {
+            let work_tree = match repo.work_tree.clone() { .Some(v) => v, .None => { write_stderr("fatal: this operation must be run in a work tree\n"); return 128 } }
+            git_core.diff_index_vs_worktree(git_dir, work_tree, index.entries, dopts)
+        }
+    };
+    let output = diff_emit(git_dir, entries, parsed.mode, parsed.context, parsed.zero)
+    write_stdout(output)
+    0u8
+}
+
+pub fn run_diff(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    run_diff_common(opts, "diff", .Patch)
+}
+
+pub fn run_diff_files(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    run_diff_common(opts, "diff-files", .Patch)
+}
+
+pub fn run_diff_index(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    run_diff_common(opts, "diff-index", .Raw)
+}
+
+pub fn run_diff_tree(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    run_diff_common(opts, "diff-tree", .Raw)
+}
+
+pub fn run_diff_pairs(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    run_diff_common(opts, "diff-pairs", .Patch)
+}

@@ -1,0 +1,249 @@
+namespace git_cli
+
+struct TagCliOptions {
+    annotated: bool
+    list: bool
+    delete: bool
+    force: bool
+    message: str
+    file: Option<str>
+    args: Vec<str>
+}
+
+fn tag_cli_parse(args: Vec<str>) -> TagCliOptions fails { CliError } {
+    let annotated = false
+    let list = false
+    let delete = false
+    let force = false
+    let message = ""
+    let file: Option<str> = Option.None
+    let rest: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "-a" || arg == "--annotate" { annotated = true }
+        else if arg == "-l" || arg == "--list" { list = true }
+        else if arg == "-d" || arg == "--delete" { delete = true }
+        else if arg == "-f" || arg == "--force" { force = true }
+        else if arg == "-n" || arg == "--contains" || arg == "--merged" || arg == "--no-merged" {
+            i = i + 1u64
+        } else if arg == "-m" || arg == "--message" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: option `message' requires a value\n") }
+            let piece = args[i].clone()
+            if message.len() == 0u64 { message = piece.clone() } else { message = "${message}\n${piece}" }
+        } else if arg.starts_with("-m") && arg.len() > 2u64 {
+            let piece = arg[2..arg.len()].clone()
+            if message.len() == 0u64 { message = piece.clone() } else { message = "${message}\n${piece}" }
+        } else if arg == "-F" || arg == "--file" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: option `file' requires a value\n") }
+            file = Option.Some(args[i].clone())
+        } else if arg == "-h" || arg == "--help" {
+            fail .CommandUsage("usage: git tag [<options>] [<tagname> [<commit> | <object>]]\n")
+        } else if arg == "-q" || arg == "--quiet" || arg == "--no-sign" {
+            ()
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `$arg'\n")
+        } else {
+            rest.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    TagCliOptions { annotated, list, delete, force, message, file, args: rest }
+}
+
+fn tag_pattern_match(name: str, pattern: str) -> bool {
+    if pattern.len() == 0u64 { return true }
+    let star: u64 = try { std.text.find(pattern, "*")? } catch { std.NotFound { .. } => pattern.len() + 1u64 }
+    if star > pattern.len() {
+        return name == pattern
+    }
+    let prefix = pattern[0..star].clone()
+    let suffix = pattern[star + 1u64..pattern.len()].clone()
+    if !name.starts_with(prefix) { return false }
+    if suffix.len() > 0u64 {
+        if name.len() < prefix.len() + suffix.len() { return false }
+        if name[name.len() - suffix.len()..name.len()] != suffix { return false }
+    }
+    true
+}
+
+pub fn run_tag(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let parsed = try { tag_cli_parse(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let refs = try { git_core.list_refs(git_dir)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    if parsed.delete {
+        if parsed.args.len() == 0u64 {
+            write_stderr("fatal: tag name required\n")
+            return 128
+        }
+        let ident = committer_ident(opts, Option.Some(repo.clone()))
+        for name in parsed.args.clone() {
+            let refname = "refs/tags/${name}"
+            let oid_opt: Option<str> = try { git_core.resolve_ref(git_dir, refname)? } catch { git_core.GitError.Message(_) => Option.None }
+            let oid = match oid_opt {
+                .Some(v) => v,
+                .None => { write_stderr("error: tag '${name}' not found.\n"); return 1 }
+            }
+            try {
+                git_core.update_ref(git_dir, git_core.RefUpdate { name: refname.clone(), new_oid: Option.None, old_oid: Option.Some(oid.clone()), no_deref: false, message: "", ident: ident.clone(), log_refs: [] })?;
+            } catch {
+                git_core.RefUpdateError.Message(text) => { write_stderr("error: ${text}\n"); return 1 }
+                git_core.RefUpdateError.Locked(_, _, _) => { write_stderr("error: cannot lock tag '${name}'\n"); return 1 }
+            }
+            write_stdout("Deleted tag '${name}' (was ${oid[0..7]})\n")
+        }
+        return 0u8
+    }
+    if parsed.list || (parsed.args.len() == 0u64 && !parsed.annotated) {
+        let out = ""
+        let pattern = if parsed.args.len() > 0u64 { parsed.args[0] } else { "" }
+        for entry in refs.clone() {
+            if entry.name.starts_with("refs/tags/") {
+                let name = entry.name[10..entry.name.len()].clone()
+                let keep = if parsed.args.len() > 0u64 { tag_pattern_match(name, pattern) } else { true }
+                if keep { out = "${out}${name}\n" }
+            }
+        }
+        write_stdout(out)
+        return 0u8
+    }
+    if parsed.args.len() == 0u64 {
+        write_stderr("fatal: tag name required\n")
+        return 128
+    }
+    let name = parsed.args[0].clone()
+    if !git_core.is_valid_refname("refs/tags/${name}") {
+        write_stderr("fatal: '${name}' is not a valid tag name\n")
+        return 128
+    }
+    let target_spec = if parsed.args.len() > 1u64 { parsed.args[1].clone() } else { "HEAD" }
+    let target_oid = match git_core.parse_revision(git_dir, target_spec) {
+        .Some(v) => v,
+        .None => { write_stderr("fatal: Failed to resolve '${target_spec}' as a valid ref.\n"); return 128 }
+    }
+    let refname = "refs/tags/${name}"
+    let existing: Option<str> = try { git_core.resolve_ref(git_dir, refname)? } catch { git_core.GitError.Message(_) => Option.None }
+    if existing is .Some(_) && !parsed.force {
+        write_stderr("fatal: tag '${name}' already exists\n")
+        return 128
+    }
+    let ident = committer_ident(opts, Option.Some(repo.clone()))
+    let mut_new_oid: Option<str> = Option.Some(target_oid.clone())
+    if parsed.annotated {
+        let message_text = match parsed.file.clone() {
+            .Some(path) => {
+                let raw = if path == "-" { let message_bytes = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }; try { bytes_to_utf8(message_bytes, "tag message")? } catch { err => { report_error(err); return exit_code(err) } } } else {
+                    let read_path = std.path.resolve(path) ?? path.clone()
+                    try { std.sys.Fs.read_text(read_path)? } catch { std.sys.IoError { .. } => { write_stderr("fatal: could not read '${path}'\n"); return 128 }, std.Malformed { .. } => { write_stderr("fatal: invalid UTF-8 in '${path}'\n"); return 128 } }
+                }
+                git_core.cleanup_commit_message(raw)
+            }
+            .None => {
+                if parsed.message.len() == 0u64 {
+                    write_stderr("fatal: no tag message?\n")
+                    return 128
+                }
+                "${parsed.message}\n"
+            }
+        }
+        let target_obj = try { git_core.read(git_dir, target_oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        let tag = git_core.Tag {
+            object: target_oid.clone(),
+            kind: target_obj.kind.clone(),
+            name: name.clone(),
+            tagger: Option.Some(resolve_identity(opts, Option.Some(repo.clone()), "committer")),
+            message: message_text,
+        }
+        let tag_oid = try { git_core.write(git_dir, "tag", git_core.encode_tag(tag))? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        mut_new_oid = Option.Some(tag_oid)
+    }
+    let old_oid: Option<str> = existing
+    try {
+        git_core.update_ref(git_dir, git_core.RefUpdate { name: refname.clone(), new_oid: mut_new_oid, old_oid: old_oid, no_deref: false, message: "", ident: ident.clone(), log_refs: [] })?;
+    } catch {
+        git_core.RefUpdateError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 }
+        git_core.RefUpdateError.Locked(_, _, _) => { write_stderr("fatal: cannot lock tag '${name}'\n"); return 128 }
+    }
+    0u8
+}
+
+
+pub fn run_mktag(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let raw = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }
+    let parsed = try { git_core.parse_tag(raw.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    match parsed {
+        .Some(tag) => {
+            if !git_core.exists(git_dir, tag.object) {
+                write_stderr("fatal: could not read tagged object ${tag.object}\n")
+                return 128
+            }
+            let target = try { git_core.read(git_dir, tag.object)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+            if target.kind != tag.kind {
+                write_stderr("error: object ${tag.object} is a ${target.kind}, not a ${tag.kind}\n")
+                return 1
+            }
+            let oid = try { git_core.write(git_dir, "tag", raw.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+            write_stdout("${oid}\n")
+            return 0u8
+        }
+        .None => { write_stderr("fatal: malformed tag object\n"); return 128 }
+    }
+}
+
+pub fn run_verify_tag(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    if opts.command_args.len() == 0u64 {
+        write_stderr("usage: git verify-tag <tag>...\n")
+        return 129
+    }
+    for spec in opts.command_args.clone() {
+        let oid = match git_core.parse_revision(git_dir, spec) {
+            .Some(v) => v,
+            .None => { write_stderr("fatal: bad object ${spec}\n"); return 128 }
+        }
+        let obj = try { git_core.read(git_dir, oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        if obj.kind != "tag" {
+            write_stderr("error: '${spec}' is not a tag object\n")
+            return 1
+        }
+        let parsed = try { git_core.parse_tag(obj.data.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        match parsed {
+            .Some(tag) => {
+                let exists = git_core.exists(git_dir, tag.object)
+                if !exists {
+                    write_stderr("fatal: tag target ${tag.object} missing\n")
+                    return 128
+                }
+            }
+            .None => { write_stderr("fatal: malformed tag object\n"); return 128 }
+        }
+    }
+    0u8
+}
+
+pub fn run_verify_commit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    if opts.command_args.len() == 0u64 {
+        write_stderr("usage: git verify-commit <commit>...\n")
+        return 129
+    }
+    for spec in opts.command_args.clone() {
+        let oid = match git_core.parse_revision(git_dir, spec) {
+            .Some(v) => v,
+            .None => { write_stderr("fatal: bad object ${spec}\n"); return 128 }
+        }
+        let commit = try { git_core.read_commit(git_dir, oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        if !(git_core.exists(git_dir, commit.tree)) {
+            write_stderr("fatal: commit tree missing\n")
+            return 128
+        }
+    }
+    0u8
+}

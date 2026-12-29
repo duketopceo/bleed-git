@@ -1,0 +1,391 @@
+namespace git_core
+
+pub struct DiffEntry {
+    pub status: str,
+    pub score: u64,
+    pub old_path: str,
+    pub new_path: str,
+    pub old_mode: u32,
+    pub new_mode: u32,
+    pub old_oid: str,
+    pub new_oid: str,
+}
+
+pub struct DiffOptions {
+    pub context: u64,
+    pub detect_renames: bool,
+    pub rename_threshold: u64,
+    pub specs: Vec<str>,
+    pub filter: str,
+}
+
+pub fn format_rename_score(score: u64) -> str {
+    if score < 10u64 {
+        "00${score}"
+    } else if score < 100u64 {
+        "0${score}"
+    } else {
+        "${score}"
+    }
+}
+
+pub fn default_diff_options() -> DiffOptions {
+    DiffOptions {
+        context: 3u64,
+        detect_renames: false,
+        rename_threshold: 50u64,
+        specs: [],
+        filter: "",
+    }
+}
+
+fn diff_path_matches(path: str, specs: Vec<str>) -> bool {
+    if specs.is_empty() {
+        return true
+    }
+    for spec in specs.clone() {
+        if spec.len() == 0u64 || path == spec || path.starts_with("${spec}/") {
+            return true
+        }
+        if path_starts_with_segment(path, spec) {
+            return true
+        }
+    }
+    false
+}
+
+fn path_starts_with_segment(path: str, prefix: str) -> bool {
+    let i = 0u64
+    while i < prefix.len() {
+        if prefix.byte(i) == 42u8 {
+            return path.len() >= prefix.len() && path.starts_with(prefix)
+        }
+        i = i + 1u64
+    }
+    path.starts_with(prefix)
+}
+
+pub fn diff_filter_accepts(status: str, filter: str) -> bool {
+    if filter.len() == 0u64 {
+        return true
+    }
+    let ch = status.byte(0u64)
+    let include = ""
+    let exclude = ""
+    let i = 0u64
+    while i < filter.len() {
+        let b = filter.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            include = "${include}${filter[i..i + 1u64]}"
+        } else if b >= 97u8 && b <= 122u8 {
+            exclude = "${exclude}${filter[i..i + 1u64]}"
+        }
+        i = i + 1u64
+    }
+    let k = 0u64
+    while k < exclude.len() {
+        if exclude.byte(k) - 32u8 == ch {
+            return false
+        }
+        k = k + 1u64
+    }
+    if include.len() == 0u64 {
+        return true
+    }
+    let j = 0u64
+    while j < include.len() {
+        if include.byte(j) == ch {
+            return true
+        }
+        j = j + 1u64
+    }
+    false
+}
+
+fn diff_similarity(git_dir: str, old_oid: str, new_oid: str) -> u64 needs { std.sys.Fs } {
+    try {
+        blob_similarity_score(git_dir, old_oid, new_oid)?
+    } catch {
+        GitError.Message(_) => 0u64
+    }
+}
+
+fn diff_entry_equals(old: IndexEntry, new: IndexEntry) -> bool {
+    old.oid == new.oid && old.mode == new.mode
+}
+
+fn diff_mode_type(mode: u32) -> u32 {
+    if mode_is_symlink(mode) {
+        return 40960u32
+    }
+    if mode_is_gitlink(mode) {
+        return 57344u32
+    }
+    if (mode & 73u32) != 0u32 {
+        return 33261u32
+    }
+    33188u32
+}
+
+pub fn diff_entry_lists(git_dir: str, old_entries: Vec<IndexEntry>, new_entries: Vec<IndexEntry>, opts: DiffOptions) -> Vec<DiffEntry> needs { std.sys.Fs } {
+    let changes: Vec<DiffEntry> = []
+    let oi = 0u64
+    let ni = 0u64
+    while oi < old_entries.len() || ni < new_entries.len() {
+        if oi >= old_entries.len() {
+            let n = new_entries[ni].clone()
+            if diff_path_matches(n.name, opts.specs) {
+                changes.push(DiffEntry { status: "A", score: 0u64, old_path: "", new_path: n.name.clone(), old_mode: 0u32, new_mode: n.mode, old_oid: "", new_oid: n.oid.clone() })
+            }
+            ni = ni + 1u64
+        } else if ni >= new_entries.len() {
+            let o = old_entries[oi].clone()
+            if diff_path_matches(o.name, opts.specs) {
+                changes.push(DiffEntry { status: "D", score: 0u64, old_path: o.name.clone(), new_path: "", old_mode: o.mode, new_mode: 0u32, old_oid: o.oid.clone(), new_oid: "" })
+            }
+            oi = oi + 1u64
+        } else {
+            let o = old_entries[oi].clone()
+            let n = new_entries[ni].clone()
+            match o.name.cmp(n.name) {
+                .Less => {
+                    if diff_path_matches(o.name, opts.specs) {
+                        changes.push(DiffEntry { status: "D", score: 0u64, old_path: o.name.clone(), new_path: "", old_mode: o.mode, new_mode: 0u32, old_oid: o.oid.clone(), new_oid: "" })
+                    }
+                    oi = oi + 1u64
+                }
+                .Greater => {
+                    if diff_path_matches(n.name, opts.specs) {
+                        changes.push(DiffEntry { status: "A", score: 0u64, old_path: "", new_path: n.name.clone(), old_mode: 0u32, new_mode: n.mode, old_oid: "", new_oid: n.oid.clone() })
+                    }
+                    ni = ni + 1u64
+                }
+                .Equal => {
+                    if !diff_entry_equals(o, n) && diff_path_matches(n.name, opts.specs) {
+                        let mut_status = "M"
+                        if diff_mode_type(o.mode) != diff_mode_type(n.mode) {
+                            mut_status = "T"
+                        } else if (o.mode & 73u32) != (n.mode & 73u32) {
+                            mut_status = "M"
+                        }
+                        changes.push(DiffEntry { status: mut_status.clone(), score: 0u64, old_path: o.name.clone(), new_path: n.name.clone(), old_mode: o.mode, new_mode: n.mode, old_oid: o.oid.clone(), new_oid: n.oid.clone() })
+                    }
+                    oi = oi + 1u64
+                    ni = ni + 1u64
+                }
+            }
+        }
+    }
+    let result: Vec<DiffEntry> = []
+    if opts.detect_renames {
+        let deleted: Vec<DiffEntry> = []
+        let added: Vec<DiffEntry> = []
+        let normal: Vec<DiffEntry> = []
+        for entry in changes.clone() {
+            if entry.status == "D" {
+                deleted.push(entry.clone())
+            } else if entry.status == "A" {
+                added.push(entry.clone())
+            } else {
+                normal.push(entry.clone())
+            }
+        }
+        let used_add: Vec<bool> = []
+        let ai = 0u64
+        while ai < added.len() {
+            used_add.push(false)
+            ai = ai + 1u64
+        }
+        let paired: Vec<bool> = []
+        let p = 0u64
+        while p < deleted.len() {
+            paired.push(false)
+            p = p + 1u64
+        }
+        let d = 0u64
+        while d < deleted.len() {
+            let best_idx = -1i64
+            let best_score = 0u64
+            let j = 0u64
+            while j < added.len() {
+                if !used_add[j] {
+                    let score = diff_similarity(git_dir, deleted[d].old_oid.clone(), added[j].new_oid.clone())
+                    if score >= opts.rename_threshold && score > best_score {
+                        best_idx = j.to_i64()
+                        best_score = score
+                    }
+                }
+                j = j + 1u64
+            }
+            if best_idx >= 0i64 {
+                let jj = best_idx.to_u64()
+                used_add[jj] = true
+                paired[d] = true
+                normal.push(DiffEntry {
+                    status: "R",
+                    score: best_score,
+                    old_path: deleted[d].old_path.clone(),
+                    new_path: added[jj].new_path.clone(),
+                    old_mode: deleted[d].old_mode,
+                    new_mode: added[jj].new_mode,
+                    old_oid: deleted[d].old_oid.clone(),
+                    new_oid: added[jj].new_oid.clone(),
+                })
+            }
+            d = d + 1u64
+        }
+        let dd = 0u64
+        while dd < deleted.len() {
+            if !paired[dd] {
+                normal.push(deleted[dd].clone())
+            }
+            dd = dd + 1u64
+        }
+        let aa = 0u64
+        while aa < added.len() {
+            if !used_add[aa] {
+                normal.push(added[aa].clone())
+            }
+            aa = aa + 1u64
+        }
+        // Sort by the path stock uses: destination for additions/renames/modifications, source for deletions.
+        let sortable = normal.clone()
+        let i = 1u64
+        while i < sortable.len() {
+            let j = i
+            while j > 0u64 {
+                let left = sortable[j - 1u64].clone()
+                let right = sortable[j].clone()
+                let left_key = if left.status == "D" { left.old_path.clone() } else { left.new_path.clone() }
+                let right_key = if right.status == "D" { right.old_path.clone() } else { right.new_path.clone() }
+                if right_key < left_key {
+                    sortable.swap(j, j - 1u64)
+                    j = j - 1u64
+                } else {
+                    break
+                }
+            }
+            i = i + 1u64
+        }
+        for item in sortable {
+            if diff_filter_accepts(item.status, opts.filter) {
+                result.push(item.clone())
+            }
+        }
+    } else {
+        for item in changes {
+            if diff_filter_accepts(item.status, opts.filter) {
+                result.push(item.clone())
+            }
+        }
+    }
+    result
+}
+
+fn tree_entries_or_empty(git_dir: str, tree_oid: Option<str>) -> Vec<IndexEntry> needs { std.sys.Fs } {
+    match tree_oid {
+        .Some(oid) => try { flatten_tree(git_dir, oid)? } catch { GitError.Message(_) => [] },
+        .None => [],
+    }
+}
+
+pub fn diff_trees(git_dir: str, old_tree: Option<str>, new_tree: Option<str>, opts: DiffOptions) -> Vec<DiffEntry> needs { std.sys.Fs } {
+    let old_entries = tree_entries_or_empty(git_dir, old_tree)
+    let new_entries = tree_entries_or_empty(git_dir, new_tree)
+    diff_entry_lists(git_dir, old_entries, new_entries, opts)
+}
+
+pub fn diff_commit_trees(git_dir: str, old_commit: Option<str>, new_commit: str, opts: DiffOptions) -> Vec<DiffEntry> needs { std.sys.Fs } fails { GitError } {
+    let new_oid = match peel_to_commit(git_dir, new_commit) { .Some(v) => v, .None => fail .Message("object '${new_commit}' is not a commit") }
+    let new_c = read_commit(git_dir, new_oid)?;
+    let old_tree_opt: Option<str> = match old_commit {
+        .Some(oid) => match peel_to_commit(git_dir, oid) {
+            .Some(c_oid) => {
+                let c = read_commit(git_dir, c_oid)?;
+                Option.Some(c.tree.clone())
+            }
+            .None => Option.None,
+        },
+        .None => Option.None,
+    }
+    diff_trees(git_dir, old_tree_opt, Option.Some(new_c.tree.clone()), opts)
+}
+
+pub fn diff_index_vs_tree(git_dir: str, old_tree: Option<str>, new_index: Vec<IndexEntry>, opts: DiffOptions) -> Vec<DiffEntry> needs { std.sys.Fs } {
+    let old_entries = tree_entries_or_empty(git_dir, old_tree)
+    let new_entries: Vec<IndexEntry> = []
+    for entry in new_index.clone() {
+        if entry_stage(entry) == 0u8 {
+            new_entries.push(entry.clone())
+        }
+    }
+    diff_entry_lists(git_dir, old_entries, new_entries, opts)
+}
+
+fn worktree_index_entries(work_tree: str, git_dir: str, index_entries: Vec<IndexEntry>) -> Vec<IndexEntry> needs { std.sys.Fs } {
+    let out: Vec<IndexEntry> = []
+    for entry in index_entries.clone() {
+        if entry_stage(entry) != 0u8 {
+            continue
+        }
+        let abs = std.path.join(work_tree, entry.name)
+        let st = try { std.sys.Fs.lstat(abs)? } catch { std.sys.IoError { .. } => continue }
+        if st.kind is .Dir {
+            continue
+        }
+        let mode = mode_from_stat(st)
+        let data = if st.kind is .Symlink {
+            try { std.bytes.of_str(std.sys.Fs.read_link(abs)?) } catch { std.sys.IoError { .. } => continue }
+        } else {
+            try { std.sys.Fs.read(abs)? } catch { std.sys.IoError { .. } => continue }
+        }
+        let oid = object_id("blob", data)
+        out.push(zero_stat_entry(entry.name, oid, mode, 0u8))
+    }
+    let _ = git_dir
+    out
+}
+
+pub fn diff_index_vs_worktree(git_dir: str, work_tree: str, index_entries: Vec<IndexEntry>, opts: DiffOptions) -> Vec<DiffEntry> needs { std.sys.Fs } {
+    let old_entries: Vec<IndexEntry> = []
+    for entry in index_entries.clone() {
+        if entry_stage(entry) == 0u8 {
+            old_entries.push(entry.clone())
+        }
+    }
+    let new_entries = worktree_index_entries(work_tree, git_dir, old_entries)
+    diff_entry_lists(git_dir, old_entries, new_entries, opts)
+}
+
+pub fn diff_worktree_vs_tree(git_dir: str, work_tree: str, tree: Option<str>, index_entries: Vec<IndexEntry>, opts: DiffOptions) -> Vec<DiffEntry> needs { std.sys.Fs } {
+    let old_entries = tree_entries_or_empty(git_dir, tree)
+    let new_entries = worktree_index_entries(work_tree, git_dir, index_entries)
+    diff_entry_lists(git_dir, old_entries, new_entries, opts)
+}
+
+pub fn diff_blob_lines(git_dir: str, oid: str) -> SplitText needs { std.sys.Fs } {
+    if oid.len() != 40u64 {
+        return SplitText { lines: [], final_newline: false }
+    }
+    let obj = try { read(git_dir, oid)? } catch { GitError.Message(_) => return SplitText { lines: [], final_newline: false } }
+    if obj.kind != "blob" {
+        return SplitText { lines: [], final_newline: false }
+    }
+    split_text_bytes(obj.data)
+}
+
+pub fn is_binary_blob(git_dir: str, oid: str) -> bool needs { std.sys.Fs } {
+    if oid.len() != 40u64 {
+        return false
+    }
+    let obj = try { read(git_dir, oid)? } catch { GitError.Message(_) => return false }
+    let limit = if obj.data.len() > 8000u64 { 8000u64 } else { obj.data.len() }
+    let i = 0u64
+    while i < limit {
+        if obj.data[i] == 0u8 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}

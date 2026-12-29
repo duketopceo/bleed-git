@@ -113,6 +113,13 @@ fn cat_read_meta(git_dir: str, oid: str) -> git_core.ObjectMeta needs { std.sys.
     }
 }
 
+fn cat_resolve_name(git_dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    match git_core.resolve_oid(git_dir, name) {
+        .Some(oid) => Option.Some(oid),
+        .None => git_core.parse_revision(git_dir, name),
+    }
+}
+
 fn cat_split_at_space(line: str) -> (str, str) {
     let i = 0u64
     while i < line.len() && line.byte(i) != 32u8 {
@@ -189,7 +196,7 @@ fn cat_emit_missing(name: str, nul: bool) needs { std.sys.Stdio } {
 fn cat_single(parsed: CatOptions, git_dir: str) -> () needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let raw_name = match parsed.object { .Some(v) => v, .None => "" }
     if parsed.mode == "exists" {
-        match git_core.resolve_oid(git_dir, raw_name) {
+        match cat_resolve_name(git_dir, raw_name) {
             .None => fail .Failure(""),
             .Some(oid) => {
                 let _ = cat_read(git_dir, oid)?
@@ -197,7 +204,7 @@ fn cat_single(parsed: CatOptions, git_dir: str) -> () needs { std.sys.Fs, std.sy
             }
         }
     }
-    let oid = match git_core.resolve_oid(git_dir, raw_name) {
+    let oid = match cat_resolve_name(git_dir, raw_name) {
         .Some(v) => v,
         .None => fail .Fatal("fatal: Not a valid object name $raw_name\n"),
     }
@@ -242,7 +249,7 @@ fn cat_batch(parsed: CatOptions, git_dir: str) -> () needs { std.sys.Fs, std.sys
         let pair = cat_split_at_space(line)
         let name = pair.0
         let rest = pair.1
-        match git_core.resolve_oid(git_dir, name) {
+        match cat_resolve_name(git_dir, name) {
             .None => cat_emit_missing(name, parsed.nul),
             .Some(oid) => {
                 if parsed.batch {

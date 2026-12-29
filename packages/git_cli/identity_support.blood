@@ -1,0 +1,97 @@
+namespace git_cli
+
+pub fn default_ident_timezone() -> (i64, str) needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let seconds = now.ns / 1000000000i64
+    let offset: i64 = try {
+        std.sys.Clock.zone_offset(now)?
+    } catch {
+        std.sys.IoError { .. } => 0i64
+    }
+    (seconds, format_zone_offset(offset))
+}
+
+fn ident_env(role: str, field: str) -> Option<str> needs { std.sys.Env } {
+    let key = if role == "author" {
+        "GIT_AUTHOR_${field}"
+    } else {
+        "GIT_COMMITTER_${field}"
+    }
+    match std.sys.Env.var(key) {
+        .Some(value) => if value.len() > 0u64 { Option.Some(value.clone()) } else { Option.None },
+        .None => Option.None,
+    }
+}
+
+pub fn resolve_identity(opts: GlobalOptions, repo: Option<git_core.Repo>, role: str) -> git_core.Signature needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let cfg = try {
+        load_effective_config(opts, repo)?
+    } catch {
+        git_core.ConfigError.Message(_) => git_core.empty_config()
+    }
+    let name = match ident_env(role, "NAME") {
+        .Some(value) => value.clone(),
+        .None => match config_lookup(opts, cfg, "user.name") {
+            .Some(value) => if value.trim().len() > 0u64 { value.trim().clone() } else { "unknown" },
+            .None => match std.sys.Env.var("USER") {
+                .Some(value) => if value.len() > 0u64 { value.clone() } else { "unknown" },
+                .None => "unknown",
+            },
+        },
+    }
+    let email = match ident_env(role, "EMAIL") {
+        .Some(value) => value.clone(),
+        .None => match config_lookup(opts, cfg, "user.email") {
+            .Some(value) => if value.trim().len() > 0u64 { value.trim().clone() } else { "unknown" },
+            .None => match std.sys.Env.var("EMAIL") {
+                .Some(value) => if value.len() > 0u64 { value.clone() } else { "unknown" },
+                .None => "unknown",
+            },
+        },
+    }
+    let defaults = default_ident_timezone()
+    let date_raw = ident_env(role, "DATE")
+    let pair = match date_raw {
+        .Some(raw) => git_core.parse_git_date(raw, defaults.0, defaults.1),
+        .None => (defaults.0, defaults.1),
+    }
+    git_core.Signature {
+        name: name,
+        email: email,
+        timestamp: pair.0,
+        zone: pair.1,
+    }
+}
+
+pub fn override_identity_date(sig: git_core.Signature, raw: str) -> git_core.Signature {
+    let pair = git_core.parse_git_date(raw, sig.timestamp, sig.zone)
+    git_core.Signature {
+        name: sig.name.clone(),
+        email: sig.email.clone(),
+        timestamp: pair.0,
+        zone: pair.1,
+    }
+}
+
+pub fn override_identity_name_email(sig: git_core.Signature, raw: str) -> Option<git_core.Signature> {
+    let text = raw.trim()
+    let lt: u64 = try {
+        std.text.find(text, "<")?
+    } catch {
+        std.NotFound { .. } => return Option.None
+    }
+    let gt: u64 = try {
+        std.text.find(text, ">")?
+    } catch {
+        std.NotFound { .. } => return Option.None
+    }
+    if lt == 0u64 || gt <= lt {
+        return Option.None
+    }
+    Option.Some(git_core.Signature {
+        name: text[0..lt].trim().clone(),
+        email: text[lt + 1u64..gt].clone(),
+        timestamp: sig.timestamp,
+        zone: sig.zone.clone(),
+    })
+}

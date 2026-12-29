@@ -1,0 +1,142 @@
+namespace git_core
+
+pub struct Tag {
+    pub object: str,
+    pub kind: str,
+    pub name: str,
+    pub tagger: Option<Signature>,
+    pub message: str,
+}
+
+pub fn parse_tag(data: [u8]) -> Option<Tag> fails { GitError } {
+    let text = try {
+        std.text.from_utf8_slice(data)?
+    } catch {
+        std.Malformed { .. } => fail .Message("invalid tag object")
+    }
+    let header_end: u64 = try {
+        std.text.find(text, "\n\n")?
+    } catch {
+        std.NotFound { .. } => return Option.None
+    }
+    let headers = std.text.lines(text[0..header_end].clone())
+    let object = ""
+    let kind = ""
+    let name = ""
+    let tagger: Option<Signature> = Option.None
+    let saw_object = false
+    for line in headers {
+        if line.starts_with("object ") && line.len() >= 47u64 {
+            object = line[7..47].clone()
+            saw_object = true
+        } else if line.starts_with("type ") {
+            kind = line[5..line.len()].clone()
+        } else if line.starts_with("tag ") {
+            name = line[4..line.len()].clone()
+        } else if line.starts_with("tagger ") {
+            tagger = parse_signature_line(line[7..line.len()].clone())
+        }
+    }
+    if !saw_object {
+        return Option.None
+    }
+    let message = if header_end + 2u64 <= text.len() {
+        text[header_end + 2u64..text.len()].clone()
+    } else {
+        ""
+    }
+    Option.Some(Tag {
+        object: object.clone(),
+        kind: kind.clone(),
+        name: name.clone(),
+        tagger: tagger,
+        message: message.clone(),
+    })
+}
+
+pub fn encode_tag(tag: Tag) -> Vec<u8> {
+    let out = "object ${tag.object}\ntype ${tag.kind}\ntag ${tag.name}\n"
+    let with_tagger = match tag.tagger {
+        .Some(sig) => "${out}tagger ${format_signature(sig)}\n",
+        .None => "${out}",
+    }
+    std.bytes.of_str("${with_tagger}\n${tag.message}")
+}
+
+pub fn read_tag(git_dir: str, oid: str) -> Tag needs { std.sys.Fs } fails { GitError } {
+    let obj = read(git_dir, oid)?
+    if obj.kind != "tag" {
+        fail .Message("object '${oid}' is not a tag")
+    }
+    match parse_tag(obj.data)? {
+        .Some(value) => value,
+        .None => fail .Message("corrupt tag object '${oid}'"),
+    }
+}
+
+pub fn peel_object(git_dir: str, oid: str) -> (str, str) needs { std.sys.Fs } fails { GitError } {
+    let current = oid.clone()
+    let depth = 0u64
+    while depth < 16u64 {
+        let obj = read(git_dir, current)?
+        if obj.kind != "tag" {
+            return (obj.kind.clone(), current.clone())
+        }
+        match parse_tag(obj.data)? {
+            .Some(tag) => current = tag.object.clone(),
+            .None => fail .Message("corrupt tag object '${current}'"),
+        }
+        depth = depth + 1u64
+    }
+    fail .Message("tag chain too deep at '${oid}'")
+}
+
+pub fn peel_to_commit(git_dir: str, oid: str) -> Option<str> needs { std.sys.Fs } {
+    let current = oid.clone()
+    let depth = 0u64
+    while depth < 16u64 {
+        let obj = try { read(git_dir, current)? } catch { GitError.Message(_) => return Option.None }
+        if obj.kind == "commit" {
+            return Option.Some(current.clone())
+        }
+        if obj.kind != "tag" {
+            return Option.None
+        }
+        let tag = try { parse_tag(obj.data)? } catch { GitError.Message(_) => return Option.None }
+        match tag {
+            .Some(value) => current = value.object.clone(),
+            .None => return Option.None,
+        }
+        depth = depth + 1u64
+    }
+    Option.None
+}
+
+pub fn peel_to_tree_oid(git_dir: str, oid: str) -> Option<str> needs { std.sys.Fs } {
+    let current = oid.clone()
+    let depth = 0u64
+    while depth < 16u64 {
+        let obj = try { read(git_dir, current)? } catch { GitError.Message(_) => return Option.None }
+        if obj.kind == "tree" {
+            return Option.Some(current.clone())
+        }
+        if obj.kind == "commit" {
+            let commit = try { parse_commit(obj.data)? } catch { GitError.Message(_) => return Option.None }
+            match commit {
+                .Some(value) => return Option.Some(value.tree.clone()),
+                .None => return Option.None,
+            }
+        }
+        if obj.kind == "tag" {
+            let tag = try { parse_tag(obj.data)? } catch { GitError.Message(_) => return Option.None }
+            match tag {
+                .Some(value) => current = value.object.clone(),
+                .None => return Option.None,
+            }
+            depth = depth + 1u64
+            continue
+        }
+        return Option.None
+    }
+    Option.None
+}

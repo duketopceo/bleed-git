@@ -1,0 +1,365 @@
+namespace git_cli
+
+fn stripspace_trim_right(line: str) -> str {
+    let end = line.len()
+    while end > 0u64 {
+        let ch = line[end - 1u64..end].clone()
+        if ch == " " || ch == "\t" || ch == "\r" { end = end - 1u64 } else { break }
+    }
+    line[0..end].clone()
+}
+
+priv fn stripspace_process(text: str, squeeze: bool, comments: bool, comment_char: str) -> str {
+    let lines = std.text.lines(text)
+    let out = ""
+    let prev_blank = true
+    let pending_empty = false
+    for raw in lines.clone() {
+        let line = stripspace_trim_right(raw)
+        if comments && line.starts_with(comment_char) {
+            continue
+        }
+        let blank = line.len() == 0u64
+        if blank {
+            if squeeze {
+                if !prev_blank && out.len() > 0u64 {
+                    pending_empty = true
+                    prev_blank = true
+                }
+            } else {
+                if out.len() > 0u64 {
+                    out = "${out}\n"
+                    prev_blank = true
+                }
+            }
+        } else {
+            if pending_empty {
+                out = "${out}\n"
+                pending_empty = false
+            }
+            out = "${out}${line}\n"
+            prev_blank = false
+        }
+    }
+    out
+}
+
+pub fn run_stripspace(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
+    let squeeze = false
+    let comments = false
+    let comment_char = "#"
+    for arg in opts.command_args.clone() {
+        if arg == "-s" || arg == "--squeeze-blank" { squeeze = true }
+        else if arg == "-c" || arg == "--strip-comments" { comments = true }
+        else if arg.starts_with("--comment-char=") { comment_char = arg[15..arg.len()].clone() }
+        else if arg == "-h" || arg == "--help" {
+            write_stdout("usage: git stripspace [-s | --strip-comments] < input\n")
+            return 0u8
+        } else {
+            write_stderr("error: unknown option `${arg}'\n")
+            return 129
+        }
+    }
+    let raw = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }
+    let text = try { bytes_to_utf8(raw, "stdin")? } catch { err => { report_error(err); return exit_code(err) } }
+    write_stdout(stripspace_process(text, squeeze, comments, comment_char))
+    0u8
+}
+
+pub fn run_checkout_index(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let all = false
+    let force = false
+    let from_stdin = false
+    let zero = false
+    let prefix = ""
+    let paths: Vec<str> = []
+    let i = 0u64
+    let args = opts.command_args.clone()
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "-a" || arg == "--all" { all = true }
+        else if arg == "-f" || arg == "--force" || arg == "-u" || arg == "--index-info" || arg == "--ignore-skip-worktree-bits" { force = true }
+        else if arg == "--stdin" { from_stdin = true }
+        else if arg == "-z" { zero = true }
+        else if arg == "--prefix" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `prefix' requires a value\n"); return 129 }
+            prefix = args[i].clone()
+        } else if arg.starts_with("--prefix=") { prefix = arg[9..arg.len()].clone() }
+        else if arg == "--stage" {
+            i = i + 1u64
+        } else if arg.starts_with("--stage=") { () }
+        else if arg == "-h" || arg == "--help" { write_stderr("usage: git checkout-index [<options>] [<file>...]\n"); return 129 }
+        else if arg.starts_with("-") { write_stderr("error: unknown option `$arg'\n"); return 129 }
+        else { paths.push(arg.clone()) }
+        i = i + 1u64
+    }
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let work_tree = repo.work_tree.clone()
+    let index = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
+    let requested: Vec<str> = []
+    if all {
+        for entry in index.entries.clone() {
+            requested.push(entry.name.clone())
+        }
+    } else {
+        for raw in paths.clone() {
+            requested.push(normalize_spec(raw))
+        }
+        if from_stdin {
+            let raw_bytes = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }
+            let text = try { bytes_to_utf8(raw_bytes, "stdin")? } catch { err => { report_error(err); return exit_code(err) } }
+            for part in std.text.split(text.clone(), if zero { "\u{0000}" } else { "\n" }) {
+                if part.len() > 0u64 {
+                    requested.push(normalize_spec(part))
+                }
+            }
+        }
+    }
+    let _ = force
+    let prefix_value = if prefix.len() > 0u64 && !prefix.ends_with("/") { "${prefix}/" } else { prefix.clone() }
+    let specs = requested.clone()
+    for entry in index.entries.clone() {
+        if checkout_path_matches(entry.name, specs) {
+            let target = entry.clone()
+            if prefix.len() > 0u64 {
+                target = git_core.zero_stat_entry("${prefix_value}${entry.name}", entry.oid, entry.mode, 0u8)
+            }
+            let ok = checkout_write_blob_file(git_dir, work_tree, target)
+            if !ok {
+                write_stderr("error: could not write '${entry.name}'\n")
+                return 1
+            }
+        }
+    }
+    0u8
+}
+
+pub fn run_checkout_worker(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let work_tree = repo.work_tree.clone()
+    let index = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
+    let raw_bytes = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }
+    let text = try { bytes_to_utf8(raw_bytes, "stdin")? } catch { err => { report_error(err); return exit_code(err) } }
+    let normalized = std.text.replace(text, "\u{0000}", "\n")
+    for part in std.text.lines(normalized) {
+        if part.len() == 0u64 { continue }
+        let name = normalize_spec(part)
+        let found = false
+        let ei = 0u64
+        while ei < index.entries.len() {
+            let entry = index.entries[ei]
+            if entry.name == name {
+                found = true
+                let _ = checkout_write_blob_file(git_dir, work_tree, entry)
+            }
+            ei = ei + 1u64
+        }
+        if !found {
+            write_stderr("fatal: git checkout-index: '${name}' is not in the cache\n")
+            return 128
+        }
+    }
+    0u8
+}
+
+fn reflog_resolve_path(git_dir: str, refname: str) -> str needs { std.sys.Fs } {
+    let direct = git_core.reflog_path(git_dir, refname)
+    let direct_exists = try { std.sys.Fs.exists(direct)? } catch { std.sys.IoError { .. } => false }
+    if direct_exists || refname.starts_with("refs/") || refname == "HEAD" {
+        return direct
+    }
+    let branch = git_core.reflog_path(git_dir, "refs/heads/${refname}")
+    let branch_exists = try { std.sys.Fs.exists(branch)? } catch { std.sys.IoError { .. } => false }
+    if branch_exists { branch } else { direct }
+}
+
+fn reflog_short_selector(refname: str) -> str {
+    if refname.starts_with("refs/heads/") { return refname[11..refname.len()].clone() }
+    if refname.starts_with("refs/") { return refname[5..refname.len()].clone() }
+    refname.clone()
+}
+
+fn reflog_ident_part(ident: str) -> str {
+    let lt: u64 = try { std.text.find(ident, " <")? } catch { std.NotFound { .. } => return "" }
+    ident[0..lt].clone()
+}
+
+fn reflog_email_part(ident: str) -> str {
+    let start: u64 = try { std.text.find(ident, "<")? } catch { std.NotFound { .. } => return "" }
+    let rest = ident[start + 1u64..ident.len()].clone()
+    let end: u64 = try { std.text.find(rest, ">")? } catch { std.NotFound { .. } => return "" }
+    rest[0..end].clone()
+}
+
+pub fn run_reflog(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = opts.command_args.clone()
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    if args.len() > 0u64 && (args[0] == "expire" || args[0] == "delete") {
+        let all = false
+        let refs: Vec<str> = []
+        for arg in args.clone() {
+            if arg == "--all" { all = true }
+            else if arg.starts_with("-") { () }
+            else if arg != "expire" && arg != "delete" { refs.push(arg.clone()) }
+        }
+        if all {
+            let logs_dir = std.path.join(git_dir, "logs")
+            let _ = try { std.sys.Fs.remove_tree(logs_dir)?; true } catch { std.sys.IoError { .. } => false }
+            return 0u8
+        }
+        for refname in refs.clone() {
+            let target = reflog_resolve_path(git_dir, refname)
+            let _ = try { std.sys.Fs.remove(target)?; true } catch { std.sys.IoError { .. } => false }
+        }
+        return 0u8
+    }
+    if args.len() > 0u64 && args[0] == "exists" {
+        if args.len() < 2u64 { return 1u8 }
+        let path = reflog_resolve_path(git_dir, args[1].clone())
+        let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+        if exists { return 0u8 }
+        return 1u8
+    }
+    let format: Option<str> = Option.None
+    let max_count: Option<u64> = Option.None
+    let refname = "HEAD"
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "show" || arg == "-q" || arg == "--quiet" { () }
+        else if arg.starts_with("--format=") { format = Option.Some(arg[9..arg.len()].clone()) }
+        else if arg == "--format" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `format' requires a value\n"); return 129 }
+            format = Option.Some(args[i].clone())
+        } else if arg == "-n" || arg == "--max-count" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `max-count' requires a value\n"); return 129 }
+            max_count = Option.Some(diff_parse_u64(args[i].clone()))
+        } else if arg.starts_with("-n") {
+            max_count = Option.Some(diff_parse_u64(arg[2..arg.len()].clone()))
+        } else if arg.starts_with("--") {
+            ()
+        } else {
+            refname = arg.clone()
+        }
+        i = i + 1u64
+    }
+    let path = reflog_resolve_path(git_dir, refname)
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return 0u8
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return 0u8, std.Malformed { .. } => return 0u8 }
+    let lines = std.text.lines(text)
+    let selector = if refname.starts_with("refs/") { reflog_short_selector(refname) } else { refname.clone() }
+    let out = ""
+    let count = 0u64
+    let idx = lines.len()
+    while idx > 0u64 {
+        idx = idx - 1u64
+        let line = lines[idx].clone()
+        if line.len() < 82u64 { continue }
+        if max_count is .Some(_) {
+            let limit = match max_count { .Some(v) => v, .None => 0u64 }
+            if count >= limit { break }
+        }
+        let new_oid = line[41..81].clone()
+        let rest = line[82..line.len()].clone()
+        let tab: u64 = try { std.text.find(rest, "\t")? } catch { std.NotFound { .. } => rest.len() }
+        let ident = rest[0..tab].clone()
+        let message = if tab < rest.len() { rest[tab + 1u64..rest.len()].clone() } else { "" }
+        let prefix = "${new_oid[0..7]} ${selector}@{${count}}: "
+        let rendered = match format.clone() {
+            .Some(fmt) => {
+                let value = std.text.replace(fmt, "%H", new_oid)
+                let value = std.text.replace(value, "%h", new_oid[0..7].clone())
+                let value = std.text.replace(value, "%gs", message)
+                let value = std.text.replace(value, "%s", message)
+                let value = std.text.replace(value, "%gd", "${selector}@{${count}}".clone())
+                let value = std.text.replace(value, "%gn", reflog_ident_part(ident))
+                let value = std.text.replace(value, "%ae", reflog_email_part(ident))
+                value
+            }
+            .None => "${prefix}${message}",
+        }
+        out = "${out}${rendered}\n"
+        count = count + 1u64
+    }
+    write_stdout(out)
+    0u8
+}
+
+fn whatchanged_raw(entries: Vec<git_core.DiffEntry>) -> str {
+    let out = ""
+    for entry in entries.clone() {
+        let old_mode = if entry.old_mode == 0u32 { "000000" } else { git_core.format_mode6(entry.old_mode) }
+        let new_mode = if entry.new_mode == 0u32 { "000000" } else { git_core.format_mode6(entry.new_mode) }
+        let old_oid = if entry.old_oid.len() == 0u64 { git_core.ZERO_OID.clone() } else { entry.old_oid.clone() }
+        let new_oid = if entry.new_oid.len() == 0u64 { git_core.ZERO_OID.clone() } else { entry.new_oid.clone() }
+        let status = "${entry.status}${entry.score}"
+        if entry.status == "R" || entry.status == "C" {
+            out = "${out}:${old_mode} ${new_mode} ${old_oid} ${new_oid} ${status}\t${entry.old_path}\t${entry.new_path}\n"
+        } else {
+            let path = if entry.status == "D" { entry.old_path.clone() } else { entry.new_path.clone() }
+            out = "${out}:${old_mode} ${new_mode} ${old_oid} ${new_oid} ${status}\t${path}\n"
+        }
+    }
+    out
+}
+
+pub fn run_whatchanged(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let all = false
+    let max_count: Option<u64> = Option.None
+    let revs: Vec<str> = []
+    let i = 0u64
+    let args = opts.command_args.clone()
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--all" { all = true }
+        else if arg == "-n" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `n' requires a value\n"); return 129 }
+            max_count = Option.Some(diff_parse_u64(args[i].clone()))
+        } else if arg.starts_with("-n") {
+            max_count = Option.Some(diff_parse_u64(arg[2..arg.len()].clone()))
+        } else if arg == "--no-merges" || arg == "--date-order" || arg == "--topo-order" || arg == "--no-color" { () }
+        else if arg.starts_with("--format=") || arg.starts_with("--pretty=") { () }
+        else if arg.starts_with("-") { () }
+        else { revs.push(arg.clone()) }
+        i = i + 1u64
+    }
+    let tips: Vec<str> = []
+    if all {
+        for tip in git_core.collect_ref_tips(git_dir, true) { tips.push(tip.clone()) }
+    }
+    for spec in revs.clone() {
+        match git_core.parse_revision(git_dir, spec) {
+            .Some(oid) => tips.push(oid),
+            .None => { write_stderr("fatal: bad revision '${spec}'\n"); return 128 }
+        }
+    }
+    if tips.len() == 0u64 { tips.push("HEAD") }
+    let nodes = try { git_core.walk_tips(git_dir, tips, [])? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let out = ""
+    let count = 0u64
+    for node in nodes.clone() {
+        if max_count is .Some(_) {
+            let limit = match max_count { .Some(v) => v, .None => 0u64 }
+            if count >= limit { break }
+        }
+        out = "${out}commit ${node.oid}\n"
+        let parent: Option<str> = if node.commit.parents.len() > 0u64 { Option.Some(node.commit.parents[0].clone()) } else { Option.None }
+        let entries = try { git_core.diff_commit_trees(git_dir, parent, node.oid, git_core.default_diff_options())? } catch { git_core.GitError.Message(_) => [] }
+        out = "${out}${whatchanged_raw(entries)}"
+        count = count + 1u64
+    }
+    write_stdout(out)
+    0u8
+}

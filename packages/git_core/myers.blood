@@ -1,0 +1,168 @@
+namespace git_core
+
+@derive(Copy)
+pub enum DiffOpKind {
+    Equal
+    Delete
+    Insert
+}
+
+pub struct DiffOp {
+    pub kind: DiffOpKind
+    pub line: str
+}
+
+pub struct SplitText {
+    pub lines: Vec<str>,
+    pub final_newline: bool,
+}
+
+pub fn split_text_bytes(data: [u8]) -> SplitText {
+    let text = std.text.from_utf8_lossy(data)
+    if text.len() == 0u64 {
+        return SplitText { lines: [], final_newline: false }
+    }
+    let lines: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) == 10u8 {
+            lines.push(text[start..i].clone())
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    let final_newline = text.byte(text.len() - 1u64) == 10u8
+    if start < text.len() {
+        lines.push(text[start..text.len()].clone())
+    }
+    SplitText { lines: lines.clone(), final_newline: final_newline }
+}
+
+fn myers_at(v: Vec<i64>, idx: i64) -> i64 {
+    if idx < 0i64 {
+        return -1000000i64
+    }
+    let pos = idx.to_u64()
+    if pos >= v.len() {
+        return -1000000i64
+    }
+    v[pos]
+}
+
+pub fn myers_diff(a: Vec<str>, b: Vec<str>) -> Vec<DiffOp> {
+    let n = a.len().to_i64()
+    let m = b.len().to_i64()
+    if n == 0i64 {
+        let out: Vec<DiffOp> = []
+        for line in b {
+            out.push(DiffOp { kind: .Insert, line: line.clone() })
+        }
+        return out
+    }
+    if m == 0i64 {
+        let out: Vec<DiffOp> = []
+        for line in a {
+            out.push(DiffOp { kind: .Delete, line: line.clone() })
+        }
+        return out
+    }
+    let max = (n + m).to_u64()
+    let span = (max * 2u64 + 1u64).to_i64()
+    let offset = max.to_i64()
+    let base: Vec<i64> = []
+    let fill = 0u64
+    while fill < span.to_u64() {
+        base.push(0i64)
+        fill = fill + 1u64
+    }
+    let v = base.clone()
+    let trace: Vec<Vec<i64>> = []
+    let found_at = -1i64
+    let d = 0u64
+    while d <= max {
+        let di = d.to_i64()
+        let k = -di
+        while k <= di {
+            let ki = k + offset
+            let down = k == -di || (k != di && myers_at(v, ki - 1i64) < myers_at(v, ki + 1i64))
+            let mut_x = if down {
+                myers_at(v, ki + 1i64)
+            } else {
+                myers_at(v, ki - 1i64) + 1i64
+            }
+            let lower_x = if k > 0i64 { k } else { 0i64 }
+            let upper_a = n
+            let upper_b = m + k
+            let upper_x = if upper_a < upper_b { upper_a } else { upper_b }
+            if lower_x <= upper_x {
+                if mut_x < lower_x { mut_x = lower_x }
+                if mut_x > upper_x { mut_x = upper_x }
+                let mut_y = mut_x - k
+                while mut_x < n && mut_y < m && a[mut_x.to_u64()].clone() == b[mut_y.to_u64()].clone() {
+                    mut_x = mut_x + 1i64
+                    mut_y = mut_y + 1i64
+                }
+                v[ki.to_u64()] = mut_x
+                if mut_x >= n && mut_y >= m {
+                    break
+                }
+            }
+            k = k + 2i64
+        }
+        trace.push(v.clone())
+        if found_at < 0i64 {
+            if myers_at(v, n - m + offset) >= n {
+                found_at = di
+                break
+            }
+        }
+        d = d + 1u64
+    }
+    let out: Vec<DiffOp> = []
+    let x = n
+    let y = m
+    let back_d = found_at
+    while back_d > 0i64 {
+        let di = back_d
+        let prev = trace[(di - 1i64).to_u64()].clone()
+        let ki = x - y
+        let go_down = ki == -di || (ki != di && myers_at(prev, ki - 1i64 + offset) < myers_at(prev, ki + 1i64 + offset))
+        let prev_k = if go_down { ki + 1i64 } else { ki - 1i64 }
+        let prev_x = myers_at(prev, prev_k + offset)
+        let prev_y = prev_x - prev_k
+        while x > prev_x && y > prev_y {
+            out.push(DiffOp { kind: .Equal, line: a[(x - 1i64).to_u64()].clone() })
+            x = x - 1i64
+            y = y - 1i64
+        }
+        if x == prev_x {
+            out.push(DiffOp { kind: .Insert, line: b[(y - 1i64).to_u64()].clone() })
+        } else {
+            out.push(DiffOp { kind: .Delete, line: a[(x - 1i64).to_u64()].clone() })
+        }
+        x = prev_x
+        y = prev_y
+        back_d = back_d - 1i64
+    }
+    while x > 0i64 && y > 0i64 {
+        out.push(DiffOp { kind: .Equal, line: a[(x - 1i64).to_u64()].clone() })
+        x = x - 1i64
+        y = y - 1i64
+    }
+    while x > 0i64 {
+        out.push(DiffOp { kind: .Delete, line: a[(x - 1i64).to_u64()].clone() })
+        x = x - 1i64
+    }
+    while y > 0i64 {
+        out.push(DiffOp { kind: .Insert, line: b[(y - 1i64).to_u64()].clone() })
+        y = y - 1i64
+    }
+    let reversed: Vec<DiffOp> = []
+    let ri = out.len()
+    while ri > 0u64 {
+        ri = ri - 1u64
+        reversed.push(out[ri].clone())
+    }
+    reversed
+}

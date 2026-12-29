@@ -1,0 +1,45 @@
+namespace git_core
+
+fn reset_entry_stat(git_dir: str, entry: IndexEntry, work_tree: Option<str>) -> IndexEntry needs { std.sys.Fs } {
+    let with_stat = entry.clone()
+    match work_tree.clone() {
+        .Some(root) => {
+            let abs = std.path.join(root, entry.name)
+            let stat_opt: Option<std.sys.Stat> = try { Option.Some(std.sys.Fs.lstat(abs)?) } catch { std.sys.IoError { .. } => Option.None }
+            match stat_opt {
+                .Some(st) => {
+                    if !(st.kind is .Dir) {
+                        with_stat = fill_entry_stat(zero_stat_entry(entry.name, entry.oid, entry.mode, 0u8), st, entry.mode)
+                    }
+                }
+                .None => (),
+            }
+        }
+        .None => (),
+    }
+    with_stat
+}
+
+pub fn reset_index_to_tree(git_dir: str, work_tree: Option<str>, tree_oid: str) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
+    let flat = try { flatten_tree(git_dir, tree_oid)? } catch { GitError.Message(text) => fail .Message(text) }
+    let updated: Vec<IndexEntry> = []
+    let i = 0u64
+    while i < flat.len() {
+        updated.push(reset_entry_stat(git_dir, flat[i], work_tree))
+        i = i + 1u64
+    }
+    let sorted = updated
+    sort_index_entries(mut sorted)
+}
+
+pub fn reset_mixed(git_dir: str, work_tree: Option<str>, tree_oid: str) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
+    let entries = reset_index_to_tree(git_dir, work_tree, tree_oid)?
+    try { write_index(git_dir, Index { version: 2u32, entries: entries.clone() })? } catch { GitError.Message(text) => fail .Message(text) }
+    entries
+}
+
+pub fn reset_hard(git_dir: str, work_tree: str, current_tree: Option<str>, tree_oid: str) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
+    let entries = checkout_apply_tree(git_dir, work_tree, current_tree, tree_oid, true)?
+    try { write_index(git_dir, Index { version: 2u32, entries: entries.clone() })? } catch { GitError.Message(text) => fail .Message(text) }
+    entries
+}

@@ -1,0 +1,210 @@
+namespace git_cli
+
+struct RevListOptions {
+    revs: Vec<str>
+    exclude: Vec<str>
+    all: bool
+    count: bool
+    max_count: Option<u64>
+    reverse: bool
+    parents: bool
+    objects: bool
+}
+
+fn rev_list_parse(args: Vec<str>) -> RevListOptions fails { CliError } {
+    let revs: Vec<str> = []
+    let exclude: Vec<str> = []
+    let all = false
+    let count = false
+    let max_count: Option<u64> = Option.None
+    let reverse = false
+    let parents = false
+    let objects = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--all" {
+            all = true
+        } else if arg == "--count" {
+            count = true
+        } else if arg == "--reverse" {
+            reverse = true
+        } else if arg == "--parents" {
+            parents = true
+        } else if arg == "--objects" {
+            objects = true
+        } else if arg == "--topo-order" || arg == "--date-order" || arg == "--no-walk=none" {
+            ()
+        } else if arg == "-n" || arg == "--max-count" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: option `max-count' requires a value\n") }
+            max_count = Option.Some(diff_parse_u64(args[i].clone()))
+        } else if arg.starts_with("--max-count=") {
+            max_count = Option.Some(diff_parse_u64(arg[12..arg.len()].clone()))
+        } else if arg.starts_with("-n") && arg.len() > 2u64 {
+            max_count = Option.Some(diff_parse_u64(arg[2..arg.len()].clone()))
+        } else if arg == "-h" || arg == "--help" {
+            fail .CommandUsage("usage: git rev-list [<options>] <commit>... [--] [<path>...]\n")
+        } else if arg.starts_with("--") {
+            ()
+        } else if arg.starts_with("^") {
+            exclude.push(arg[1..arg.len()].clone())
+        } else {
+            revs.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    RevListOptions { revs, exclude, all, count, max_count, reverse, parents, objects }
+}
+
+pub fn run_rev_list(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let parsed = try { rev_list_parse(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let tips: Vec<str> = []
+    let excluded: Vec<str> = []
+    for spec in parsed.revs.clone() {
+        match git_core.parse_range(spec) {
+            .Some(range) => {
+                let left = match git_core.parse_revision(git_dir, range.left) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${range.left}'\n"); return 128 } }
+                let right = match git_core.parse_revision(git_dir, range.right) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${range.right}'\n"); return 128 } }
+                if range.symmetric {
+                    tips.push(left.clone())
+                    tips.push(right.clone())
+                    for base in git_core.merge_bases(git_dir, left, right) {
+                        excluded.push(base.clone())
+                    }
+                } else {
+                    tips.push(right)
+                    excluded.push(left)
+                }
+            }
+            .None => {
+                let oid = match git_core.parse_revision(git_dir, spec) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${spec}'\n"); return 128 } }
+                tips.push(oid)
+            }
+        }
+    }
+    for spec in parsed.exclude.clone() {
+        let oid = match git_core.parse_revision(git_dir, spec) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '^${spec}'\n"); return 128 } }
+        excluded.push(oid)
+    }
+    if tips.len() == 0u64 || parsed.all {
+        if parsed.all {
+            for tip in git_core.collect_ref_tips(git_dir, true) {
+                tips.push(tip.clone())
+            }
+        } else {
+            tips.push("HEAD")
+        }
+    }
+    let excluded_peeled: Vec<str> = []
+    for item in excluded.clone() {
+        match git_core.peel_to_commit(git_dir, item) {
+            .Some(v) => excluded_peeled.push(v),
+            .None => excluded_peeled.push(item.clone()),
+        }
+    }
+    let nodes = try { git_core.walk_tips(git_dir, tips, excluded_peeled)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let selected: Vec<git_core.CommitNode> = []
+    for node in nodes.clone() {
+        if parsed.max_count is .Some(_) {
+            let limit = match parsed.max_count { .Some(v) => v, .None => 0u64 }
+            if selected.len() >= limit { break }
+        }
+        selected.push(node.clone())
+    }
+    if parsed.reverse {
+        let reversed: Vec<git_core.CommitNode> = []
+        let r = selected.len()
+        let i = r
+        while i > 0u64 {
+            i = i - 1u64
+            reversed.push(selected[i].clone())
+        }
+        selected = reversed
+    }
+    if parsed.count {
+        write_stdout("${selected.len()}\n")
+        return 0u8
+    }
+    let out = ""
+    for node in selected.clone() {
+        out = "${out}${node.oid}"
+        if parsed.parents {
+            for parent in node.commit.parents.clone() {
+                out = "${out} ${parent}"
+            }
+        }
+        out = "${out}\n"
+    }
+    let _ = parsed.objects
+    write_stdout(out)
+    0u8
+}
+
+pub fn run_merge_base(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let all = false
+    let is_ancestor_flag = false
+    let revs: Vec<str> = []
+    for arg in opts.command_args.clone() {
+        if arg == "--all" { all = true }
+        else if arg == "--is-ancestor" { is_ancestor_flag = true }
+        else if arg == "-a" { all = true }
+        else if arg.starts_with("-") { write_stderr("fatal: unknown option ${arg}\n"); return 129 }
+        else { revs.push(arg.clone()) }
+    }
+    if revs.len() < 2u64 {
+        write_stderr("usage: git merge-base [-a | --all] <commit> <commit>...\n");
+        return 129
+    }
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let mut_revs = revs.clone()
+    if is_ancestor_flag {
+        if mut_revs.len() != 2u64 { write_stderr("usage: git merge-base --is-ancestor <commit> <commit>\n"); return 129 }
+        let a = match git_core.parse_revision(git_dir, mut_revs[0].clone()) { .Some(v) => v, .None => return 128 }
+        let b = match git_core.parse_revision(git_dir, mut_revs[1].clone()) { .Some(v) => v, .None => return 128 }
+        if git_core.is_ancestor(git_dir, a, b) { return 0u8 }
+        return 1u8
+    }
+    let first = match git_core.parse_revision(git_dir, mut_revs[0].clone()) { .Some(v) => v, .None => { write_stderr("fatal: Not a valid object name ${mut_revs[0]}\n"); return 128 } }
+    let second = match git_core.parse_revision(git_dir, mut_revs[1].clone()) { .Some(v) => v, .None => { write_stderr("fatal: Not a valid object name ${mut_revs[1]}\n"); return 128 } }
+    let bases = git_core.merge_bases(git_dir, first, second)
+    if bases.len() == 0u64 {
+        return 1u8
+    }
+    if all {
+        for base in bases.clone() { write_stdout("${base}\n") }
+    } else {
+        write_stdout("${bases[0]}\n")
+    }
+    0u8
+}
+
+pub fn run_show_branch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let refs = try { git_core.list_refs(git_dir)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let names: Vec<str> = []
+    let tips: Vec<str> = []
+    for entry in refs.clone() {
+        if entry.name.starts_with("refs/heads/") {
+            names.push(git_core.dag_short_branch(entry.name))
+            tips.push(entry.oid.clone())
+        }
+    }
+    if names.len() == 0u64 {
+        return 0u8
+    }
+    let header = ""
+    let i = 0u64
+    while i < names.len() {
+        header = "${header}${if i == 0u64 { "*" } else { " " }} [${names[i]}]\n"
+        i = i + 1u64
+    }
+    let out = "${header}-------------------------------------------------------------------\n"
+    let _ = tips
+    write_stdout(out)
+    0u8
+}

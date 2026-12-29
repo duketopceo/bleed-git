@@ -1,0 +1,111 @@
+namespace git_cli
+
+struct ShowOptions {
+    format: Option<str>
+    name_only: bool
+    name_status: bool
+    stat: bool
+    no_patch: bool
+    spec: str
+}
+
+fn show_parse(args: Vec<str>) -> ShowOptions fails { CliError } {
+    let format: Option<str> = Option.None
+    let name_only = false
+    let name_status = false
+    let stat = false
+    let no_patch = false
+    let spec = "HEAD"
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--name-only" { name_only = true }
+        else if arg == "--name-status" { name_status = true }
+        else if arg == "--stat" { stat = true }
+        else if arg == "--no-patch" || arg == "-s" { no_patch = true }
+        else if arg == "--format" || arg == "--pretty" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: option `format' requires a value\n") }
+            format = Option.Some(args[i].clone())
+        } else if arg.starts_with("--format=") {
+            format = Option.Some(arg[9..arg.len()].clone())
+        } else if arg.starts_with("--pretty=") {
+            format = Option.Some(arg[9..arg.len()].clone())
+        } else if arg == "-p" || arg == "--patch" || arg == "--no-color" {
+            ()
+        } else if arg == "-h" || arg == "--help" {
+            fail .CommandUsage("usage: git show [<options>] [<object>]\n")
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `$arg'\n")
+        } else {
+            spec = arg.clone()
+        }
+        i = i + 1u64
+    }
+    ShowOptions { format, name_only, name_status, stat, no_patch, spec }
+}
+
+pub fn run_show(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let parsed = try { show_parse(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let oid = match git_core.parse_revision(git_dir, parsed.spec) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${parsed.spec}'\n"); return 128 } }
+    let obj = try { git_core.read(git_dir, oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    if obj.kind == "tag" {
+        let text = try { std.text.from_utf8_slice(obj.data)? } catch { std.Malformed { .. } => { write_stderr("fatal: invalid tag\n"); return 128 } }
+        write_stdout("${text}\n")
+        let peeled_pair = try { git_core.peel_object(git_dir, oid)? } catch { git_core.GitError.Message(_) => return 0u8 }
+        let peeled = peeled_pair.1
+        let kind = try { git_core.read(git_dir, peeled)? } catch { git_core.GitError.Message(_) => return 0u8 }
+        if kind.kind != "commit" {
+            write_stdout("${peeled}\n")
+            return 0u8
+        }
+        let tag_commit = try { git_core.read_commit(git_dir, peeled)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        show_commit(git_dir, peeled, tag_commit, parsed)
+        return 0u8
+    }
+    if obj.kind == "commit" {
+        let commit = try { git_core.read_commit(git_dir, oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        show_commit(git_dir, oid, commit, parsed)
+        return 0u8
+    }
+    if obj.kind == "tree" {
+        let tree = try { git_core.parse_tree(obj.data.clone())? } catch { git_core.GitError.Message(_) => [] }
+        for entry in tree.clone() {
+            write_stdout("${git_core.format_mode6(entry.mode)} ${if entry.mode == 16384u32 { "tree" } else { "blob" }} ${entry.oid}\t${entry.name}\n")
+        }
+        return 0u8
+    }
+    if obj.kind == "blob" {
+        let data = obj.data.clone()
+        let text = try { std.text.from_utf8_slice(data.clone())? } catch { std.Malformed { .. } => { write_stdout_bytes(data); return 0u8 } }
+        write_stdout(text)
+        return 0u8
+    }
+    write_stderr("fatal: bad object ${oid}\n")
+    128
+}
+
+fn show_commit(git_dir: str, oid: str, commit: git_core.Commit, parsed: ShowOptions) needs { std.sys.Fs, std.sys.Stdio } {
+    let header = match parsed.format.clone() {
+        .Some(fmt) => "${log_expand_format(git_dir, oid, commit, fmt)}\n"
+        .None => log_format_default(git_dir, oid, commit),
+    }
+    write_stdout(header)
+    if parsed.no_patch {
+        return ()
+    }
+    let dopts = git_core.default_diff_options()
+    let old_parent: Option<str> = if commit.parents.len() > 0u64 { Option.Some(commit.parents[0].clone()) } else { Option.None }
+    let entries = try { git_core.diff_commit_trees(git_dir, old_parent, oid, dopts)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return } }
+    if parsed.name_only {
+        write_stdout(git_core.diff_name_only(entries, false))
+    } else if parsed.name_status {
+        write_stdout(git_core.diff_name_status(entries, false))
+    } else if parsed.stat {
+        write_stdout(git_core.diff_stat(entries, git_dir))
+    } else {
+        write_stdout(git_core.diff_patch(git_dir, entries, 3u64))
+    }
+}

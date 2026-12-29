@@ -1,0 +1,477 @@
+namespace git_cli
+
+struct LogCliOptions {
+    format: Option<str>,
+    oneline: bool,
+    all: bool,
+    max_count: Option<u64>,
+    skip: u64,
+    reverse: bool,
+    revs: Vec<str>,
+    excluded: Vec<str>,
+    specs: Vec<str>,
+}
+
+fn log_usage() -> str {
+    "usage: git log [<options>] [<revision-range>] [[--] <path>...]\n"
+}
+
+fn log_parse_count(raw: str) -> u64 fails { CliError } {
+    try {
+        std.num.parse_u64(raw)?
+    } catch {
+        std.Malformed { .. } => fail .CommandUsage("fatal: invalid max-count\n")
+        std.Overflow { .. } => fail .CommandUsage("fatal: invalid max-count\n")
+    }
+}
+
+fn log_parse(args: Vec<str>) -> LogCliOptions fails { CliError } {
+    let format: Option<str> = Option.None
+    let oneline = false
+    let all = false
+    let max_count: Option<u64> = Option.None
+    let skip = 0u64
+    let reverse = false
+    let revs: Vec<str> = []
+    let excluded: Vec<str> = []
+    let specs: Vec<str> = []
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if end_opts {
+            specs.push(arg.clone())
+        } else if arg == "-h" || arg == "--help" {
+            fail .CommandUsage(log_usage())
+        } else if arg == "--all" {
+            all = true
+        } else if arg == "--reverse" {
+            reverse = true
+        } else if arg == "--oneline" {
+            oneline = true
+        } else if arg == "--format" || arg == "--pretty" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `format' requires a value\n")
+            }
+            format = Option.Some(args[i].clone())
+        } else if arg.starts_with("--format=") {
+            format = Option.Some(arg[9..arg.len()].clone())
+        } else if arg.starts_with("--pretty=") {
+            let value = arg[9..arg.len()].clone()
+            if value.starts_with("format:") {
+                format = Option.Some(value[7..value.len()].clone())
+            } else if value == "oneline" {
+                oneline = true
+            } else if value == "medium" || value == "short" || value == "full" {
+                format = Option.None
+                oneline = false
+            }
+        } else if arg == "-n" || arg == "--max-count" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `max-count' requires a value\n")
+            }
+            max_count = Option.Some(log_parse_count(args[i].clone())?)
+        } else if arg.starts_with("-n") && arg.len() > 2u64 {
+            max_count = Option.Some(log_parse_count(arg[2..arg.len()].clone())?)
+        } else if arg.starts_with("--max-count=") {
+            max_count = Option.Some(log_parse_count(arg[12..arg.len()].clone())?)
+        } else if arg.starts_with("--skip=") {
+            skip = log_parse_count(arg[7..arg.len()].clone())?
+        } else if arg.starts_with("-") && arg.len() > 1u64 && !arg.starts_with("--") {
+            let digits = arg[1..arg.len()].clone()
+            if digits.len() > 0u64 && digits.byte(0u64) >= 48u8 && digits.byte(0u64) <= 57u8 {
+                max_count = Option.Some(log_parse_count(digits)?)
+            } else {
+                fail .CommandUsage("error: unknown option `$arg'\n${log_usage()}")
+            }
+        } else if arg.starts_with("^") {
+            excluded.push(arg[1..arg.len()].clone())
+        } else {
+            revs.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    LogCliOptions {
+        format,
+        oneline,
+        all,
+        max_count,
+        skip,
+        reverse,
+        revs,
+        excluded,
+        specs,
+    }
+}
+
+fn log_zone_offset(zone: str) -> i64 {
+    let digits = git_core.parse_git_date("0 ${zone}", 0i64, "+0000").1
+    let sign = 1i64
+    if digits.starts_with("-") { sign = -1i64 }
+    let hours: i64 = try { std.num.parse_i64(digits[1..3].clone())? } catch {
+        std.Malformed { .. } => 0i64
+        std.Overflow { .. } => 0i64
+    }
+    let minutes: i64 = try { std.num.parse_i64(digits[3..5].clone())? } catch {
+        std.Malformed { .. } => 0i64
+        std.Overflow { .. } => 0i64
+    }
+    sign * (hours * 3600i64 + minutes * 60i64)
+}
+
+fn log_human_date(sig: git_core.Signature) -> str {
+    let offset = log_zone_offset(sig.zone)
+    let ts = std.time.Timestamp { ns: sig.timestamp * 1000000000i64 }
+    let dt = std.time.at_offset(ts, offset)
+    let base = std.time.format_civil(dt, "%a %b %e %H:%M:%S %Y")
+    "${base} ${sig.zone}"
+}
+
+pub fn log_subject(message: str) -> str {
+    let i = 0u64
+    while i < message.len() {
+        if message.byte(i) == 10u8 {
+            return message[0..i].trim().clone()
+        }
+        i = i + 1u64
+    }
+    message.trim().clone()
+}
+
+pub fn log_body(message: str) -> str {
+    let first = 0u64
+    while first < message.len() {
+        if message.byte(first) == 10u8 {
+            break
+        }
+        first = first + 1u64
+    }
+    if first >= message.len() {
+        return ""
+    }
+    let rest = message[first + 1u64..message.len()].clone()
+    if rest.starts_with("\n") {
+        rest = rest[1..rest.len()].clone()
+    }
+    rest.clone()
+}
+
+pub fn log_abbrev(git_dir: str, oid: str) -> str needs { std.sys.Fs } {
+    git_core.abbreviate_oid(git_dir, oid, 7u64)
+}
+
+fn log_parents_text(git_dir: str, parents: Vec<str>, abbrev: bool) -> str needs { std.sys.Fs } {
+    let out = ""
+    let i = 0u64
+    while i < parents.len() {
+        if i > 0u64 { out = "${out} " }
+        if abbrev {
+            out = "${out}${log_abbrev(git_dir, parents[i].clone())}"
+        } else {
+            out = "${out}${parents[i]}"
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+fn log_i64_text(value: i64) -> str {
+    let out = std.bytes.Bytes.new()
+    if value < 0i64 {
+        out.push_byte(45u8)
+        out.push_u64(0u64 - value.to_u64())
+    } else {
+        out.push_u64(value.to_u64())
+    }
+    out.into_str_lossy()
+}
+
+fn log_format_strict_date(timestamp: i64, zone: str) -> str {
+    let iso = git_core.format_iso_date(timestamp, zone)
+    if iso.len() < 25u64 {
+        return iso
+    }
+    let date = iso[0..10].clone()
+    let time = iso[11..19].clone()
+    let zone_text = iso[19..22].clone()
+    let minutes = iso[23..25].clone()
+    "${date} ${time} ${zone_text}${minutes}"
+}
+
+pub fn log_expand_format(git_dir: str, oid: str, commit: git_core.Commit, fmt: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    let i = 0u64
+    while i < fmt.len() {
+        let b = fmt.byte(i)
+        if b != 37u8 || i + 1u64 >= fmt.len() {
+            out = "${out}${fmt[i..i + 1u64]}"
+            i = i + 1u64
+            continue
+        }
+        let c = fmt.byte(i + 1u64)
+        i = i + 2u64
+        if c == 72u8 {
+            out = "${out}${oid}"
+        } else if c == 104u8 {
+            out = "${out}${log_abbrev(git_dir, oid)}"
+        } else if c == 84u8 {
+            out = "${out}${commit.tree}"
+        } else if c == 116u8 {
+            out = "${out}${log_abbrev(git_dir, commit.tree)}"
+        } else if c == 80u8 {
+            out = "${out}${log_parents_text(git_dir, commit.parents, false)}"
+        } else if c == 112u8 {
+            out = "${out}${log_parents_text(git_dir, commit.parents, true)}"
+        } else if c == 97u8 && i < fmt.len() {
+            let next = fmt.byte(i)
+            if next == 110u8 { out = "${out}${commit.author.name}"; i = i + 1u64 }
+            else if next == 101u8 { out = "${out}${commit.author.email}"; i = i + 1u64 }
+            else if next == 73u8 { out = "${out}${git_core.format_iso_date(commit.author.timestamp, commit.author.zone)}"; i = i + 1u64 }
+            else if next == 116u8 { out = "${out}${log_i64_text(commit.author.timestamp)}"; i = i + 1u64 }
+            else if next == 105u8 { out = "${out}${log_format_strict_date(commit.author.timestamp, commit.author.zone)}"; i = i + 1u64 }
+            else { out = "${out}%a" }
+        } else if c == 99u8 && i < fmt.len() {
+            let next = fmt.byte(i)
+            if next == 110u8 { out = "${out}${commit.committer.name}"; i = i + 1u64 }
+            else if next == 101u8 { out = "${out}${commit.committer.email}"; i = i + 1u64 }
+            else if next == 73u8 { out = "${out}${git_core.format_iso_date(commit.committer.timestamp, commit.committer.zone)}"; i = i + 1u64 }
+            else if next == 116u8 { out = "${out}${log_i64_text(commit.committer.timestamp)}"; i = i + 1u64 }
+            else if next == 105u8 { out = "${out}${log_format_strict_date(commit.committer.timestamp, commit.committer.zone)}"; i = i + 1u64 }
+            else { out = "${out}%c" }
+        } else if c == 115u8 {
+            out = "${out}${log_subject(commit.message)}"
+        } else if c == 98u8 {
+            out = "${out}${log_body(commit.message)}"
+        } else if c == 66u8 {
+            out = "${out}${commit.message}"
+        } else if c == 110u8 {
+            out = "${out}\n"
+        } else if c == 37u8 {
+            out = "${out}%"
+        } else {
+            out = "${out}%${fmt[i - 1u64..i]}"
+        }
+    }
+    out
+}
+
+pub fn log_format_default(git_dir: str, oid: str, commit: git_core.Commit) -> str needs { std.sys.Fs } {
+    let out = "commit ${oid}\n"
+    if commit.parents.len() > 1u64 {
+        out = "${out}Merge:${log_parents_text(git_dir, commit.parents, true)}\n"
+    }
+    out = "${out}Author: ${commit.author.name} <${commit.author.email}>\n"
+    out = "${out}Date:   ${log_human_date(commit.author)}\n\n"
+    let msg = commit.message.clone()
+    let end = if msg.ends_with("\n") { msg.len() - 1u64 } else { msg.len() }
+    let i = 0u64
+    let line = ""
+    while i < end {
+        if msg.byte(i) == 10u8 {
+            out = "${out}    ${line}\n"
+            line = ""
+        } else {
+            line = "${line}${msg[i..i + 1u64]}"
+        }
+        i = i + 1u64
+    }
+    out = "${out}    ${line}\n"
+    out
+}
+
+fn log_commit_touches(git_dir: str, oid: str, specs: Vec<str>) -> bool needs { std.sys.Fs } fails { CliError } {
+    let commit = try { git_core.read_commit(git_dir, oid)? } catch { git_core.GitError.Message(text) => fail .Fatal("fatal: ${text}\n") }
+    let current = try { git_core.flatten_tree(git_dir, commit.tree)? } catch { git_core.GitError.Message(_) => [] }
+    let parents: Vec<Vec<git_core.IndexEntry>> = []
+    for parent_oid in commit.parents.clone() {
+        let pcommit = try { git_core.read_commit(git_dir, parent_oid)? } catch { git_core.GitError.Message(_) => continue }
+        let tree = try { git_core.flatten_tree(git_dir, pcommit.tree)? } catch { git_core.GitError.Message(_) => [] }
+        parents.push(tree)
+    }
+    if parents.len() == 0u64 {
+        let ci = 0u64
+        while ci < current.len() {
+            let entry = current[ci]
+            if any_spec_matches(entry.name, specs) {
+                return true
+            }
+            ci = ci + 1u64
+        }
+        return false
+    }
+    let pi = 0u64
+    while pi < parents.len() {
+        let parent = parents[pi]
+        let ci = 0u64
+        while ci < current.len() {
+            let entry = current[ci]
+            if any_spec_matches(entry.name, specs) {
+                let found = false
+                let oi = 0u64
+                while oi < parent.len() {
+                    let old = parent[oi]
+                    if old.name == entry.name {
+                        found = true
+                        if old.oid != entry.oid || old.mode != entry.mode {
+                            return true
+                        }
+                    }
+                    oi = oi + 1u64
+                }
+                if !found {
+                    return true
+                }
+            }
+            ci = ci + 1u64
+        }
+        let oi = 0u64
+        while oi < parent.len() {
+            let old = parent[oi]
+            if any_spec_matches(old.name, specs) {
+                let found = false
+                let cj = 0u64
+                while cj < current.len() {
+                    let entry = current[cj]
+                    if entry.name == old.name {
+                        found = true
+                        if entry.oid != old.oid || entry.mode != old.mode {
+                            return true
+                        }
+                    }
+                    cj = cj + 1u64
+                }
+                if !found {
+                    return true
+                }
+            }
+            oi = oi + 1u64
+        }
+        pi = pi + 1u64
+    }
+    false
+}
+
+fn log_render_node(git_dir: str, node: git_core.CommitNode, parsed: LogCliOptions) -> str needs { std.sys.Fs } {
+    if parsed.oneline {
+        return "${log_abbrev(git_dir, node.oid)} ${log_subject(node.commit.message)}\n"
+    }
+    match parsed.format.clone() {
+        .Some(fmt) => "${log_expand_format(git_dir, node.oid, node.commit, fmt)}\n",
+        .None => log_format_default(git_dir, node.oid, node.commit),
+    }
+}
+
+pub fn run_log(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let parsed = try { log_parse(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let tips: Vec<str> = []
+    let excluded: Vec<str> = []
+    for spec in parsed.revs.clone() {
+        match git_core.parse_range(spec) {
+            .Some(range) => {
+                let left = git_core.parse_revision(git_dir, range.left)
+                let right = git_core.parse_revision(git_dir, range.right)
+                if left is .None || right is .None {
+                    write_stderr("fatal: ambiguous argument '${spec}': unknown revision or path not in the working tree.\n")
+                    return 128
+                }
+                let lo = match left { .Some(v) => v.clone(), .None => "" }
+                let hi = match right { .Some(v) => v.clone(), .None => "" }
+                if range.symmetric {
+                    tips.push(lo.clone())
+                    tips.push(hi.clone())
+                    let bases = git_core.merge_bases(git_dir, lo, hi)
+                    for base in bases {
+                        excluded.push(base.clone())
+                    }
+                } else {
+                    tips.push(hi.clone())
+                    excluded.push(lo.clone())
+                }
+            }
+            .None => {
+                let oid = match git_core.parse_revision(git_dir, spec) {
+                    .Some(value) => value,
+                    .None => {
+                        write_stderr("fatal: ambiguous argument '${spec}': unknown revision or path not in the working tree.\n")
+                        return 128
+                    }
+                }
+                tips.push(oid.clone())
+            }
+        }
+    }
+    for spec in parsed.excluded.clone() {
+        let oid = match git_core.parse_revision(git_dir, spec) {
+            .Some(value) => value,
+            .None => {
+                write_stderr("fatal: bad revision '^${spec}'\n")
+                return 128
+            }
+        }
+        excluded.push(oid.clone())
+    }
+    if tips.len() == 0u64 {
+        tips = git_core.collect_ref_tips(git_dir, parsed.all)
+    } else if parsed.all {
+        for tip in git_core.collect_ref_tips(git_dir, true) {
+            tips.push(tip.clone())
+        }
+    }
+    let excluded_peeled: Vec<str> = []
+    for item in excluded.clone() {
+        match git_core.peel_to_commit(git_dir, item) {
+            .Some(value) => excluded_peeled.push(value),
+            .None => excluded_peeled.push(item.clone()),
+        }
+    }
+    let nodes = try { git_core.walk_tips(git_dir, tips, excluded_peeled)? } catch { git_core.GitError.Message(text) => {
+        write_stderr("fatal: ${text}\n")
+        return 128
+    } }
+    let ordered: Vec<git_core.CommitNode> = []
+    let normalized_specs: Vec<str> = []
+    for spec in parsed.specs.clone() {
+        normalized_specs.push(normalize_spec(spec))
+    }
+    for node in nodes {
+        if normalized_specs.len() > 0u64 {
+            let touches = try { log_commit_touches(git_dir, node.oid, normalized_specs)? } catch { err => { report_error(err); return exit_code(err) } }
+            if !touches {
+                continue
+            }
+        }
+        ordered.push(node.clone())
+    }
+    let start = if parsed.skip < ordered.len() { parsed.skip } else { ordered.len() }
+    let sliced: Vec<git_core.CommitNode> = []
+    let idx = start
+    while idx < ordered.len() {
+        if parsed.max_count is .Some(limit) {
+            let max_value = match parsed.max_count { .Some(v) => v, .None => 0u64 }
+            if sliced.len() >= max_value {
+                break
+            }
+        }
+        sliced.push(ordered[idx].clone())
+        idx = idx + 1u64
+    }
+    if parsed.reverse {
+        let reversed: Vec<git_core.CommitNode> = []
+        let r = sliced.len()
+        while r > 0u64 {
+            reversed.push(sliced[r - 1u64].clone())
+            r = r - 1u64
+        }
+        sliced = reversed
+    }
+    for node in sliced.clone() {
+        write_stdout(log_render_node(git_dir, node, parsed))
+    }
+    0u8
+}

@@ -1,0 +1,207 @@
+namespace git_core
+
+pub struct Commit {
+    pub tree: str,
+    pub parents: Vec<str>,
+    pub author: Signature,
+    pub committer: Signature,
+    pub message: str,
+}
+
+pub fn parse_commit(data: [u8]) -> Option<Commit> fails { GitError } {
+    let text = try {
+        std.text.from_utf8_slice(data)?
+    } catch {
+        std.Malformed { .. } => fail .Message("invalid commit object")
+    }
+    let header_end: u64 = try {
+        std.text.find(text, "\n\n")?
+    } catch {
+        std.NotFound { .. } => return Option.None
+    }
+    let headers = std.text.lines(text[0..header_end].clone())
+    let tree = ""
+    let parents: Vec<str> = []
+    let author: Option<Signature> = Option.None
+    let committer: Option<Signature> = Option.None
+    let saw_tree = false
+    for line in headers {
+        if line.starts_with("tree ") && line.len() >= 45u64 {
+            tree = line[5..45].clone()
+            saw_tree = true
+        } else if line.starts_with("parent ") && line.len() >= 47u64 {
+            parents.push(line[7..47].clone())
+        } else if line.starts_with("author ") {
+            author = parse_signature_line(line[7..line.len()].clone())
+        } else if line.starts_with("committer ") {
+            committer = parse_signature_line(line[10..line.len()].clone())
+        }
+    }
+    if !saw_tree {
+        return Option.None
+    }
+    let author_sig = match author {
+        .Some(value) => value,
+        .None => return Option.None,
+    }
+    let committer_sig = match committer {
+        .Some(value) => value,
+        .None => return Option.None,
+    }
+    let message = if header_end + 2u64 <= text.len() {
+        text[header_end + 2u64..text.len()].clone()
+    } else {
+        ""
+    }
+    Option.Some(Commit {
+        tree: tree.clone(),
+        parents: parents.clone(),
+        author: author_sig,
+        committer: committer_sig,
+        message: message.clone(),
+    })
+}
+
+pub fn encode_commit(commit: Commit) -> Vec<u8> {
+    let out = "tree ${commit.tree}\n"
+    for parent in commit.parents.clone() {
+        out = "${out}parent ${parent}\n"
+    }
+    out = "${out}author ${format_signature(commit.author)}\n"
+    out = "${out}committer ${format_signature(commit.committer)}\n\n"
+    out = "${out}${commit.message}"
+    std.bytes.of_str(out)
+}
+
+pub fn write_commit(git_dir: str, commit: Commit) -> str needs { std.sys.Fs } fails { GitError } {
+    let data = encode_commit(commit)
+    try { write(git_dir, "commit", data)? } catch { GitError.Message(text) => fail .Message(text) }
+}
+
+pub fn read_commit(git_dir: str, oid: str) -> Commit needs { std.sys.Fs } fails { GitError } {
+    let obj = read(git_dir, oid)?
+    if obj.kind != "commit" {
+        fail .Message("object '${oid}' is not a commit")
+    }
+    match parse_commit(obj.data)? {
+        .Some(value) => value,
+        .None => fail .Message("corrupt commit object '${oid}'"),
+    }
+}
+
+pub fn commit_summary(message: str) -> str {
+    let lines = std.text.lines(message.trim())
+    if lines.len() == 0u64 {
+        return ""
+    }
+    lines[0].trim().clone()
+}
+
+pub fn commit_subject(message: str) -> str {
+    let trimmed = message.trim()
+    let lines = std.text.lines(trimmed)
+    if lines.len() == 0u64 {
+        return ""
+    }
+    if lines.len() == 1u64 {
+        return lines[0].trim().clone()
+    }
+    let first = lines[0].trim()
+    let second = lines[1].trim()
+    if second.len() == 0u64 || std.text.lines(trimmed).len() > 2u64 {
+        return first.clone()
+    }
+    let joined = "${first} ${second}"
+    return joined
+}
+
+fn commit_tree_has_name(names: Vec<str>, name: str) -> bool {
+    for item in names {
+        if item == name {
+            return true
+        }
+    }
+    false
+}
+
+fn build_tree_recursive(git_dir: str, entries: Vec<IndexEntry>, prefix: str) -> str needs { std.sys.Fs } fails { GitError } {
+    let out: Vec<TreeEntry> = []
+    let dirs: Vec<str> = []
+    for entry in entries.clone() {
+        if !entry.name.starts_with(prefix) {
+            continue
+        }
+        let rel = entry.name[prefix.len()..entry.name.len()].clone()
+        let slash: Option<u64> = try {
+            Option.Some(std.text.find(rel, "/")?)
+        } catch {
+            std.NotFound { .. } => Option.None
+        }
+        match slash {
+            .Some(pos) => {
+                let dir_name = rel[0..pos].clone()
+                if !commit_tree_has_name(dirs, dir_name) {
+                    dirs.push(dir_name.clone())
+                    let child_prefix = "${prefix}${dir_name}/"
+                    let child_oid = build_tree_recursive(git_dir, entries, child_prefix)?
+                    out.push(TreeEntry { mode: MODE_TREE, name: dir_name.clone(), oid: child_oid })
+                }
+            }
+            .None => {
+                out.push(TreeEntry { mode: entry.mode, name: rel.clone(), oid: entry.oid.clone() })
+            }
+        }
+    }
+    let data = encode_tree(out)?
+    try { write(git_dir, "tree", data)? } catch { GitError.Message(text) => fail .Message(text) }
+}
+
+pub fn build_tree_from_index(git_dir: str, entries: Vec<IndexEntry>) -> str needs { std.sys.Fs } fails { GitError } {
+    let stage0: Vec<IndexEntry> = []
+    for entry in entries.clone() {
+        if entry_stage(entry) == 0u8 {
+            stage0.push(entry.clone())
+        } else {
+            fail .Message("cannot commit with unmerged index entries")
+        }
+    }
+    build_tree_recursive(git_dir, stage0, "")?
+}
+
+pub fn cleanup_commit_message(raw: str) -> str {
+    let lines = std.text.lines(raw)
+    let kept: Vec<str> = []
+    for line in lines {
+        let trimmed_end = line.trim()
+        kept.push(trimmed_end.clone())
+    }
+    let start = 0u64
+    let end = kept.len()
+    while start < end && kept[start].len() == 0u64 {
+        start = start + 1u64
+    }
+    while end > start && kept[end - 1u64].len() == 0u64 {
+        end = end - 1u64
+    }
+    let out = ""
+    let i = start
+    while i < end {
+        out = "${out}${kept[i]}\n"
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn commit_trailers(raw: str) -> Vec<str> {
+    let lines = std.text.lines(raw)
+    let out: Vec<str> = []
+    let i = 0u64
+    while i < lines.len() {
+        let line = lines[i]
+        if line.starts_with("Signed-off-by:") || line.starts_with("Co-authored-by:") || line.starts_with("Reviewed-by:") || line.starts_with("Acked-by:") || line.starts_with("Tested-by:") {
+            out.push(line.clone())
+        }
+        i = i + 1u64
+    }
+    out
+}

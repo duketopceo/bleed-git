@@ -1,0 +1,254 @@
+namespace git_cli
+
+struct BranchOptions {
+    show_current: bool
+    verbose: bool
+    delete: bool
+    force: bool
+    rename: bool
+    remote: bool
+    all: bool
+    message: str
+    args: Vec<str>
+}
+
+fn branch_parse(args: Vec<str>) -> BranchOptions fails { CliError } {
+    let show_current = false
+    let verbose = false
+    let delete = false
+    let force = false
+    let rename = false
+    let remote = false
+    let all = false
+    let message = ""
+    let rest: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--show-current" { show_current = true }
+        else if arg == "-v" || arg == "--verbose" { verbose = true }
+        else if arg == "-d" || arg == "--delete" { delete = true }
+        else if arg == "-D" { delete = true; force = true }
+        else if arg == "-f" || arg == "--force" { force = true }
+        else if arg == "-m" || arg == "--move" { rename = true }
+        else if arg == "-M" { rename = true; force = true }
+        else if arg == "-r" || arg == "--remotes" { remote = true }
+        else if arg == "-a" || arg == "--all" { all = true }
+        else if arg == "-m" { rename = true }
+        else if arg == "-q" || arg == "--quiet" { () }
+        else if arg == "--no-merged" || arg == "--merged" {
+            i = i + 1u64
+        } else if arg.starts_with("--format=") {
+            ()
+        } else if arg == "-h" || arg == "--help" {
+            fail .CommandUsage("usage: git branch [<options>] [-r] [<pattern>...]\n")
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `$arg'\n")
+        } else {
+            rest.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    BranchOptions { show_current, verbose, delete, force, rename, remote, all, message, args: rest }
+}
+
+fn branch_is_merged(git_dir: str, oid: str, head_oid: Option<str>) -> bool needs { std.sys.Fs } {
+    match head_oid.clone() {
+        .Some(h) => git_core.is_ancestor(git_dir, oid, h),
+        .None => false,
+    }
+}
+
+fn branch_ref(name: str) -> str {
+    "refs/heads/${name}"
+}
+
+fn branch_reflog_names(opts: GlobalOptions, repo: git_core.Repo, refname: str, create: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let names: Vec<str> = []
+    let enabled = update_ref_log_enabled(opts, repo, refname, create)
+    if enabled {
+        names.push(refname.clone())
+    }
+    names
+}
+
+fn branch_update(git_dir: str, name: str, new_oid: Option<str>, old_oid: Option<str>, message: str, ident: str, log_refs: Vec<str>, no_deref: bool) -> Option<str> needs { std.sys.Fs } {
+    try {
+        git_core.update_ref(git_dir, git_core.RefUpdate {
+            name: name.clone(),
+            new_oid: new_oid.clone(),
+            old_oid: old_oid.clone(),
+            no_deref: no_deref,
+            message: message.clone(),
+            ident: ident.clone(),
+            log_refs: log_refs.clone(),
+        })?
+        Option.None
+    } catch {
+        git_core.RefUpdateError.Message(text) => Option.Some(text.clone())
+        git_core.RefUpdateError.Locked(_, _, _) => Option.Some("cannot lock ref '${name}'".clone())
+    }
+}
+
+pub fn run_branch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let parsed = try { branch_parse(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let head_ref: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    if parsed.show_current {
+        match head_ref.clone() {
+            .Some(target) => {
+                if target.starts_with("refs/heads/") {
+                    write_stdout("${target[11..target.len()]}\n")
+                }
+            }
+            .None => ()
+        }
+        return 0u8
+    }
+    if parsed.rename {
+        if parsed.args.len() == 0u64 || parsed.args.len() > 2u64 {
+            write_stderr("usage: git branch (-m | -M) [<oldbranch>] <newbranch>\n")
+            return 129
+        }
+        let old_name = if parsed.args.len() == 1u64 {
+            match head_ref.clone() {
+                .Some(target) => if target.starts_with("refs/heads/") { target[11..target.len()].clone() } else { write_stderr("fatal: cannot rename detached HEAD\n"); return 128 },
+                .None => { write_stderr("fatal: cannot rename detached HEAD\n"); return 128 }
+            }
+        } else { parsed.args[0].clone() }
+        let new_name = if parsed.args.len() == 1u64 { parsed.args[0].clone() } else { parsed.args[1].clone() }
+        let old_ref = branch_ref(old_name)
+        let new_ref = branch_ref(new_name)
+        if !git_core.is_valid_refname(old_ref) || !git_core.is_valid_refname(new_ref) {
+            write_stderr("fatal: '${new_name}' is not a valid branch name\n")
+            return 128
+        }
+        let old_oid: Option<str> = try { git_core.resolve_ref(git_dir, old_ref)? } catch { git_core.GitError.Message(_) => Option.None }
+        let old_value = match old_oid.clone() {
+            .Some(v) => v,
+            .None => { write_stderr("error: refname ${old_ref} doesn't exist\n"); return 1 }
+        }
+        let exists: Option<str> = try { git_core.resolve_ref(git_dir, new_ref)? } catch { git_core.GitError.Message(_) => Option.None }
+        if exists is .Some(_) && !parsed.force {
+            write_stderr("fatal: a branch named '${new_name}' already exists\n")
+            return 128
+        }
+        let ident = committer_ident(opts, .Some(git_core.Repo { git_dir: repo.git_dir.clone(), work_tree: Option.Some(repo.work_tree.clone()), is_bare: false }))
+        let logs = branch_reflog_names(opts, git_core.Repo { git_dir: repo.git_dir.clone(), work_tree: Option.Some(repo.work_tree.clone()), is_bare: false }, new_ref, true)
+        match branch_update(git_dir, new_ref, Option.Some(old_value.clone()), Option.None, parsed.message, ident, logs, false) {
+            .Some(text) => { write_stderr("fatal: ${text}\n"); return 128 }
+            .None => ()
+        }
+        if head_ref is .Some(target) {
+            if target == old_ref {
+                let head_logs: Vec<str> = []
+                if update_ref_log_enabled(opts, git_core.Repo { git_dir: repo.git_dir.clone(), work_tree: Option.Some(repo.work_tree.clone()), is_bare: false }, "HEAD", false) {
+                    head_logs.push("refs/heads/${new_name}".clone())
+                    head_logs.push("HEAD")
+                }
+                let _ = branch_update(git_dir, "HEAD", Option.None, Option.None, "Branch: renamed refs/heads/${old_name} to refs/heads/${new_name}".clone(), ident, head_logs, false)
+            }
+        }
+        let _ = branch_update(git_dir, old_ref, Option.None, Option.Some(old_value), "Branch: renamed refs/heads/${old_name} to refs/heads/${new_name}".clone(), ident, [], false)
+        return 0u8
+    }
+    if parsed.delete {
+        if parsed.args.len() == 0u64 {
+            write_stderr("fatal: branch name required\n")
+            return 128
+        }
+        let head_oid: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+        for raw in parsed.args.clone() {
+            let name = raw.trim()
+            let refname = branch_ref(name)
+            let oid_opt: Option<str> = try { git_core.resolve_ref(git_dir, refname)? } catch { git_core.GitError.Message(_) => Option.None }
+            let oid = match oid_opt {
+                .Some(v) => v,
+                .None => { write_stderr("error: branch '${name}' not found.\n"); return 1 }
+            }
+            if head_ref is .Some(target) && target == refname {
+                write_stderr("error: cannot delete branch '${name}' used by worktree at '${repo.work_tree}'\n")
+                return 1
+            }
+            if !parsed.force {
+                if !branch_is_merged(git_dir, oid, head_oid) {
+                    write_stderr("error: the branch '${name}' is not fully merged\n")
+                    write_stderr("hint: If you are sure you want to delete it, run 'git branch -D ${name}'\n")
+                    write_stderr("hint: Disable this message with \"git config set advice.forceDeleteBranch false\"\n")
+                    return 1
+                }
+            }
+            let ident = committer_ident(opts, .Some(git_core.Repo { git_dir: repo.git_dir.clone(), work_tree: Option.Some(repo.work_tree.clone()), is_bare: false }))
+            let logs: Vec<str> = branch_reflog_names(opts, git_core.Repo { git_dir: repo.git_dir.clone(), work_tree: Option.Some(repo.work_tree.clone()), is_bare: false }, refname, false)
+            match branch_update(git_dir, refname, Option.None, Option.Some(oid.clone()), parsed.message, ident, logs, false) {
+                .Some(text) => { write_stderr("error: ${text}\n"); return 1 }
+                .None => ()
+            }
+        }
+        return 0u8
+    }
+    if parsed.args.len() == 0u64 {
+        let refs = try { git_core.list_refs(git_dir)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        let out = ""
+        let current_name = match head_ref.clone() {
+            .Some(target) => if target.starts_with("refs/heads/") { target[11..target.len()].clone() } else { "" },
+            .None => "",
+        }
+        for entry in refs.clone() {
+            let name = if entry.name.starts_with("refs/heads/") { entry.name[11..entry.name.len()].clone() } else { "" }
+            if name.len() > 0u64 {
+                if parsed.remote { continue }
+                let mark = if name == current_name { "*" } else { " " }
+                if parsed.verbose {
+                    let subject = branch_subject(git_dir, entry.oid)
+                    out = "${out}${mark} ${name} ${branch_abbrev(git_dir, entry.oid)} ${subject}\n"
+                } else {
+                    out = "${out}${mark} ${name}\n"
+                }
+            }
+        }
+        if parsed.remote && !parsed.verbose {
+            for entry in refs.clone() {
+                if entry.name.starts_with("refs/remotes/") {
+                    let name = entry.name[13..entry.name.len()].clone()
+                    out = "${out}  ${name}\n"
+                }
+            }
+        }
+        write_stdout(out)
+        return 0u8
+    }
+    let name = parsed.args[0].clone()
+    let refname = branch_ref(name)
+    if !git_core.is_valid_refname(refname) {
+        write_stderr("fatal: '${name}' is not a valid branch name\n")
+        return 128
+    }
+    let exists: Option<str> = try { git_core.resolve_ref(git_dir, refname)? } catch { git_core.GitError.Message(_) => Option.None }
+    if exists is .Some(_) && !parsed.force {
+        write_stderr("fatal: a branch named '${name}' already exists\n")
+        return 128
+    }
+    let start = if parsed.args.len() > 1u64 { parsed.args[1].clone() } else { "HEAD" }
+    let start_oid = match git_core.parse_revision(git_dir, start) {
+        .Some(v) => v,
+        .None => { write_stderr("fatal: not a valid object name: '${start}'\n"); return 128 }
+    }
+    let ident = committer_ident(opts, .Some(git_core.Repo { git_dir: repo.git_dir.clone(), work_tree: Option.Some(repo.work_tree.clone()), is_bare: false }))
+    let logs: Vec<str> = []
+    match branch_update(git_dir, refname, Option.Some(start_oid.clone()), Option.None, parsed.message, ident, logs, false) {
+        .Some(text) => { write_stderr("fatal: ${text}\n"); return 128 }
+        .None => ()
+    }
+    0u8
+}
+
+fn branch_subject(git_dir: str, oid: str) -> str needs { std.sys.Fs } {
+    let commit = try { git_core.read_commit(git_dir, oid)? } catch { git_core.GitError.Message(_) => return "" }
+    log_subject(commit.message)
+}
+
+fn branch_abbrev(git_dir: str, oid: str) -> str needs { std.sys.Fs } {
+    git_core.abbreviate_oid(git_dir, oid, 7u64)
+}

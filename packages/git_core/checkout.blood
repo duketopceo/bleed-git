@@ -1,0 +1,149 @@
+namespace git_core
+
+fn checkout_find(entries: Vec<IndexEntry>, name: str) -> Option<IndexEntry> {
+    for entry in entries.clone() {
+        if entry.name == name {
+            return Option.Some(entry.clone())
+        }
+    }
+    Option.None
+}
+
+fn checkout_same(entry: IndexEntry, other: IndexEntry) -> bool {
+    entry.oid == other.oid && entry.mode == other.mode
+}
+
+fn checkout_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _st = std.sys.Fs.lstat(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+pub fn checkout_flatten(git_dir: str, tree: Option<str>) -> Vec<IndexEntry> needs { std.sys.Fs } {
+    match tree {
+        .None => [],
+        .Some(oid) => try { flatten_tree(git_dir, oid)? } catch { GitError.Message(_) => [] },
+    }
+}
+
+pub fn checkout_safety_error(git_dir: str, work_tree: str, current_tree: Option<str>, target_tree: str) -> Option<str> needs { std.sys.Fs } {
+    let current = checkout_flatten(git_dir, current_tree)
+    let target = checkout_flatten(git_dir, Option.Some(target_tree.clone()))
+    let index_now = try { read_index(git_dir)? } catch { GitError.Message(_) => empty_index() }
+    let conflicts: Vec<str> = []
+    for target_entry in target.clone() {
+        let was = checkout_find(current, target_entry.name)
+        let now = checkout_find(index_now.entries, target_entry.name)
+        match was {
+            .Some(old_entry) => {
+                if !checkout_same(old_entry, target_entry) {
+                    match now {
+                        .Some(idx_entry) => {
+                            if !checkout_same(idx_entry, old_entry) {
+                                conflicts.push(target_entry.name.clone())
+                            } else if worktree_entry_modified(work_tree, idx_entry) {
+                                conflicts.push(target_entry.name.clone())
+                            }
+                        }
+                        .None => conflicts.push(target_entry.name.clone()),
+                    }
+                }
+            }
+            .None => {
+                let abs = std.path.join(work_tree, target_entry.name)
+                if checkout_exists(abs) && !(checkout_find(index_now.entries, target_entry.name) is .Some(_)) {
+                    conflicts.push(target_entry.name.clone())
+                }
+            }
+        }
+    }
+    for old_entry in current.clone() {
+        if checkout_find(target, old_entry.name) is .None {
+            match checkout_find(index_now.entries, old_entry.name) {
+                .Some(idx_entry) => {
+                    if !checkout_same(idx_entry, old_entry) || worktree_entry_modified(work_tree, idx_entry) {
+                        conflicts.push(old_entry.name.clone())
+                    }
+                }
+                .None => (),
+            }
+        }
+    }
+    if conflicts.len() == 0u64 {
+        return Option.None
+    }
+    let names = ""
+    let seen: Vec<str> = []
+    for name in conflicts.clone() {
+        if !dag_is_in(seen, name) {
+            seen.push(name.clone())
+            names = "${names}\t${name}\n"
+        }
+    }
+    Option.Some("Your local changes to the following files would be overwritten by checkout:\n${names}Please commit your changes or stash them before you switch branches.")
+}
+
+fn checkout_remove_path(abs: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(abs)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try { std.sys.Fs.remove_tree(abs)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn checkout_apply_tree(git_dir: str, work_tree: str, current_tree: Option<str>, target_tree: str, force: bool) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
+    let current = checkout_flatten(git_dir, current_tree)
+    let target = try { flatten_tree(git_dir, target_tree)? } catch { GitError.Message(text) => fail .Message(text) }
+    if !force {
+        match checkout_safety_error(git_dir, work_tree, current_tree, target_tree) {
+            .Some(message) => fail .Message(message),
+            .None => (),
+        }
+    }
+    for old_entry in current.clone() {
+        if checkout_find(target, old_entry.name) is .None {
+            let abs = std.path.join(work_tree, old_entry.name)
+            checkout_remove_path(abs)
+        }
+    }
+    let updated: Vec<IndexEntry> = []
+    for entry in target.clone() {
+        let abs = std.path.join(work_tree, entry.name)
+        if mode_is_gitlink(entry.mode) {
+            try { std.sys.Fs.make_dir_all(abs)? } catch { std.sys.IoError { .. } => fail .Message("could not create directory '${abs}'") }
+            updated.push(entry.clone())
+            continue
+        }
+        let parent = std.path.parent(abs) ?? work_tree
+        if parent.len() > 0u64 {
+            try { std.sys.Fs.make_dir_all(parent)? } catch { std.sys.IoError { .. } => fail .Message("could not create directory '${parent}'") }
+        }
+        let obj = read(git_dir, entry.oid)?
+        if mode_is_symlink(entry.mode) {
+            if checkout_exists(abs) {
+                checkout_remove_path(abs)
+            }
+            let link_target = try { std.text.from_utf8_slice(obj.data)? } catch { std.Malformed { .. } => fail .Message("invalid symlink target") }
+            try { std.sys.Fs.symlink(link_target, abs)? } catch { std.sys.IoError { .. } => fail .Message("could not create symlink '${abs}'") }
+        } else {
+            let existing_symlink = try {
+                let st = std.sys.Fs.lstat(abs)?
+                st.kind is .Symlink
+            } catch { std.sys.IoError { .. } => false }
+            if existing_symlink {
+                checkout_remove_path(abs)
+            }
+            if checkout_exists(abs) {
+                let is_dir = try { let st = std.sys.Fs.lstat(abs)?; st.kind is .Dir } catch { std.sys.IoError { .. } => false }
+                if is_dir {
+                    checkout_remove_path(abs)
+                }
+            }
+            try { std.sys.Fs.write(abs, obj.data)? } catch { std.sys.IoError { .. } => fail .Message("could not write '${abs}'") }
+        }
+        let st = try { std.sys.Fs.lstat(abs)? } catch { std.sys.IoError { .. } => fail .Message("could not stat '${abs}'") }
+        updated.push(fill_entry_stat(zero_stat_entry(entry.name, entry.oid, entry.mode, 0u8), st, entry.mode))
+    }
+    let sorted = updated
+    sort_index_entries(mut sorted)
+}

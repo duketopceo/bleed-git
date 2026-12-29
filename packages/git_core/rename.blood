@@ -1,39 +1,101 @@
 namespace git_core
 
+@derive(Copy)
+struct SpanHash {
+    hash_value: u64,
+    count: u64,
+}
+
+fn bytes_have_nul_prefix(data: [u8]) -> bool {
+    let limit = if data.len() > 8000u64 { 8000u64 } else { data.len() }
+    let i = 0u64
+    while i < limit {
+        if data[i] == 0u8 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+fn span_hashes(data: [u8]) -> Vec<SpanHash> {
+    let binary = bytes_have_nul_prefix(data)
+    let out: Vec<SpanHash> = []
+    let mask = 4294967295u64
+    let accum1 = 0u64
+    let accum2 = 0u64
+    let chunk_len = 0u64
+    let i = 0u64
+    while i < data.len() {
+        let c = data[i].to_u64()
+        i = i + 1u64
+        if !binary && c == 13u64 && i < data.len() && data[i] == 10u8 {
+            continue
+        }
+        let old_1 = accum1
+        accum1 = ((accum1 << 7u64) & mask) ^ (accum2 >> 25u64)
+        accum2 = ((accum2 << 7u64) & mask) ^ (old_1 >> 25u64)
+        accum1 = (accum1 + c) & mask
+        chunk_len = chunk_len + 1u64
+        if chunk_len < 64u64 && c != 10u64 {
+            continue
+        }
+        let hash_value = (accum1 + accum2 * 97u64) % 107927u64
+        out.push(SpanHash { hash_value: hash_value, count: chunk_len })
+        chunk_len = 0u64
+        accum1 = 0u64
+        accum2 = 0u64
+    }
+    if chunk_len > 0u64 {
+        let hash_value = (accum1 + accum2 * 97u64) % 107927u64
+        out.push(SpanHash { hash_value: hash_value, count: chunk_len })
+    }
+    out
+}
+
+fn merge_span_hashes(items: Vec<SpanHash>) -> Vec<SpanHash> {
+    let sorted = items.clone()
+    sorted.sort_by { a, b => a.hash_value.cmp(b.hash_value) }
+    let merged: Vec<SpanHash> = []
+    for item in sorted.clone() {
+        if merged.len() > 0u64 && merged[merged.len() - 1u64].hash_value == item.hash_value {
+            let prev = merged[merged.len() - 1u64]
+            merged[merged.len() - 1u64] = SpanHash { hash_value: prev.hash_value, count: prev.count + item.count }
+        } else {
+            merged.push(item)
+        }
+    }
+    merged
+}
+
 pub fn byte_similarity(old_data: [u8], new_data: [u8]) -> u64 {
     if old_data.len() == 0u64 && new_data.len() == 0u64 {
         return 100u64
     }
+    let largest = if old_data.len() > new_data.len() { old_data.len() } else { new_data.len() }
     if old_data.len() == 0u64 || new_data.len() == 0u64 {
         return 0u64
     }
-    if old_data.len() == new_data.len() {
-        let same = true
-        let i = 0u64
-        while i < old_data.len() {
-            if old_data[i] != new_data[i] {
-                same = false
-                break
-            }
-            i = i + 1u64
+    let src = merge_span_hashes(span_hashes(old_data))
+    let dst = merge_span_hashes(span_hashes(new_data))
+    let copied = 0u64
+    let si = 0u64
+    let di = 0u64
+    while si < src.len() && di < dst.len() {
+        let source = src[si]
+        let target = dst[di]
+        if source.hash_value < target.hash_value {
+            si = si + 1u64
+        } else if source.hash_value > target.hash_value {
+            di = di + 1u64
+        } else {
+            let shared = if source.count < target.count { source.count } else { target.count }
+            copied = copied + shared
+            si = si + 1u64
+            di = di + 1u64
         }
-        if same {
-            return 100u64
-        }
     }
-    let common_limit = if old_data.len() < new_data.len() { old_data.len() } else { new_data.len() }
-    let prefix = 0u64
-    while prefix < common_limit && old_data[prefix] == new_data[prefix] {
-        prefix = prefix + 1u64
-    }
-    let suffix_limit = common_limit - prefix
-    let suffix = 0u64
-    while suffix < suffix_limit && old_data[old_data.len() - 1u64 - suffix] == new_data[new_data.len() - 1u64 - suffix] {
-        suffix = suffix + 1u64
-    }
-    let common = prefix + suffix
-    let largest = if old_data.len() > new_data.len() { old_data.len() } else { new_data.len() }
-    let score = (common * 100u64) / largest
+    let score = (copied * 100u64) / largest
     if score > 100u64 { 100u64 } else { score }
 }
 

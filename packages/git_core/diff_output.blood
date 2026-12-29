@@ -1,0 +1,395 @@
+namespace git_core
+
+struct PatchLine {
+    kind: DiffOpKind
+    line: str
+    old_line: u64
+    new_line: u64
+    old_before: u64
+    new_before: u64
+}
+
+pub fn diff_name_status(entries: Vec<DiffEntry>, zero: bool) -> str {
+    let out = ""
+    for entry in entries.clone() {
+        if entry.status == "R" {
+            if zero {
+                out = "${out}${entry.status}${format_rename_score(entry.score)}\u{0000}${entry.old_path}\u{0000}${entry.new_path}\u{0000}"
+            } else {
+                out = "${out}${entry.status}${format_rename_score(entry.score)}\t${entry.old_path}\t${entry.new_path}\n"
+            }
+        } else {
+            let path = if entry.status == "D" { entry.old_path.clone() } else { entry.new_path.clone() }
+            if zero {
+                out = "${out}${entry.status}\u{0000}${path}\u{0000}"
+            } else {
+                out = "${out}${entry.status}\t${path}\n"
+            }
+        }
+    }
+    out
+}
+
+pub fn diff_name_only(entries: Vec<DiffEntry>, zero: bool) -> str {
+    let out = ""
+    for entry in entries.clone() {
+        let path = if entry.status == "D" { entry.old_path.clone() } else { entry.new_path.clone() }
+        if zero {
+            out = "${out}${path}\u{0000}"
+        } else {
+            out = "${out}${path}\n"
+        }
+    }
+    out
+}
+
+pub fn diff_numstat(entries: Vec<DiffEntry>, git_dir: str, zero: bool) -> str needs { std.sys.Fs } {
+    let out = ""
+    for entry in entries.clone() {
+        let old_split = if entry.status == "A" { SplitText { lines: [], final_newline: false } } else { diff_blob_lines(git_dir, entry.old_oid) }
+        let new_split = if entry.status == "D" { SplitText { lines: [], final_newline: false } } else { diff_blob_lines(git_dir, entry.new_oid) }
+        let ops = myers_diff(old_split.lines, new_split.lines)
+        let adds = 0u64
+        let dels = 0u64
+        for op in ops.clone() {
+            match op.kind {
+                .Insert => adds = adds + 1u64,
+                .Delete => dels = dels + 1u64,
+                .Equal => (),
+            }
+        }
+        let old_label = if entry.status == "D" { "/dev/null" } else { entry.old_path.clone() }
+        let new_label = if entry.status == "A" { "/dev/null" } else { entry.new_path.clone() }
+        if zero {
+            out = "${out}${adds}\t${dels}\t${old_label}\u{0000}${new_label}\u{0000}"
+        } else if old_label != new_label {
+            out = "${out}${adds}\t${dels}\t${old_label} => ${new_label}\n"
+        } else {
+            out = "${out}${adds}\t${dels}\t${old_label}\n"
+        }
+    }
+    out
+}
+
+pub fn diff_stat(entries: Vec<DiffEntry>, git_dir: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    let files = entries.len()
+    let total_add = 0u64
+    let total_del = 0u64
+    let rows: Vec<str> = []
+    let max_changes = 0u64
+    for entry in entries.clone() {
+        let old_split = if entry.status == "A" { SplitText { lines: [], final_newline: false } } else { diff_blob_lines(git_dir, entry.old_oid) }
+        let new_split = if entry.status == "D" { SplitText { lines: [], final_newline: false } } else { diff_blob_lines(git_dir, entry.new_oid) }
+        let ops = myers_diff(old_split.lines, new_split.lines)
+        let adds = 0u64
+        let dels = 0u64
+        for op in ops.clone() {
+            match op.kind {
+                .Insert => adds = adds + 1u64,
+                .Delete => dels = dels + 1u64,
+                .Equal => (),
+            }
+        }
+        total_add = total_add + adds
+        total_del = total_del + dels
+        let count = adds + dels
+        if count > max_changes { max_changes = count }
+        let label = if entry.status == "R" { "${entry.old_path} => ${entry.new_path}" } else if entry.status == "D" { entry.old_path.clone() } else { entry.new_path.clone() }
+        rows.push("${label}\t${adds}\t${dels}\t${count}")
+    }
+    let width = 50u64
+    let max_label = 0u64
+    for row in rows.clone() {
+        let parts = row.split("\t")
+        if parts.len() > 0u64 && parts[0].len() > max_label { max_label = parts[0].len() }
+    }
+    let name_width = max_label
+    let digits = 1u64
+    let scale = if max_changes > 0u64 { (max_changes + 1u64) / 2u64 } else { 1u64 }
+    let _ = digits
+    let _ = scale
+    let _ = width
+    for row in rows.clone() {
+        let parts = row.split("\t")
+        let label = parts[0].clone()
+        let adds: u64 = std.num.parse_u64(parts[1].clone()) ?? 0u64
+        let dels: u64 = std.num.parse_u64(parts[2].clone()) ?? 0u64
+        let count = adds + dels
+        let pad = if label.len() < name_width { name_width - label.len() } else { 0u64 }
+        let spaces = ""
+        let si = 0u64
+        while si < pad { spaces = "${spaces} "; si = si + 1u64 }
+        let bar = ""
+        let bi = 0u64
+        while bi < adds { bar = "${bar}+"; bi = bi + 1u64 }
+        let di = 0u64
+        while di < dels { bar = "${bar}-"; di = di + 1u64 }
+        if count > 0u64 {
+            out = "${out} ${label}${spaces} | ${count} ${bar}\n"
+        } else {
+            out = "${out} ${label}${spaces} | 0\n"
+        }
+    }
+    let summary = " ${files} file"
+    if files != 1u64 { summary = "${summary}s" }
+    summary = "${summary} changed"
+    if total_add > 0u64 {
+        summary = "${summary}, ${total_add} insertion"
+        if total_add != 1u64 { summary = "${summary}s" }
+        summary = "${summary}(+)"
+    }
+    if total_del > 0u64 {
+        summary = "${summary}, ${total_del} deletion"
+        if total_del != 1u64 { summary = "${summary}s" }
+        summary = "${summary}(-)"
+    }
+    "${out}${summary}\n"
+}
+
+fn patch_short(git_dir: str, oid: str) -> str needs { std.sys.Fs } {
+    if oid.len() != 40u64 {
+        return "0000000"
+    }
+    abbreviate_oid(git_dir, oid, 7u64)
+}
+
+fn patch_push_ops(ops: Vec<DiffOp>) -> Vec<PatchLine> {
+    let out: Vec<PatchLine> = []
+    let old_ln = 1u64
+    let new_ln = 1u64
+    for op in ops.clone() {
+        let old_before = old_ln
+        let new_before = new_ln
+        let old_line = 0u64
+        let new_line = 0u64
+        match op.kind {
+            .Equal => {
+                old_line = old_ln
+                new_line = new_ln
+                old_ln = old_ln + 1u64
+                new_ln = new_ln + 1u64
+            }
+            .Delete => {
+                old_line = old_ln
+                old_ln = old_ln + 1u64
+            }
+            .Insert => {
+                new_line = new_ln
+                new_ln = new_ln + 1u64
+            }
+        }
+        out.push(PatchLine { kind: op.kind, line: op.line, old_line: old_line, new_line: new_line, old_before: old_before, new_before: new_before })
+    }
+    out
+}
+
+fn patch_is_change(kind: DiffOpKind) -> bool {
+    match kind {
+        .Equal => false,
+        .Delete => true,
+        .Insert => true,
+    }
+}
+
+priv fn patch_hunk_lines(lines: Vec<PatchLine>, old_len: u64, new_len: u64, old_final_newline: bool, new_final_newline: bool) -> str {
+    let out = ""
+    for item in lines.clone() {
+        let prefix = match item.kind {
+            .Equal => " ",
+            .Delete => "-",
+            .Insert => "+",
+        }
+        out = "${out}${prefix}${item.line}\n"
+        match item.kind {
+            .Delete => {
+                if item.old_line == old_len && !old_final_newline {
+                    out = "${out}\\ No newline at end of file\n"
+                }
+            }
+            .Insert => {
+                if item.new_line == new_len && !new_final_newline {
+                    out = "${out}\\ No newline at end of file\n"
+                }
+            }
+            .Equal => {
+                if item.old_line == old_len && !old_final_newline {
+                    out = "${out}\\ No newline at end of file\n"
+                }
+            }
+        }
+    }
+    out
+}
+
+fn patch_line_trimmed(line: str) -> str {
+    let end = line.len()
+    while end > 0u64 {
+        let b = line.byte(end - 1u64)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 11u8 || b == 12u8 || b == 13u8 {
+            end = end - 1u64
+        } else {
+            break
+        }
+    }
+    if end > 80u64 {
+        end = 80u64
+    }
+    line[0..end].clone()
+}
+
+fn patch_is_func_name(line: str) -> bool {
+    if line.len() == 0u64 {
+        return false
+    }
+    let b = line.byte(0u64)
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 36u8
+}
+
+fn patch_func_context(lines: Vec<str>, old_start: u64) -> str {
+    if old_start <= 1u64 {
+        return ""
+    }
+    let idx = old_start - 1u64
+    while idx > 0u64 {
+        idx = idx - 1u64
+        if idx >= lines.len() {
+            continue
+        }
+        let line = lines[idx].clone()
+        if patch_is_func_name(line) {
+            return patch_line_trimmed(line)
+        }
+    }
+    ""
+}
+
+fn patch_hunks(git_dir: str, old_oid: str, new_oid: str, context: u64) -> str needs { std.sys.Fs } {
+    let old_split = if old_oid.len() == 40u64 { diff_blob_lines(git_dir, old_oid) } else { SplitText { lines: [], final_newline: false } }
+    let new_split = if new_oid.len() == 40u64 { diff_blob_lines(git_dir, new_oid) } else { SplitText { lines: [], final_newline: false } }
+    let ops = myers_diff(old_split.lines, new_split.lines)
+    let plines = patch_push_ops(ops)
+    let change_indices: Vec<u64> = []
+    let idx = 0u64
+    while idx < plines.len() {
+        if patch_is_change(plines[idx].kind) {
+            change_indices.push(idx)
+        }
+        idx = idx + 1u64
+    }
+    if change_indices.len() == 0u64 {
+        return ""
+    }
+    let groups: Vec<(u64, u64)> = []
+    let gstart = change_indices[0]
+    let gend = change_indices[0]
+    let ci = 1u64
+    while ci < change_indices.len() {
+        let next = change_indices[ci]
+        if next > gend + context * 2u64 + 1u64 {
+            groups.push((gstart, gend))
+            gstart = next
+            gend = next
+        } else {
+            gend = next
+        }
+        ci = ci + 1u64
+    }
+    groups.push((gstart, gend))
+    let out = ""
+    for group in groups.clone() {
+        let first = group.0
+        let last = group.1
+        let start = if first > context { first - context } else { 0u64 }
+        let end_exclusive = if last + context + 1u64 < plines.len() { last + context + 1u64 } else { plines.len() }
+        let selected: Vec<PatchLine> = []
+        let old_count = 0u64
+        let new_count = 0u64
+        let k = start
+        while k < end_exclusive {
+            let item = plines[k].clone()
+            match item.kind {
+                .Equal => {
+                    old_count = old_count + 1u64
+                    new_count = new_count + 1u64
+                }
+                .Delete => old_count = old_count + 1u64,
+                .Insert => new_count = new_count + 1u64,
+            }
+            selected.push(item.clone())
+            k = k + 1u64
+        }
+        let first_item = plines[start].clone()
+        let old_start = if old_count == 0u64 {
+            if first_item.old_before > 0u64 { first_item.old_before - 1u64 } else { 0u64 }
+        } else {
+            first_item.old_before
+        }
+        let new_start = if new_count == 0u64 {
+            if first_item.new_before > 0u64 { first_item.new_before - 1u64 } else { 0u64 }
+        } else {
+            first_item.new_before
+        }
+        let old_part = if old_count == 1u64 { "${old_start}" } else { "${old_start},${old_count}" }
+        let new_part = if new_count == 1u64 { "${new_start}" } else { "${new_start},${new_count}" }
+        let func_context = patch_func_context(old_split.lines, old_start)
+        if func_context.len() > 0u64 {
+            out = "${out}@@ -${old_part} +${new_part} @@ ${func_context}\n"
+        } else {
+            out = "${out}@@ -${old_part} +${new_part} @@\n"
+        }
+        out = "${out}${patch_hunk_lines(selected, old_split.lines.len(), new_split.lines.len(), old_split.final_newline, new_split.final_newline)}"
+    }
+    out
+}
+
+fn patch_file_section(git_dir: str, entry: DiffEntry, context: u64) -> str needs { std.sys.Fs } {
+    let old_path = entry.old_path.clone()
+    let new_path = entry.new_path.clone()
+    let is_new = entry.status == "A"
+    let is_delete = entry.status == "D"
+    let old_label = if is_new { "/dev/null" } else if entry.status == "R" { "a/${old_path}" } else { "a/${entry.new_path}" }
+    let new_label = if is_delete { "/dev/null" } else { "b/${new_path}" }
+    let a_path = if entry.status == "R" { old_path.clone() } else { entry.new_path.clone() }
+    let header = "diff --git a/${a_path} b/${new_path}\n"
+    let meta = ""
+    if is_new {
+        meta = "${meta}new file mode ${format_mode6(entry.new_mode)}\n"
+    } else if is_delete {
+        meta = "${meta}deleted file mode ${format_mode6(entry.old_mode)}\n"
+    } else if entry.status == "R" {
+        meta = "${meta}similarity index ${entry.score}%\nrename from ${old_path}\nrename to ${new_path}\n"
+        if (entry.old_mode & 73u32) != (entry.new_mode & 73u32) {
+            meta = "${meta}old mode ${format_mode6(entry.old_mode)}\nnew mode ${format_mode6(entry.new_mode)}\n"
+        }
+    } else if (entry.old_mode & 73u32) != (entry.new_mode & 73u32) {
+        meta = "${meta}old mode ${format_mode6(entry.old_mode)}\nnew mode ${format_mode6(entry.new_mode)}\n"
+    }
+    let old_abbrev = if entry.old_oid.len() == 40u64 { patch_short(git_dir, entry.old_oid) } else { "0000000" }
+    let new_abbrev = if entry.new_oid.len() == 40u64 { patch_short(git_dir, entry.new_oid) } else { "0000000" }
+    let index_line = if entry.old_oid == entry.new_oid {
+        "index ${old_abbrev}..${new_abbrev}\n"
+    } else {
+        let mode_text = if is_new || is_delete { "" } else if entry.old_mode == entry.new_mode { format_mode6(entry.new_mode) } else { "" }
+        "index ${old_abbrev}..${new_abbrev}${if mode_text.len() > 0u64 { " ${mode_text}" } else { "" }}\n"
+    }
+    let binary = is_binary_blob(git_dir, entry.old_oid) || is_binary_blob(git_dir, entry.new_oid)
+    if binary {
+        let old_name = if is_new { "/dev/null" } else { "a/${a_path}" }
+        let new_name = if is_delete { "/dev/null" } else { "b/${new_path}" }
+        return "${header}${meta}${index_line}Binary files ${old_name} and ${new_name} differ\n"
+    }
+    let hunks = patch_hunks(git_dir, entry.old_oid, entry.new_oid, context)
+    if hunks.len() == 0u64 {
+        return "${header}${meta}${index_line}"
+    }
+    "${header}${meta}${index_line}--- ${old_label}\n+++ ${new_label}\n${hunks}"
+}
+
+pub fn diff_patch(git_dir: str, entries: Vec<DiffEntry>, context: u64) -> str needs { std.sys.Fs } {
+    let out = ""
+    for entry in entries.clone() {
+        out = "${out}${patch_file_section(git_dir, entry, context)}"
+    }
+    out
+}

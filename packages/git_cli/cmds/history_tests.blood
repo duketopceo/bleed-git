@@ -1,0 +1,257 @@
+namespace git_cli
+
+priv fn hist_args(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+priv fn hist_clear() needs { std.sys.Stdio.CaptureControl } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+}
+
+priv fn hist_env() needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("HOME", "/home/tester")
+    std.sys.Env.Test.set("USER", "tester")
+    std.sys.Env.Test.set("GIT_CONFIG_NOSYSTEM", "1")
+    std.sys.Env.Test.set("GIT_AUTHOR_NAME", "bench")
+    std.sys.Env.Test.set("GIT_AUTHOR_EMAIL", "bench@example.com")
+    std.sys.Env.Test.set("GIT_COMMITTER_NAME", "bench")
+    std.sys.Env.Test.set("GIT_COMMITTER_EMAIL", "bench@example.com")
+    std.sys.Env.Test.set("GIT_AUTHOR_DATE", "2026-01-01T00:00:00+0000")
+    std.sys.Env.Test.set("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+0000")
+}
+
+priv fn hist_setup_repo() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { std.sys.IoError } {
+    hist_env()
+    hist_clear()
+    assert run_in(hist_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+    hist_clear()
+    std.sys.Fs.write("/repo/a.txt", b"hello\n")?
+    std.sys.Fs.write("/repo/b.txt", b"second\n")?
+}
+
+priv fn hist_initial_commit() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } {
+    assert run_in(hist_args(["-C", "/repo", "add", "-A"]), "/work") == 0
+    hist_clear()
+    assert run_in(hist_args(["-C", "/repo", "commit", "-qm", "initial"]), "/work") == 0
+    hist_clear()
+}
+
+priv fn hist_rev_parse(rev: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    hist_clear()
+    assert run_in(hist_args(["-C", "/repo", "rev-parse", rev.clone()]), "/work") == 0
+    let out = std.sys.Stdio.Capture.stdout_text()?.trim().clone()
+    hist_clear()
+    out
+}
+
+priv fn hist_status_porcelain() -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    hist_clear()
+    assert run_in(hist_args(["-C", "/repo", "status", "--porcelain"]), "/work") == 0
+    let out = std.sys.Stdio.Capture.stdout_text()?.clone()
+    hist_clear()
+    out
+}
+
+test "history fixture commits amend and log match stock object IDs" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        hist_setup_repo()?
+        hist_initial_commit()
+        let c1 = hist_rev_parse("HEAD")?
+        let t1 = hist_rev_parse("HEAD^{tree}")?
+        assert c1 == "9c146333e95406d6a66efefe4c2dee6a746cd9f6"
+        assert t1 == "b0c3d177a25310d6f4e416058fde9201100dd15c"
+        assert hist_rev_parse("HEAD:a.txt")? == "ce013625030ba8dba906f756967f9e9ca394464a"
+        assert hist_rev_parse("HEAD:b.txt")? == "e019be006cf33489e2d0177a3837a2384eddebc5"
+
+        std.sys.Fs.write("/repo/a.txt", b"hello\nworld\n")?
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "add", "-A"]), "/work") == 0
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "commit", "-qm", "second"]), "/work") == 0
+        hist_clear()
+        let c2 = hist_rev_parse("HEAD")?
+        assert c2 == "707086438414a63b71b3a9e9ded0bf80dc9f0ccf"
+        assert hist_rev_parse("HEAD^{tree}")? == "03b890318f08847949987d48232cc6d8d7f578be"
+
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "commit", "--amend", "-qm", "second amended"]), "/work") == 0
+        hist_clear()
+        assert hist_rev_parse("HEAD")? == "b475ccc432a152639bf8719246cf10293e74992c"
+        assert hist_rev_parse("HEAD^{tree}")? == "03b890318f08847949987d48232cc6d8d7f578be"
+
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "log", "--format=%H %T %an <%ae> %at %ai %s", "--all"]), "/work") == 0
+        let log_text = std.sys.Stdio.Capture.stdout_text()?.clone()
+        hist_clear()
+        let expected_log = "b475ccc432a152639bf8719246cf10293e74992c 03b890318f08847949987d48232cc6d8d7f578be bench <bench@example.com> 1767225600 2026-01-01 00:00:00 +0000 second amended\n9c146333e95406d6a66efefe4c2dee6a746cd9f6 b0c3d177a25310d6f4e416058fde9201100dd15c bench <bench@example.com> 1767225600 2026-01-01 00:00:00 +0000 initial\n"
+        assert log_text == expected_log
+
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "reflog", "-n", "3", "--format=%H %gs"]), "/work") == 0
+        let reflog_expected = "b475ccc432a152639bf8719246cf10293e74992c commit (amend): second amended\n707086438414a63b71b3a9e9ded0bf80dc9f0ccf commit: second\n9c146333e95406d6a66efefe4c2dee6a746cd9f6 commit (initial): initial\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == reflog_expected
+        hist_clear()
+
+        assert run_in(hist_args(["-C", "/repo", "commit", "-qm", "empty"]), "/work") == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == "On branch main\nnothing to commit, working tree clean\n"
+        hist_clear()
+    }
+}
+
+test "diff rename detection matches stock similarity score and patch" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        hist_env()
+        hist_clear()
+        assert run_in(hist_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        hist_clear()
+        let content = ""
+        let i = 1u64
+        while i <= 20u64 {
+            content = "${content}line ${i}\n"
+            i = i + 1u64
+        }
+        std.sys.Fs.write("/repo/old.txt", std.bytes.of_str(content))?
+        assert run_in(hist_args(["-C", "/repo", "add", "-A"]), "/work") == 0
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "commit", "-qm", "base"]), "/work") == 0
+        hist_clear()
+        std.sys.Fs.write("/repo/new.txt", std.bytes.of_str("${content}line 21\n"))?
+        std.sys.Fs.remove("/repo/old.txt")?
+        assert run_in(hist_args(["-C", "/repo", "add", "-A"]), "/work") == 0
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "commit", "-qm", "rename"]), "/work") == 0
+        hist_clear()
+
+        assert run_in(hist_args(["-C", "/repo", "diff", "--name-status", "-M", "HEAD~1", "HEAD"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "R094\told.txt\tnew.txt\n"
+        hist_clear()
+
+        assert run_in(hist_args(["-C", "/repo", "diff", "--raw", "-M", "HEAD~1", "HEAD"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ":100644 100644 c4352f8 39b3a96 R094\told.txt\tnew.txt\n"
+        hist_clear()
+
+        assert run_in(hist_args(["-C", "/repo", "diff", "-M", "HEAD~1", "HEAD"]), "/work") == 0
+        let expected_patch = "diff --git a/old.txt b/new.txt\nsimilarity index 94%\nrename from old.txt\nrename to new.txt\nindex c4352f8..39b3a96 100644\n--- a/old.txt\n+++ b/new.txt\n@@ -18,3 +18,4 @@ line 17\n line 18\n line 19\n line 20\n+line 21\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == expected_patch
+        hist_clear()
+    }
+}
+
+test "checkout refuses tracked changes and reset hard restores tree" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        hist_setup_repo()?
+        hist_initial_commit()
+        let c1 = hist_rev_parse("HEAD")?
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "checkout", "-q", "-b", "feat"]), "/work") == 0
+        hist_clear()
+        assert hist_rev_parse("HEAD")? == c1
+        std.sys.Fs.write("/repo/a.txt", b"hello\nworld\n")?
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "add", "-A"]), "/work") == 0
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "commit", "-qm", "feat"]), "/work") == 0
+        hist_clear()
+        let feat_oid = hist_rev_parse("HEAD")?
+        assert feat_oid == "55134ea440d988e5d8df16ceb57e7ec5d46f058c"
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        hist_clear()
+        assert hist_rev_parse("HEAD")? == c1
+        std.sys.Fs.write("/repo/a.txt", b"dirty\n")?
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "checkout", "feat"]), "/work") == 1
+        let refused_err = std.sys.Stdio.Capture.stderr_text()?.clone()
+        assert refused_err.contains("would be overwritten by checkout")
+        hist_clear()
+        assert hist_rev_parse("HEAD")? == c1
+        assert std.sys.Fs.read_text("/repo/a.txt")? == "dirty\n"
+
+        assert run_in(hist_args(["-C", "/repo", "add", "-A"]), "/work") == 0
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "reset", "--hard", "feat"]), "/work") == 0
+        hist_clear()
+        assert hist_rev_parse("HEAD")? == feat_oid
+        assert std.sys.Fs.read_text("/repo/a.txt")? == "hello\nworld\n"
+        assert std.sys.Fs.read_text("/repo/b.txt")? == "second\n"
+        assert hist_status_porcelain()? == ""
+    }
+}
+
+test "branch delete refuses unmerged commits" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        hist_setup_repo()?
+        hist_initial_commit()
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "checkout", "-q", "-b", "feat"]), "/work") == 0
+        hist_clear()
+        std.sys.Fs.write("/repo/a.txt", b"hello\nworld\n")?
+        assert run_in(hist_args(["-C", "/repo", "add", "-A"]), "/work") == 0
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "commit", "-qm", "feat"]), "/work") == 0
+        hist_clear()
+        let feat_oid = hist_rev_parse("HEAD")?
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "branch", "-d", "feat"]), "/work") == 1
+        let err = std.sys.Stdio.Capture.stderr_text()?.clone()
+        assert err == "error: the branch 'feat' is not fully merged\nhint: If you are sure you want to delete it, run 'git branch -D feat'\nhint: Disable this message with \"git config set advice.forceDeleteBranch false\"\n"
+        hist_clear()
+        assert hist_rev_parse("refs/heads/feat")? == feat_oid
+    }
+}
+
+test "annotated tag object matches stock bytes and verify-tag succeeds" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        hist_setup_repo()?
+        hist_initial_commit()
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "tag", "-a", "v1", "-m", "release one"]), "/work") == 0
+        hist_clear()
+        assert hist_rev_parse("refs/tags/v1")? == "b3f3e4bbbe4de04f40d829a9af89be286d466dd2"
+        let expected = "object 9c146333e95406d6a66efefe4c2dee6a746cd9f6\ntype commit\ntag v1\ntagger bench <bench@example.com> 1767225600 +0000\n\nrelease one\n"
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "cat-file", "-p", "refs/tags/v1"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == expected
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "verify-tag", "v1"]), "/work") == 0
+        hist_clear()
+    }
+}
+
+test "local clone copies refs objects and checked out files" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        hist_setup_repo()?
+        hist_initial_commit()
+        let c1 = hist_rev_parse("HEAD")?
+        std.sys.Fs.write("/repo/a.txt", b"hello\nworld\n")?
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "add", "-A"]), "/work") == 0
+        hist_clear()
+        assert run_in(hist_args(["-C", "/repo", "commit", "-qm", "second"]), "/work") == 0
+        hist_clear()
+        let tip = hist_rev_parse("HEAD")?
+        hist_clear()
+        assert run_in(hist_args(["clone", "/repo", "/clone"]), "/work") == 0
+        hist_clear()
+        assert std.sys.Fs.read_text("/clone/a.txt")? == "hello\nworld\n"
+        assert std.sys.Fs.read_text("/clone/b.txt")? == "second\n"
+        assert std.sys.Fs.read_text("/clone/.git/HEAD")? == "ref: refs/heads/main\n"
+        assert std.sys.Fs.read_text("/clone/.git/refs/heads/main")?.trim() == tip
+        assert std.sys.Fs.read_text("/clone/.git/logs/refs/heads/main")?.contains(tip)
+        assert std.sys.Fs.read_text("/clone/.git/logs/refs/heads/main")?.contains("clone: from /repo")
+        hist_clear()
+        assert run_in(hist_args(["-C", "/clone", "log", "--format=%H", "--all"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "${tip}\n${c1}\n"
+        hist_clear()
+        assert run_in(hist_args(["-C", "/clone", "status", "--porcelain"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        hist_clear()
+    }
+}

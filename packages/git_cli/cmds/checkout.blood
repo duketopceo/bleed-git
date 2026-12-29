@@ -1,0 +1,268 @@
+namespace git_cli
+
+struct CheckoutOptions {
+    branch_create: Option<str>
+    branch_force: bool
+    detach: bool
+    force: bool
+    quiet: bool
+    specs: Vec<str>
+    paths: Vec<str>
+    has_separator: bool
+}
+
+fn checkout_parse(args: Vec<str>) -> CheckoutOptions fails { CliError } {
+    let branch_create: Option<str> = Option.None
+    let branch_force = false
+    let detach = false
+    let force = false
+    let quiet = false
+    let specs: Vec<str> = []
+    let paths: Vec<str> = []
+    let has_separator = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if has_separator {
+            paths.push(arg.clone())
+        } else if arg == "--" {
+            has_separator = true
+        } else if arg == "-b" || arg == "-B" || arg == "-c" || arg == "-C" || arg == "--orphan" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: option `$arg' requires a value\n") }
+            branch_create = Option.Some(args[i].clone())
+            if arg == "-B" || arg == "-C" { branch_force = true }
+        } else if arg == "--detach" {
+            detach = true
+        } else if arg == "-f" || arg == "--force" {
+            force = true
+        } else if arg == "-q" || arg == "--quiet" {
+            quiet = true
+        } else if arg == "--no-overwrite-ignore" || arg == "--ignore-skip-worktree-bits" {
+            ()
+        } else if arg == "-h" || arg == "--help" {
+            fail .CommandUsage("usage: git checkout [<options>] [<branch>] -- [<pathspec>...]\n")
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `$arg'\n")
+        } else {
+            specs.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    CheckoutOptions { branch_create, branch_force, detach, force, quiet, specs, paths, has_separator }
+}
+
+fn checkout_write_blob_file(git_dir: str, work_tree: str, entry: git_core.IndexEntry) -> bool needs { std.sys.Fs } {
+    let abs = std.path.join(work_tree, entry.name)
+    let parent = std.path.parent(abs) ?? ""
+    if parent.len() > 0u64 {
+        let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    let _ = try { std.sys.Fs.remove(abs)?; true } catch { std.sys.IoError { .. } => false }
+    if git_core.mode_is_gitlink(entry.mode) {
+        let _ = try { std.sys.Fs.make_dir_all(abs)?; true } catch { std.sys.IoError { .. } => false }
+        return true
+    }
+    let obj = try { git_core.read(git_dir, entry.oid)? } catch { git_core.GitError.Message(_) => return false }
+    if git_core.mode_is_symlink(entry.mode) {
+        let target = try { std.text.from_utf8_slice(obj.data.clone())? } catch { std.Malformed { .. } => return false }
+        let ok = try { std.sys.Fs.symlink(target, abs)?; true } catch { std.sys.IoError { .. } => false }
+        return ok
+    }
+    let ok = try { std.sys.Fs.write(abs, obj.data)?; true } catch { std.sys.IoError { .. } => false }
+    ok
+}
+
+fn checkout_path_matches(name: str, specs: Vec<str>) -> bool {
+    any_spec_matches(name, specs)
+}
+
+fn checkout_normalize_specs(raw: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in raw.clone() {
+        let norm = normalize_spec(item)
+        if norm.len() > 0u64 { out.push(norm) } else { out.push("") }
+    }
+    out
+}
+
+pub fn run_checkout(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let parsed = try { checkout_parse(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let work_tree = repo.work_tree.clone()
+    let path_specs = checkout_normalize_specs(parsed.paths)
+    if path_specs.len() > 0u64 || (parsed.has_separator && parsed.specs.len() > 0u64) {
+        let mut_specs = parsed.paths.clone()
+        let specs = checkout_normalize_specs(mut_specs)
+        if parsed.specs.len() > 0u64 {
+            let source = parsed.specs[0].clone()
+            let oid = match git_core.parse_revision(git_dir, source) {
+                .Some(v) => v,
+                .None => { write_stderr("fatal: invalid reference: ${source}\n"); return 128 }
+            }
+            let tree_oid = match git_core.peel_to_tree_oid(git_dir, oid) {
+                .Some(v) => v,
+                .None => { write_stderr("fatal: ${source} is not a tree\n"); return 128 }
+            }
+            let flat = git_core.checkout_flatten(git_dir, Option.Some(tree_oid.clone()))
+            let index = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
+            let updated: Vec<git_core.IndexEntry> = []
+            for old in index.entries.clone() {
+                if !checkout_path_matches(old.name, specs) {
+                    updated.push(old.clone())
+                }
+            }
+            let found = false
+            for entry in flat.clone() {
+                if checkout_path_matches(entry.name, specs) {
+                    found = true
+                    let _ = checkout_write_blob_file(git_dir, work_tree, entry)
+                    updated.push(git_core.zero_stat_entry(entry.name, entry.oid, entry.mode, 0u8))
+                }
+            }
+            if !found {
+                write_stderr("error: pathspec did not match any file(s) known to git\n")
+                return 1
+            }
+            let sorted = git_core.sort_index_entries(mut updated)
+            try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: sorted })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+            return 0u8
+        }
+        let index = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
+        let found = false
+        for entry in index.entries.clone() {
+            if checkout_path_matches(entry.name, specs) {
+                found = true
+                let _ = checkout_write_blob_file(git_dir, work_tree, entry)
+            }
+        }
+        if !found {
+            write_stderr("error: pathspec did not match any file(s) known to git\n")
+            return 1
+        }
+        return 0u8
+    }
+    if parsed.branch_create is .Some(_) {
+        let new_name = match parsed.branch_create.clone() { .Some(v) => v, .None => "" }
+        let refname = "refs/heads/${new_name}"
+        if !git_core.is_valid_refname(refname) {
+            write_stderr("fatal: '${new_name}' is not a valid branch name\n")
+            return 128
+        }
+        let exists: Option<str> = try { git_core.resolve_ref(git_dir, refname)? } catch { git_core.GitError.Message(_) => Option.None }
+        if exists is .Some(_) && !parsed.branch_force {
+            write_stderr("fatal: a branch named '${new_name}' already exists\n")
+            return 128
+        }
+        let start = if parsed.specs.len() > 0u64 { parsed.specs[0].clone() } else { "HEAD" }
+        let start_oid = match git_core.parse_revision(git_dir, start) {
+            .Some(v) => v,
+            .None => { write_stderr("fatal: invalid reference: ${start}\n"); return 128 }
+        }
+        let target_tree = match git_core.peel_to_tree_oid(git_dir, start_oid) {
+            .Some(v) => v,
+            .None => { write_stderr("fatal: cannot switch branch: not a commit\n"); return 128 }
+        }
+        let head_oid: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+        let old_tree: Option<str> = match head_oid.clone() { .Some(v) => git_core.peel_to_tree_oid(git_dir, v), .None => Option.None }
+        let ident = committer_ident(opts, Option.Some(git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.Some(work_tree.clone()), is_bare: false }))
+        try {
+            git_core.update_ref(git_dir.clone(), git_core.RefUpdate { name: refname.clone(), new_oid: Option.Some(start_oid.clone()), old_oid: exists, no_deref: false, message: "branch: Created from ${start}".clone(), ident: ident.clone(), log_refs: if update_ref_log_enabled(opts, git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.Some(work_tree.clone()), is_bare: false }, refname, true) { [refname.clone()] } else { [] } })?;
+        } catch { git_core.RefUpdateError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 }, git_core.RefUpdateError.Locked(_, _, _) => { write_stderr("fatal: could not lock ref\n"); return 128 } }
+        let entries = try { git_core.checkout_apply_tree(git_dir, work_tree, old_tree, target_tree, parsed.force)? } catch { git_core.GitError.Message(text) => { write_stderr("error: ${text}\nAborting\n"); return 1 } }
+        try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: entries })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        let head_logs: Vec<str> = if update_ref_log_enabled(opts, git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.Some(work_tree.clone()), is_bare: false }, "HEAD", false) { [refname.clone(), "HEAD"] } else { [] }
+        try {
+            git_core.set_symbolic_ref(git_dir, git_core.SymbolicRefUpdate { name: "HEAD", target: refname.clone(), ident: ident.clone(), message: "checkout: moving to ${new_name}".clone(), log_enabled: head_logs.len() > 0u64 })?;
+        } catch { git_core.RefUpdateError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 }, git_core.RefUpdateError.Locked(_, _, _) => { write_stderr("fatal: could not update HEAD\n"); return 128 } }
+        if !parsed.quiet {
+            write_stderr("Switched to a new branch '${new_name}'\n")
+        }
+        return 0u8
+    }
+    if parsed.specs.len() == 0u64 {
+        write_stderr("fatal: you must specify a branch or commit\n")
+        return 128
+    }
+    let target_name = parsed.specs[0].clone()
+    let branch_ref = "refs/heads/${target_name}"
+    let branch_oid: Option<str> = try { git_core.resolve_ref(git_dir, branch_ref)? } catch { git_core.GitError.Message(_) => Option.None }
+    let target_oid = match branch_oid.clone() {
+        .Some(v) => v,
+        .None => match git_core.parse_revision(git_dir, target_name) {
+            .Some(v) => v,
+            .None => { write_stderr("error: pathspec '${target_name}' did not match any file(s) known to git\n"); return 1 }
+        },
+    }
+    let target_tree = match git_core.peel_to_tree_oid(git_dir, target_oid) {
+        .Some(v) => v,
+        .None => { write_stderr("fatal: cannot checkout non-commit object\n"); return 128 }
+    }
+    let head_oid: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let old_tree: Option<str> = match head_oid.clone() { .Some(v) => git_core.peel_to_tree_oid(git_dir, v), .None => Option.None }
+    let entries = try { git_core.checkout_apply_tree(git_dir, work_tree, old_tree, target_tree, parsed.force)? } catch { git_core.GitError.Message(text) => { write_stderr("error: ${text}\nAborting\n"); return 1 } }
+    try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: entries })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let ident = committer_ident(opts, Option.Some(git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.Some(work_tree.clone()), is_bare: false }))
+    let repo_ctx = git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.Some(work_tree.clone()), is_bare: false }
+    let head_log_enabled = update_ref_log_enabled(opts, repo_ctx, "HEAD", false)
+    if branch_oid is .Some(_) && !parsed.detach {
+        try {
+            git_core.set_symbolic_ref(git_dir, git_core.SymbolicRefUpdate { name: "HEAD", target: branch_ref.clone(), ident: ident.clone(), message: "checkout: moving to ${target_name}".clone(), log_enabled: head_log_enabled })?;
+        } catch { git_core.RefUpdateError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 }, git_core.RefUpdateError.Locked(_, _, _) => { write_stderr("fatal: could not update HEAD\n"); return 128 } }
+        if !parsed.quiet { write_stderr("Switched to branch '${target_name}'\n") }
+    } else {
+        let head_ref_oid: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+        try {
+            git_core.update_ref(git_dir.clone(), git_core.RefUpdate { name: "HEAD", new_oid: Option.Some(target_oid.clone()), old_oid: head_ref_oid, no_deref: true, message: "checkout: moving to ${target_name}".clone(), ident: ident.clone(), log_refs: if head_log_enabled { ["HEAD"] } else { [] } })?;
+        } catch { git_core.RefUpdateError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 }, git_core.RefUpdateError.Locked(_, _, _) => { write_stderr("fatal: could not update HEAD\n"); return 128 } }
+        if !parsed.quiet { write_stderr("HEAD is now at ${target_oid[0..7]} ${target_name}\n") }
+    }
+    0u8
+}
+
+pub fn run_switch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let translated: Vec<str> = []
+    let i = 0u64
+    let args = opts.command_args.clone()
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "-c" || arg == "--create" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `create' requires a value\n"); return 129 }
+            translated.push("-b")
+            translated.push(args[i].clone())
+        } else if arg == "-C" || arg == "--force-create" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `force-create' requires a value\n"); return 129 }
+            translated.push("-B")
+            translated.push(args[i].clone())
+        } else if arg == "--discard-changes" {
+            translated.push("-f")
+        } else if arg == "-h" || arg == "--help" {
+            write_stderr("usage: git switch [<options>] [<branch-name>]\n")
+            return 129
+        } else if arg == "--no-guess" || arg == "-q" || arg == "--quiet" || arg == "--detach" || arg == "-d" || arg == "-f" || arg == "--force" {
+            if arg == "-d" { translated.push("--detach") } else { translated.push(arg.clone()) }
+        } else if arg == "--" {
+            write_stderr("fatal: git switch does not take paths\n")
+            return 128
+        } else {
+            translated.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    let next = GlobalOptions {
+        cwd: opts.cwd.clone(),
+        command: Option.Some("checkout"),
+        command_args: translated,
+        config_overrides: opts.config_overrides.clone(),
+        git_dir: opts.git_dir.clone(),
+        work_tree: opts.work_tree.clone(),
+        is_help_requested: false,
+        is_version_requested: false,
+        pathspec_mode: opts.pathspec_mode,
+        is_pathspec_icase: opts.is_pathspec_icase,
+    }
+    run_checkout(next)
+}

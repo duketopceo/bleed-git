@@ -1,0 +1,414 @@
+namespace git_cli
+
+struct CommitCliOptions {
+    messages: Vec<str>,
+    file_messages: Vec<str>,
+    all: bool,
+    allow_empty: bool,
+    amend: bool,
+    quiet: bool,
+    author: Option<str>,
+    date: Option<str>,
+    reset_author: bool,
+    allow_empty_message: bool,
+    no_edit: bool,
+}
+
+fn commit_usage() -> str {
+    "usage: git commit [-a | --interactive | --patch] [-s] [-v] [-u<mode>] [--amend]\n           [--dry-run] [(-c | -C | --squash) <commit> | --fixup [(amend|reword):]<commit>]\n           [-F <file> | -m <msg>] [--reset-author] [--allow-empty]\n           [--allow-empty-message] [--no-verify] [-e] [--author=<author>]\n           [--date=<date>] [--cleanup=<mode>] [--[no-]status]\n           [-i | -o] [--pathspec-from-file=<file> [--pathspec-file-nul]]\n           [(--trailer <token>[(=|:)<value>])...] [-S[<keyid>]] [--] [<pathspec>...]\n"
+}
+
+fn commit_parse(args: Vec<str>) -> CommitCliOptions fails { CliError } {
+    let messages: Vec<str> = []
+    let file_messages: Vec<str> = []
+    let all = false
+    let allow_empty = false
+    let amend = false
+    let quiet = false
+    let author: Option<str> = Option.None
+    let date: Option<str> = Option.None
+    let reset_author = false
+    let allow_empty_message = false
+    let no_edit = false
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && (arg == "-h" || arg == "--help") {
+            fail .CommandUsage(commit_usage())
+        } else if !end_opts && arg == "-m" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: switch `m' requires a value\n")
+            }
+            messages.push(args[i].clone())
+        } else if !end_opts && arg.starts_with("-m") && arg.len() > 2u64 {
+            messages.push(arg[2..arg.len()].clone())
+        } else if !end_opts && arg == "-F" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: switch `F' requires a value\n")
+            }
+            file_messages.push(args[i].clone())
+        } else if !end_opts && arg.starts_with("-F") && arg.len() > 2u64 {
+            file_messages.push(arg[2..arg.len()].clone())
+        } else if !end_opts && (arg == "-a" || arg == "--all") {
+            all = true
+        } else if !end_opts && arg == "--allow-empty" {
+            allow_empty = true
+        } else if !end_opts && arg == "--amend" {
+            amend = true
+        } else if !end_opts && (arg == "-q" || arg == "--quiet") {
+            quiet = true
+        } else if !end_opts && (arg == "-s" || arg == "--signoff") {
+            ()
+        } else if !end_opts && arg == "--author" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `author' requires a value\n")
+            }
+            author = Option.Some(args[i].clone())
+        } else if !end_opts && arg.starts_with("--author=") {
+            author = Option.Some(arg[9..arg.len()].clone())
+        } else if !end_opts && arg == "--date" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `date' requires a value\n")
+            }
+            date = Option.Some(args[i].clone())
+        } else if !end_opts && arg.starts_with("--date=") {
+            date = Option.Some(arg[7..arg.len()].clone())
+        } else if !end_opts && arg == "--reset-author" {
+            reset_author = true
+        } else if !end_opts && arg == "--allow-empty-message" {
+            allow_empty_message = true
+        } else if !end_opts && (arg == "--no-edit" || arg == "--no-verify" || arg == "--no-gpg-sign") {
+            if arg == "--no-edit" { no_edit = true }
+        } else if !end_opts && (arg == "-e" || arg == "--edit") {
+            ()
+        } else if !end_opts && arg.starts_with("--cleanup=") {
+            ()
+        } else if !end_opts && arg.starts_with("--") {
+            fail .CommandUsage("error: unknown option `$arg'\n${commit_usage()}")
+        } else if !end_opts && arg.starts_with("-") && arg.len() > 1u64 {
+            let j = 1u64
+            let consumed_next = false
+            while j < arg.len() {
+                let ch = arg.byte(j)
+                if ch == 113u8 {
+                    quiet = true
+                } else if ch == 97u8 {
+                    all = true
+                } else if ch == 109u8 {
+                    let rest = arg[j + 1u64..arg.len()].clone()
+                    if rest.len() > 0u64 {
+                        messages.push(rest.clone())
+                    } else if !consumed_next {
+                        i = i + 1u64
+                        if i >= args.len() {
+                            fail .CommandUsage("error: switch `m' requires a value\n")
+                        }
+                        messages.push(args[i].clone())
+                        consumed_next = true
+                    }
+                    j = arg.len()
+                    continue
+                } else if ch == 70u8 {
+                    let rest = arg[j + 1u64..arg.len()].clone()
+                    if rest.len() > 0u64 {
+                        file_messages.push(rest.clone())
+                    } else if !consumed_next {
+                        i = i + 1u64
+                        if i >= args.len() {
+                            fail .CommandUsage("error: switch `F' requires a value\n")
+                        }
+                        file_messages.push(args[i].clone())
+                        consumed_next = true
+                    }
+                    j = arg.len()
+                    continue
+                } else if ch == 115u8 {
+                    ()
+                } else {
+                    fail .CommandUsage("error: unknown switch `$arg'\n${commit_usage()}")
+                }
+                j = j + 1u64
+            }
+        } else {
+            ()
+        }
+        i = i + 1u64
+    }
+    CommitCliOptions {
+        messages,
+        file_messages,
+        all,
+        allow_empty,
+        amend,
+        quiet,
+        author,
+        date,
+        reset_author,
+        allow_empty_message,
+        no_edit,
+    }
+}
+
+fn commit_join_messages(messages: Vec<str>) -> str {
+    let out = ""
+    let i = 0u64
+    while i < messages.len() {
+        if i > 0u64 {
+            out = "${out}\n\n"
+        }
+        out = "${out}${messages[i]}"
+        i = i + 1u64
+    }
+    out
+}
+
+fn commit_stage_all(git_dir: str, work_tree: str) -> Vec<git_core.IndexEntry> needs { std.sys.Fs } fails { CliError } {
+    let index = read_index_or_error(git_dir)?
+    let updated: Vec<git_core.IndexEntry> = []
+    for entry in index.entries.clone() {
+        if git_core.entry_stage(entry) != 0u8 {
+            updated.push(entry.clone())
+            continue
+        }
+        let abs = std.path.join(work_tree, entry.name)
+        let st: Option<std.sys.Stat> = try {
+            Option.Some(std.sys.Fs.lstat(abs)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None
+        }
+        match st {
+            .None => {
+                ()
+            }
+            .Some(stat) => {
+                if git_core.worktree_entry_modified(work_tree, entry) {
+                    let data = if stat.kind is .Symlink {
+                        let target = try { std.sys.Fs.read_link(abs)? } catch { std.sys.IoError { .. } => fail .Fatal("fatal: could not read '$abs'\n") }
+                        std.bytes.of_str(target)
+                    } else if stat.kind is .File {
+                        try { std.sys.Fs.read(abs)? } catch { std.sys.IoError { .. } => fail .Fatal("fatal: could not read '$abs'\n") }
+                    } else {
+                        updated.push(entry.clone())
+                        continue
+                    }
+                    let oid = try { git_core.write(git_dir, "blob", data)? } catch { git_core.GitError.Message(text) => fail .Fatal("fatal: ${text}\n") }
+                    let mode = git_core.mode_from_stat(stat)
+                    let flags = (entry.flags & 0xf000u16) | git_core.path_length_bits(entry.name)
+                    updated.push(git_core.IndexEntry {
+                        ctime_sec: 0u32,
+                        ctime_nsec: 0u32,
+                        mtime_sec: 0u32,
+                        mtime_nsec: 0u32,
+                        dev: 0u32,
+                        ino: 0u32,
+                        mode: mode,
+                        uid: 0u32,
+                        gid: 0u32,
+                        file_size: 0u32,
+                        oid: oid.clone(),
+                        flags: flags,
+                        name: entry.name.clone(),
+                    })
+                } else {
+                    updated.push(entry.clone())
+                }
+            }
+        }
+    }
+    updated
+}
+
+fn commit_read_message(opts: CommitCliOptions, amend_message: Option<str>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let combined_messages: Vec<str> = []
+    for item in opts.messages.clone() {
+        combined_messages.push(item.clone())
+    }
+    let from_stdin = false
+    for path in opts.file_messages.clone() {
+        if path == "-" {
+            let raw = read_stdin_bytes()?
+            let text = bytes_to_utf8(raw, "commit message")?
+            combined_messages.push(text)
+            from_stdin = true
+        } else {
+            let text = try { std.sys.Fs.read_text(path)? } catch {
+                std.sys.IoError { .. } => fail .Fatal("fatal: could not read log file '$path'\n")
+                std.Malformed { .. } => fail .Fatal("fatal: could not read log file '$path'\n")
+            }
+            combined_messages.push(text)
+        }
+    }
+    let _ = from_stdin
+    if combined_messages.len() > 0u64 {
+        return commit_join_messages(combined_messages)
+    }
+    return match amend_message {
+        .Some(value) => value.clone(),
+        .None => "",
+    };
+}
+
+pub fn run_commit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let parsed = try { commit_parse(opts.command_args)? } catch { err => {
+        report_error(err)
+        return exit_code(err)
+    } }
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let work_tree = match repo.work_tree.clone() {
+        .Some(value) => value,
+        .None => { write_stderr("fatal: this operation must be run in a work tree\n"); return 128 }
+    }
+    let git_dir = repo.git_dir.clone()
+    let old_head: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let old_commit: Option<git_core.Commit> = match old_head.clone() {
+        .Some(oid) => try { Option.Some(git_core.read_commit(git_dir, oid)?) } catch { git_core.GitError.Message(text) => {
+            if parsed.amend {
+                write_stderr("fatal: ${text}\n")
+                return 128
+            }
+            Option.None
+        } },
+        .None => Option.None,
+    }
+    if parsed.amend && old_head is .None {
+        write_stderr("fatal: You have nothing to amend.\n")
+        return 1
+    }
+    let entries: Vec<git_core.IndexEntry> = if parsed.all {
+        try { commit_stage_all(git_dir, work_tree)? } catch { err => { report_error(err); return exit_code(err) } }
+    } else {
+        let idx = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
+        idx.entries
+    }
+    if parsed.all {
+        let index = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
+        let new_index = git_core.Index { version: index.version, entries: entries.clone() }
+        try { write_index_or_error(git_dir, new_index)? } catch { err => { report_error(err); return exit_code(err) } }
+    }
+    let tree_oid = try { git_core.build_tree_from_index(git_dir, entries)? } catch { git_core.GitError.Message(text) => {
+        write_stderr("fatal: ${text}\n")
+        return 128
+    } }
+    let amend_message: Option<str> = match old_commit.clone() {
+        .Some(old) => if parsed.amend { Option.Some(old.message.clone()) } else { Option.None },
+        .None => Option.None,
+    }
+    let raw_message = try { commit_read_message(parsed, amend_message)? } catch { err => { report_error(err); return exit_code(err) } }
+    let message = git_core.cleanup_commit_message(raw_message)
+    if message.len() == 0u64 && !parsed.allow_empty_message {
+        write_stderr("Aborting commit due to empty commit message.\n")
+        return 1
+    }
+    let is_empty = match old_commit.clone() {
+        .Some(old) => old.tree == tree_oid,
+        .None => entries.len() == 0u64,
+    }
+    if is_empty && !parsed.allow_empty && !parsed.amend {
+        let head_ref: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+        match head_ref {
+            .Some(target) => if target.starts_with("refs/heads/") {
+                write_stdout("On branch ${target[11..target.len()]}\nnothing to commit, working tree clean\n")
+            } else {
+                write_stdout("nothing to commit, working tree clean\n")
+            },
+            .None => match old_head.clone() {
+                .Some(oid) => write_stdout("HEAD detached at ${git_core.abbreviate_oid(git_dir, oid, 7u64)}\nnothing to commit, working tree clean\n"),
+                .None => write_stdout("nothing to commit, working tree clean\n"),
+            },
+        }
+        return 1
+    }
+    let author = resolve_identity(opts, Option.Some(repo.clone()), "author")
+    let committer = resolve_identity(opts, Option.Some(repo.clone()), "committer")
+    match parsed.author.clone() {
+        .Some(raw) => match override_identity_name_email(author, raw) {
+            .Some(value) => author = value,
+            .None => { write_stderr("fatal: --author '$raw' is not 'Name <email>'\n"); return 128 }
+        },
+        .None => if parsed.reset_author {
+            author = resolve_identity(opts, Option.Some(repo.clone()), "author")
+        },
+    }
+    match parsed.date.clone() {
+        .Some(raw) => author = override_identity_date(author, raw),
+        .None => (),
+    }
+    let parents: Vec<str> = if parsed.amend {
+        match old_commit.clone() {
+            .Some(old) => old.parents.clone(),
+            .None => [],
+        }
+    } else {
+        match old_head.clone() {
+            .Some(oid) => [oid.clone()],
+            .None => [],
+        }
+    }
+    let new_commit = git_core.Commit {
+        tree: tree_oid.clone(),
+        parents: parents.clone(),
+        author: author,
+        committer: committer.clone(),
+        message: message.clone(),
+    }
+    let new_oid = try { git_core.write_commit(git_dir, new_commit)? } catch { git_core.GitError.Message(text) => {
+        write_stderr("fatal: ${text}\n")
+        return 128
+    } }
+    let symbolic_target: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let update_target = match symbolic_target.clone() {
+        .Some(target) => target.clone(),
+        .None => "HEAD",
+    }
+    let log_enabled = update_ref_log_enabled(opts, git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.Some(work_tree.clone()), is_bare: false }, update_target, false)
+    let log_refs: Vec<str> = []
+    if log_enabled {
+        if update_target != "HEAD" {
+            log_refs.push(update_target.clone())
+        }
+        log_refs.push("HEAD")
+    }
+    let subject = git_core.commit_summary(message)
+    let reflog_msg = if parsed.amend {
+        "commit (amend): ${subject}"
+    } else if old_head is .None {
+        "commit (initial): ${subject}"
+    } else {
+        "commit: ${subject}"
+    }
+    let expected_old = match old_head.clone() { .Some(oid) => oid.clone(), .None => git_core.ZERO_OID.clone() }
+    let req = git_core.RefUpdate {
+        name: "HEAD",
+        new_oid: Option.Some(new_oid.clone()),
+        old_oid: Option.Some(expected_old),
+        no_deref: false,
+        message: reflog_msg.clone(),
+        ident: git_core.format_signature(committer),
+        log_refs: log_refs.clone(),
+    }
+    try { git_core.update_ref(git_dir, req)? } catch { git_core.RefUpdateError.Locked(name, path, busy) => {
+        write_stderr("fatal: cannot lock ref '${name}': Unable to create '${path}.lock': ${busy} exists.\n")
+        return 128
+    }
+        git_core.RefUpdateError.Message(text) => {
+        write_stderr("fatal: ${text}\n")
+        return 128
+    } }
+    if !parsed.quiet {
+        let branch_name = match symbolic_target.clone() {
+            .Some(target) => if target.starts_with("refs/heads/") { target[11..target.len()].clone() } else { "HEAD" },
+            .None => "HEAD",
+        }
+        let short = git_core.abbreviate_oid(git_dir, new_oid, 7u64)
+        let root_tag = if parents.len() == 0u64 && !parsed.amend { " (root-commit)" } else { "" }
+        write_stderr("[${branch_name}${root_tag} ${short}] ${subject}\n")
+    }
+    0u8
+}

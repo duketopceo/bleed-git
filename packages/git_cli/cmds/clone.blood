@@ -1,0 +1,163 @@
+namespace git_cli
+
+fn clone_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+fn clone_copy_dir(src: str, dst: str) -> () needs { std.sys.Fs } fails { git_core.GitError } {
+    try {
+        std.sys.Fs.make_dir_all(dst)?;
+    } catch {
+        std.sys.IoError { .. } => fail .Message("could not create '${dst}'")
+    }
+    let entries = try { std.sys.Fs.list(src)? } catch { std.sys.IoError { .. } => return () }
+    for entry in entries {
+        let from = std.path.join(src, entry.name)
+        let to = std.path.join(dst, entry.name)
+        if entry.kind is .Dir {
+            clone_copy_dir(from, to)?
+        } else if entry.kind is .File {
+            let data = try { std.sys.Fs.read(from)? } catch { std.sys.IoError { .. } => fail .Message("could not read '${from}'") }
+            let parent = std.path.parent(to) ?? ""
+            if parent.len() > 0u64 {
+                let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+            }
+            try { std.sys.Fs.write(to, data)?; } catch { std.sys.IoError { .. } => fail .Message("could not write '${to}'") }
+        }
+    }
+}
+
+fn clone_resolve_source(cwd: str, raw: str) -> Option<git_core.Repo> needs { std.sys.Fs } {
+    let resolved = std.path.normalize(if std.path.is_abs(raw) { raw.clone() } else { std.path.join(cwd, raw) })
+    let head_path = std.path.join(resolved, "HEAD")
+    let objects_path = std.path.join(resolved, "objects")
+    let looks_bare = clone_exists(head_path) && clone_exists(objects_path)
+    if looks_bare {
+        return Option.Some(git_core.Repo { git_dir: resolved.clone(), work_tree: Option.None, is_bare: true })
+    }
+    git_core.discover_repo(resolved, Option.None, Option.None)
+}
+
+fn clone_branch_from_head(git_dir: str) -> str needs { std.sys.Fs } {
+    let head_path = std.path.join(git_dir, "HEAD")
+    let text = try { std.sys.Fs.read_text(head_path)? } catch { std.sys.IoError { .. } => return "main", std.Malformed { .. } => return "main" }
+    let value = text.trim()
+    if value.starts_with("ref: refs/heads/") {
+        return value[16..value.len()].trim().clone()
+    }
+    "main"
+}
+
+fn clone_copy_optional(src: str, dst: str) -> () needs { std.sys.Fs } {
+    if clone_exists(src) {
+        let data = try { std.sys.Fs.read(src)? } catch { std.sys.IoError { .. } => return () }
+        let parent = std.path.parent(dst) ?? ""
+        if parent.len() > 0u64 {
+            let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+        }
+        let _ = try { std.sys.Fs.write(dst, data)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let bare = false
+    let quiet = false
+    let branch: Option<str> = Option.None
+    let positional: Vec<str> = []
+    let i = 0u64
+    let args = opts.command_args.clone()
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--bare" { bare = true }
+        else if arg == "--no-hardlinks" || arg == "--no-checkout" || arg == "--quiet" || arg == "-q" { if arg == "--quiet" || arg == "-q" { quiet = true } }
+        else if arg == "-b" || arg == "--branch" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `branch' requires a value\n"); return 129 }
+            branch = Option.Some(args[i].clone())
+        } else if arg.starts_with("--branch=") { branch = Option.Some(arg[9..arg.len()].clone()) }
+        else if arg == "-h" || arg == "--help" { write_stderr("usage: git clone [<options>] [--] <repository> [<directory>]\n"); return 129 }
+        else if arg.starts_with("-") { write_stderr("error: unknown option `$arg'\n"); return 129 }
+        else { positional.push(arg.clone()) }
+        i = i + 1u64
+    }
+    if positional.len() == 0u64 || positional.len() > 2u64 {
+        write_stderr("fatal: You must specify a repository to clone.\n")
+        return 129
+    }
+    let source_repo = match clone_resolve_source(opts.cwd, positional[0].clone()) {
+        .Some(v) => v,
+        .None => { write_stderr("fatal: repository '${positional[0]}' does not exist\n"); return 128 }
+    }
+    let source_git = source_repo.git_dir.clone()
+    let source_path = std.path.normalize(if std.path.is_abs(positional[0].clone()) { positional[0].clone() } else { std.path.join(opts.cwd, positional[0].clone()) })
+    let default_name = std.path.file_name(source_path) ?? "repository"
+    let dest_raw = if positional.len() >= 2u64 { positional[1].clone() } else if bare { "${default_name}.git" } else { default_name.clone() }
+    let dest_abs = std.path.normalize(if std.path.is_abs(dest_raw) { dest_raw.clone() } else { std.path.join(opts.cwd, dest_raw) })
+    if clone_exists(dest_abs) {
+        write_stderr("fatal: destination path '${dest_raw}' already exists and is not an empty directory.\n")
+        return 128
+    }
+    let head_branch = match branch.clone() {
+        .Some(value) => value,
+        .None => clone_branch_from_head(source_git),
+    }
+    let req = git_core.InitRequest { work_dir: dest_abs.clone(), bare: bare, branch: head_branch.clone(), shared: 0i64, quiet: quiet }
+    let init = try { git_core.init_repository(req)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let dest_git = init.git_dir.clone()
+    let _ = source_repo.is_bare
+    let dst_objects = std.path.join(dest_git, "objects")
+    let _ = try { std.sys.Fs.remove_tree(dst_objects)?; true } catch { std.sys.IoError { .. } => false }
+    try { clone_copy_dir(std.path.join(source_git, "objects"), dst_objects)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let source_refs = std.path.join(source_git, "refs")
+    if clone_exists(source_refs) {
+        try { clone_copy_dir(source_refs, std.path.join(dest_git, "refs"))? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    }
+    clone_copy_optional(std.path.join(source_git, "packed-refs"), std.path.join(dest_git, "packed-refs"))
+    clone_copy_optional(std.path.join(source_git, "HEAD"), std.path.join(dest_git, "HEAD"))
+    if branch is .Some(_) {
+        let head_line = "ref: refs/heads/${head_branch}\n"
+        let _ = try { std.sys.Fs.write(std.path.join(dest_git, "HEAD"), std.bytes.of_str(head_line))?; true } catch { std.sys.IoError { .. } => false }
+    }
+    if !bare {
+        let head_oid: Option<str> = try { git_core.resolve_ref(dest_git, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+        match head_oid.clone() {
+            .Some(oid) => {
+                match git_core.peel_to_tree_oid(dest_git, oid) {
+                    .Some(tree_oid) => {
+                        let entries = try { git_core.checkout_apply_tree(dest_git, dest_abs, Option.None, tree_oid, true)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+                        try { git_core.write_index(dest_git, git_core.Index { version: 2u32, entries: entries })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+                    }
+                    .None => ()
+                }
+                let dest_repo = git_core.Repo { git_dir: dest_git.clone(), work_tree: Option.Some(dest_abs.clone()), is_bare: false }
+                let ident = committer_ident(opts, Option.Some(dest_repo))
+                let message = "clone: from ${positional[0]}"
+                let branch_ref = "refs/heads/${head_branch}"
+                let _ = try {
+                    git_core.append_reflog(dest_git, branch_ref, git_core.ReflogEntry {
+                        old_oid: git_core.ZERO_OID.clone(),
+                        new_oid: oid.clone(),
+                        ident: ident.clone(),
+                        message: message.clone(),
+                    })?;
+                    true
+                } catch { git_core.GitError.Message(_) => false }
+                let _ = try {
+                    git_core.append_reflog(dest_git, "HEAD", git_core.ReflogEntry {
+                        old_oid: git_core.ZERO_OID.clone(),
+                        new_oid: oid.clone(),
+                        ident: ident.clone(),
+                        message: message.clone(),
+                    })?;
+                    true
+                } catch { git_core.GitError.Message(_) => false }
+            }
+            .None => ()
+        }
+    }
+    if !quiet {
+        write_stderr("Cloning into '${dest_raw}'...\n")
+        write_stderr("done.\n")
+    }
+    0u8
+}

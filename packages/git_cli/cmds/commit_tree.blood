@@ -1,0 +1,105 @@
+namespace git_cli
+
+struct CommitTreeOptions {
+    tree: str
+    parents: Vec<str>
+    message: Option<str>
+    file: Option<str>
+}
+
+fn commit_tree_usage() -> str {
+    "usage: git commit-tree [(-p <parent>)...] [-S[<keyid>]] [(-m <message>)...] [(-F <file>)...] <tree>\n"
+}
+
+fn commit_tree_parse(args: Vec<str>) -> CommitTreeOptions fails { CliError } {
+    let tree = ""
+    let parents: Vec<str> = []
+    let message: Option<str> = Option.None
+    let file: Option<str> = Option.None
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "-h" || arg == "--help" {
+            fail .CommandUsage(commit_tree_usage())
+        } else if arg == "-p" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: switch `p' requires a value\n") }
+            parents.push(args[i].clone())
+        } else if arg == "-m" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: switch `m' requires a value\n") }
+            message = Option.Some(args[i].clone())
+        } else if arg == "-F" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: switch `F' requires a value\n") }
+            file = Option.Some(args[i].clone())
+        } else if arg.starts_with("-p") && arg.len() > 2u64 {
+            parents.push(arg[2..arg.len()].clone())
+        } else if arg.starts_with("-m") && arg.len() > 2u64 {
+            message = Option.Some(arg[2..arg.len()].clone())
+        } else if arg.starts_with("-F") && arg.len() > 2u64 {
+            file = Option.Some(arg[2..arg.len()].clone())
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `$arg'\n${commit_tree_usage()}")
+        } else {
+            if tree.len() > 0u64 {
+                fail .CommandUsage("fatal: must give exactly one tree\n")
+            }
+            tree = arg.clone()
+        }
+        i = i + 1u64
+    }
+    if tree.len() == 0u64 {
+        fail .CommandUsage("fatal: must give exactly one tree\n")
+    }
+    CommitTreeOptions { tree, parents, message, file }
+}
+
+pub fn run_commit_tree(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let parsed = try { commit_tree_parse(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let tree_spec = match git_core.parse_revision(git_dir, parsed.tree) { .Some(v) => v, .None => parsed.tree.clone() }
+    let tree_oid = match git_core.peel_to_tree_oid(git_dir, tree_spec) {
+        .Some(value) => value,
+        .None => { write_stderr("fatal: not a valid object name ${parsed.tree}\n"); return 128 }
+    }
+    let parent_oids: Vec<str> = []
+    for parent in parsed.parents.clone() {
+        let oid = match git_core.parse_revision(git_dir, parent) {
+            .Some(value) => value,
+            .None => { write_stderr("fatal: not a valid object name ${parent}\n"); return 128 }
+        }
+        let commit = match git_core.peel_to_commit(git_dir, oid) {
+            .Some(value) => value,
+            .None => { write_stderr("fatal: ${parent} is not a valid commit\n"); return 128 }
+        }
+        parent_oids.push(commit)
+    }
+    let raw = if parsed.message is .Some(_) {
+        match parsed.message { .Some(v) => v.clone(), .None => "" }
+    } else if parsed.file is .Some(_) {
+        match parsed.file {
+            .Some(path) => if path == "-" {
+                let bytes = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }
+                try { bytes_to_utf8(bytes, "commit message")? } catch { err => { report_error(err); return exit_code(err) } }
+            } else {
+                try { std.sys.Fs.read_text(path)? } catch {
+                    std.sys.IoError { .. } => { write_stderr("fatal: could not read '${path}'\n"); return 128 }
+                    std.Malformed { .. } => { write_stderr("fatal: could not read '${path}'\n"); return 128 }
+                }
+            },
+            .None => "",
+        }
+    } else {
+        let bytes = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }
+        try { bytes_to_utf8(bytes, "commit message")? } catch { err => { report_error(err); return exit_code(err) } }
+    }
+    let message = git_core.cleanup_commit_message(raw)
+    let author = resolve_identity(opts, Option.Some(repo.clone()), "author")
+    let committer = resolve_identity(opts, Option.Some(repo.clone()), "committer")
+    let commit = git_core.Commit { tree: tree_oid, parents: parent_oids, author, committer, message }
+    let oid = try { git_core.write_commit(git_dir, commit)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    write_stdout("${oid}\n")
+    0u8
+}

@@ -1,0 +1,263 @@
+namespace git_cli
+
+struct RestoreOptions {
+    source: Option<str>
+    staged: bool
+    worktree: bool
+    paths: Vec<str>
+}
+
+fn restore_parse(args: Vec<str>) -> RestoreOptions fails { CliError } {
+    let source: Option<str> = Option.None
+    let staged = false
+    let worktree = false
+    let paths: Vec<str> = []
+    let i = 0u64
+    let after_dash = false
+    while i < args.len() {
+        let arg = args[i].clone()
+        if after_dash {
+            paths.push(arg.clone())
+        } else if arg == "--" {
+            let _ = arg
+            i = i + 1u64
+            while i < args.len() {
+                paths.push(args[i].clone())
+                i = i + 1u64
+            }
+            break
+        } else if arg == "-s" || arg == "--source" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: option `source' requires a value\n") }
+            source = Option.Some(args[i].clone())
+        } else if arg.starts_with("--source=") {
+            source = Option.Some(arg[9..arg.len()].clone())
+        } else if arg == "-S" || arg == "--staged" {
+            staged = true
+        } else if arg == "-W" || arg == "--worktree" {
+            worktree = true
+        } else if arg == "-SW" || arg == "-WS" {
+            staged = true
+            worktree = true
+        } else if arg == "-q" || arg == "--quiet" || arg == "--no-progress" || arg == "--overlay" || arg == "--ignore-unmerged" {
+            ()
+        } else if arg == "-h" || arg == "--help" {
+            fail .CommandUsage("usage: git restore [<options>] <pathspec>...\n")
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `$arg'\n")
+        } else {
+            paths.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    if !staged && !worktree {
+        worktree = true
+    }
+    RestoreOptions { source, staged, worktree, paths }
+}
+
+fn restore_entries_for(git_dir: str, oid: str) -> Vec<git_core.IndexEntry> needs { std.sys.Fs } {
+    let tree = match git_core.peel_to_tree_oid(git_dir, oid) {
+        .Some(v) => v,
+        .None => return [],
+    }
+    git_core.checkout_flatten(git_dir, Option.Some(tree))
+}
+
+pub fn run_restore(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let parsed = try { restore_parse(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let work_tree = repo.work_tree.clone()
+    if parsed.paths.len() == 0u64 {
+        write_stderr("fatal: you must specify path(s) to restore\n")
+        return 128
+    }
+    let specs = checkout_normalize_specs(parsed.paths)
+    let source_entries: Vec<git_core.IndexEntry> = match parsed.source.clone() {
+        .Some(spec) => {
+            let oid = match git_core.parse_revision(git_dir, spec) {
+                .Some(v) => v,
+                .None => { write_stderr("fatal: could not resolve ${spec}\n"); return 128 }
+            }
+            restore_entries_for(git_dir, oid)
+        }
+        .None => {
+            if parsed.staged {
+                let head_oid: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+                match head_oid {
+                    .Some(oid) => restore_entries_for(git_dir, oid),
+                    .None => [],
+                }
+            } else {
+                []
+            }
+        }
+    }
+    let index = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
+    if parsed.staged {
+        let updated: Vec<git_core.IndexEntry> = []
+        for old in index.entries.clone() {
+            if !checkout_path_matches(old.name, specs) {
+                updated.push(old.clone())
+            }
+        }
+        let matched = false
+        for entry in source_entries.clone() {
+            if checkout_path_matches(entry.name, specs) {
+                matched = true
+                updated.push(git_core.zero_stat_entry(entry.name, entry.oid, entry.mode, 0u8))
+            }
+        }
+        if !matched {
+            let index_has = index.entries.clone()
+            let old_match = false
+            for old in index_has {
+                if checkout_path_matches(old.name, specs) { old_match = true }
+            }
+            if !old_match {
+                write_stderr("error: pathspec did not match any file(s) known to git\n")
+                return 1
+            }
+        }
+        let sorted = git_core.sort_index_entries(mut updated)
+        try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: sorted.clone() })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        if parsed.worktree {
+            for entry in sorted.clone() {
+                if checkout_path_matches(entry.name, specs) {
+                    let _ = checkout_write_blob_file(git_dir, work_tree, entry)
+                }
+            }
+        }
+        return 0u8
+    }
+    let write_entries: Vec<git_core.IndexEntry> = if parsed.source is .Some(_) {
+        source_entries
+    } else {
+        index.entries.clone()
+    }
+    let found = false
+    for entry in write_entries.clone() {
+        if checkout_path_matches(entry.name, specs) {
+            found = true
+            let _ = checkout_write_blob_file(git_dir, work_tree, entry)
+        }
+    }
+    if !found {
+        write_stderr("error: pathspec did not match any file(s) known to git\n")
+        return 1
+    }
+    0u8
+}
+
+struct ResetOptions {
+    mode: str
+    quiet: bool
+    rev: Option<str>
+    paths: Vec<str>
+}
+
+fn reset_parse(args: Vec<str>) -> ResetOptions fails { CliError } {
+    let mode = "mixed"
+    let quiet = false
+    let rev: Option<str> = Option.None
+    let paths: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--soft" { mode = "soft" }
+        else if arg == "--mixed" { mode = "mixed" }
+        else if arg == "--hard" { mode = "hard" }
+        else if arg == "--merge" || arg == "--keep" { mode = "hard" }
+        else if arg == "-q" || arg == "--quiet" { quiet = true }
+        else if arg == "--" {
+            i = i + 1u64
+            while i < args.len() {
+                paths.push(args[i].clone())
+                i = i + 1u64
+            }
+            break
+        } else if arg == "-h" || arg == "--help" {
+            fail .CommandUsage("usage: git reset [--soft | --mixed | --hard] [<commit>]\n")
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `$arg'\n")
+        } else if rev is .None && paths.len() == 0u64 {
+            rev = Option.Some(arg.clone())
+        } else {
+            paths.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    ResetOptions { mode, quiet, rev, paths }
+}
+
+fn reset_write_orig_head(git_dir: str, old_oid: str) needs { std.sys.Fs } {
+    let path = std.path.join(git_dir, "ORIG_HEAD")
+    let _ = try { std.sys.Fs.write(path, std.bytes.of_str("${old_oid}\n"))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn run_reset(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let parsed = try { reset_parse(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let work_tree = repo.work_tree.clone()
+    let rev_spec = match parsed.rev.clone() { .Some(v) => v, .None => "HEAD" }
+    let target_oid = match git_core.parse_revision(git_dir, rev_spec) {
+        .Some(v) => v,
+        .None => { write_stderr("fatal: ambiguous argument '${rev_spec}': unknown revision\n"); return 128 }
+    }
+    let target_tree = match git_core.peel_to_tree_oid(git_dir, target_oid) {
+        .Some(v) => v,
+        .None => { write_stderr("fatal: Could not parse object '${rev_spec}'\n"); return 128 }
+    }
+    if parsed.paths.len() > 0u64 {
+        let specs = checkout_normalize_specs(parsed.paths)
+        let flat = git_core.checkout_flatten(git_dir, Option.Some(target_tree.clone()))
+        let index = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
+        let updated: Vec<git_core.IndexEntry> = []
+        for old in index.entries.clone() {
+            if !checkout_path_matches(old.name, specs) {
+                updated.push(old.clone())
+            }
+        }
+        for entry in flat.clone() {
+            if checkout_path_matches(entry.name, specs) {
+                updated.push(git_core.zero_stat_entry(entry.name, entry.oid, entry.mode, 0u8))
+            }
+        }
+        let sorted = git_core.sort_index_entries(mut updated)
+        try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: sorted })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        return 0u8
+    }
+    let old_head: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let old_tree: Option<str> = match old_head.clone() { .Some(v) => git_core.peel_to_tree_oid(git_dir, v), .None => Option.None }
+    let head_ref: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let ident = committer_ident(opts, Option.Some(git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.Some(work_tree.clone()), is_bare: false }))
+    let repo_ctx = git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.Some(work_tree.clone()), is_bare: false }
+    match head_ref.clone() {
+        .Some(refname) => {
+            let logs: Vec<str> = if update_ref_log_enabled(opts, repo_ctx, refname, false) { [refname.clone()] } else { [] }
+            try { git_core.update_ref(git_dir, git_core.RefUpdate { name: refname.clone(), new_oid: Option.Some(target_oid.clone()), old_oid: old_head.clone(), no_deref: false, message: "reset: moving to ${rev_spec}".clone(), ident: ident.clone(), log_refs: logs })?; } catch { git_core.RefUpdateError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 }, git_core.RefUpdateError.Locked(_, _, _) => { write_stderr("fatal: could not lock HEAD\n"); return 128 } }
+        }
+        .None => {
+            let logs: Vec<str> = if update_ref_log_enabled(opts, repo_ctx, "HEAD", false) { ["HEAD"] } else { [] }
+            try { git_core.update_ref(git_dir, git_core.RefUpdate { name: "HEAD", new_oid: Option.Some(target_oid.clone()), old_oid: old_head.clone(), no_deref: true, message: "reset: moving to ${rev_spec}".clone(), ident: ident.clone(), log_refs: logs })?; } catch { git_core.RefUpdateError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 }, git_core.RefUpdateError.Locked(_, _, _) => { write_stderr("fatal: could not lock HEAD\n"); return 128 } }
+        }
+    }
+    match old_head.clone() {
+        .Some(old) => reset_write_orig_head(git_dir, old),
+        .None => (),
+    }
+    if parsed.mode == "soft" {
+        return 0u8
+    }
+    if parsed.mode == "mixed" {
+        let _ = try { git_core.reset_mixed(git_dir, Option.Some(work_tree.clone()), target_tree)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        return 0u8
+    }
+    let _ = try { git_core.reset_hard(git_dir, work_tree, old_tree, target_tree)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    if !parsed.quiet {
+        write_stderr("HEAD is now at ${target_oid[0..7]} ${rev_spec}\n")
+    }
+    0u8
+}

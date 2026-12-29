@@ -91,6 +91,12 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "ls-tree" {
         return run_ls_tree(opts)
     }
+    if name == "commit" {
+        return run_commit(opts)
+    }
+    if name == "log" {
+        return run_log(opts)
+    }
     if name == "status" {
         return run_status(opts)
     }
@@ -111,6 +117,81 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     }
     if name == "check-ignore" {
         return run_check_ignore(opts)
+    }
+    if name == "commit-tree" {
+        return run_commit_tree(opts)
+    }
+    if name == "diff" {
+        return run_diff(opts)
+    }
+    if name == "diff-files" {
+        return run_diff_files(opts)
+    }
+    if name == "diff-index" {
+        return run_diff_index(opts)
+    }
+    if name == "diff-tree" {
+        return run_diff_tree(opts)
+    }
+    if name == "diff-pairs" {
+        return run_diff_pairs(opts)
+    }
+    if name == "show" {
+        return run_show(opts)
+    }
+    if name == "rev-list" {
+        return run_rev_list(opts)
+    }
+    if name == "merge-base" {
+        return run_merge_base(opts)
+    }
+    if name == "show-branch" {
+        return run_show_branch(opts)
+    }
+    if name == "branch" {
+        return run_branch(opts)
+    }
+    if name == "tag" {
+        return run_tag(opts)
+    }
+    if name == "mktag" {
+        return run_mktag(opts)
+    }
+    if name == "verify-tag" {
+        return run_verify_tag(opts)
+    }
+    if name == "verify-commit" {
+        return run_verify_commit(opts)
+    }
+    if name == "checkout" {
+        return run_checkout(opts)
+    }
+    if name == "switch" {
+        return run_switch(opts)
+    }
+    if name == "restore" {
+        return run_restore(opts)
+    }
+    if name == "reset" {
+        return run_reset(opts)
+    }
+    if name == "checkout-index" {
+        return run_checkout_index(opts)
+    }
+    if name == "checkout--worker" {
+        return run_checkout_worker(opts)
+    }
+    if name == "reflog" {
+        return run_reflog(opts)
+    }
+    if name == "stripspace" {
+        return run_stripspace(opts)
+    }
+    if name == "whatchanged" {
+        return run_whatchanged(opts)
+    }
+    if name == "clone" {
+        return run_clone(opts)
     }
     if is_known_command(name) {
         return report_not_implemented(name)

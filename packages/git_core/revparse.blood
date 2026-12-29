@@ -1,0 +1,247 @@
+namespace git_core
+
+pub struct RevisionRange {
+    pub left: str,
+    pub right: str,
+    pub symmetric: bool,
+}
+
+fn rev_parse_digits(text: str) -> u64 {
+    let value = 0u64
+    let i = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return value
+        }
+        value = value * 10u64 + (b - 48u8).to_u64()
+        i = i + 1u64
+    }
+    value
+}
+
+fn rev_first_parent(git_dir: str, oid: str) -> Option<str> needs { std.sys.Fs } {
+    let commit_oid = match peel_to_commit(git_dir, oid) {
+        .Some(value) => value,
+        .None => return Option.None,
+    }
+    let commit = try { read_commit(git_dir, commit_oid)? } catch { GitError.Message(_) => return Option.None }
+    if commit.parents.len() == 0u64 {
+        return Option.None
+    }
+    Option.Some(commit.parents[0].clone())
+}
+
+fn resolve_tree_path(git_dir: str, tree_oid: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let segments: Vec<str> = []
+    for part in path.split("/") {
+        if part.len() > 0u64 && part != "." {
+            segments.push(part.clone())
+        }
+    }
+    let current = tree_oid.clone()
+    if segments.len() == 0u64 {
+        return Option.Some(current)
+    }
+    let index = 0u64
+    while index < segments.len() {
+        let entries = try { read_tree(git_dir, current)? } catch { GitError.Message(_) => return Option.None }
+        let next_oid: Option<str> = Option.None
+        let next_tree = false
+        for entry in entries {
+            if entry.name == segments[index] {
+                next_oid = Option.Some(entry.oid.clone())
+                next_tree = mode_is_tree(entry.mode)
+            }
+        }
+        match next_oid {
+            .None => return Option.None,
+            .Some(oid) => {
+                if index + 1u64 == segments.len() {
+                    return Option.Some(oid)
+                }
+                if !next_tree {
+                    return Option.None
+                }
+                current = oid
+            }
+        }
+        index = index + 1u64
+    }
+    Option.None
+}
+
+pub fn parse_revision(git_dir: str, spec: str) -> Option<str> needs { std.sys.Fs } {
+    let text = spec.trim()
+    if text.len() == 0u64 {
+        return Option.None
+    }
+    let colon: Option<u64> = try {
+        Option.Some(std.text.find(text, ":")?)
+    } catch {
+        std.NotFound { .. } => Option.None
+    }
+    match colon {
+        .Some(idx) => {
+            let base = text[0..idx].clone()
+            let path = text[idx + 1u64..text.len()].clone()
+            let base_oid = match parse_revision(git_dir, base) {
+                .Some(oid) => oid,
+                .None => return Option.None,
+            }
+            let tree_oid = match peel_to_tree_oid(git_dir, base_oid) {
+                .Some(oid) => oid,
+                .None => return Option.None,
+            }
+            return resolve_tree_path(git_dir, tree_oid, path)
+        }
+        .None => (),
+    }
+    let cut = text.len()
+    let i = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 126u8 || b == 94u8 {
+            cut = i
+            break
+        }
+        i = i + 1u64
+    }
+    let base_spec = text[0..cut].clone()
+    let current = match resolve_revision(git_dir, base_spec) {
+        .Some(oid) => oid,
+        .None => return Option.None,
+    }
+    let pos = cut
+    while pos < text.len() {
+        let op = text.byte(pos)
+        if op == 126u8 {
+            pos = pos + 1u64
+            let start = pos
+            while pos < text.len() {
+                let b = text.byte(pos)
+                if b < 48u8 || b > 57u8 {
+                    break
+                }
+                pos = pos + 1u64
+            }
+            let count_raw = text[start..pos].clone()
+            let count = if count_raw.len() == 0u64 { 1u64 } else { rev_parse_digits(count_raw) }
+            let peeled = match peel_to_commit(git_dir, current) {
+                .Some(value) => value,
+                .None => return Option.None,
+            }
+            current = peeled
+            let n = 0u64
+            while n < count {
+                match rev_first_parent(git_dir, current) {
+                    .Some(next) => current = next,
+                    .None => return Option.None,
+                }
+                n = n + 1u64
+            }
+        } else if op == 94u8 {
+            pos = pos + 1u64
+            if pos < text.len() && text.byte(pos) == 123u8 {
+                let close = std.text.find(text[pos + 1u64..text.len()].clone(), "}") ?? 0u64
+                if close == 0u64 && !(text.len() > pos + 1u64 && text.byte(pos + 1u64) == 125u8) {
+                    return Option.None
+                }
+                let suffix_len = close
+                let suffix = text[pos + 1u64..pos + 1u64 + suffix_len].clone()
+                pos = pos + 1u64 + suffix_len + 1u64
+                if suffix.len() == 0u64 {
+                    match try { peel_object(git_dir, current)? } catch { GitError.Message(_) => return Option.None } {
+                        (_, peeled_oid) => current = peeled_oid,
+                    }
+                } else if suffix == "commit" {
+                    match peel_to_commit(git_dir, current) {
+                        .Some(value) => current = value,
+                        .None => return Option.None,
+                    }
+                } else if suffix == "tree" {
+                    match peel_to_tree_oid_oid(git_dir, current) {
+                        .Some(value) => current = value,
+                        .None => return Option.None,
+                    }
+                } else if suffix == "tag" {
+                    let obj = try { read(git_dir, current)? } catch { GitError.Message(_) => return Option.None }
+                    if obj.kind != "tag" { return Option.None }
+                } else if suffix == "blob" {
+                    let obj = try { read(git_dir, current)? } catch { GitError.Message(_) => return Option.None }
+                    if obj.kind != "blob" { return Option.None }
+                } else {
+                    return Option.None
+                }
+            } else {
+                let start = pos
+                while pos < text.len() {
+                    let b = text.byte(pos)
+                    if b < 48u8 || b > 57u8 {
+                        break
+                    }
+                    pos = pos + 1u64
+                }
+                let count_raw = text[start..pos].clone()
+                let count = if count_raw.len() == 0u64 { 1u64 } else { rev_parse_digits(count_raw) }
+                let commit_oid = match peel_to_commit(git_dir, current) {
+                    .Some(value) => value,
+                    .None => return Option.None,
+                }
+                if count == 0u64 {
+                    current = commit_oid
+                } else {
+                    let commit = try { read_commit(git_dir, commit_oid)? } catch { GitError.Message(_) => return Option.None }
+                    if count > commit.parents.len() {
+                        return Option.None
+                    }
+                    current = commit.parents[count - 1u64].clone()
+                }
+            }
+        } else {
+            return Option.None
+        }
+    }
+    Option.Some(current)
+}
+
+fn peel_to_tree_oid_oid(git_dir: str, oid: str) -> Option<str> needs { std.sys.Fs } {
+    peel_to_tree_oid(git_dir, oid)
+}
+
+pub fn parse_range(spec: str) -> Option<RevisionRange> {
+    let triple: Option<u64> = try {
+        Option.Some(std.text.find(spec, "...")?)
+    } catch {
+        std.NotFound { .. } => Option.None
+    }
+    match triple {
+        .Some(idx) => {
+            let left = spec[0..idx].clone()
+            let right = spec[idx + 3u64..spec.len()].clone()
+            return Option.Some(RevisionRange {
+                left: if left.len() == 0u64 { "HEAD" } else { left },
+                right: if right.len() == 0u64 { "HEAD" } else { right },
+                symmetric: true,
+            })
+        }
+        .None => (),
+    }
+    let double: Option<u64> = try {
+        Option.Some(std.text.find(spec, "..")?)
+    } catch {
+        std.NotFound { .. } => Option.None
+    }
+    match double {
+        .Some(idx) => {
+            let left = spec[0..idx].clone()
+            let right = spec[idx + 2u64..spec.len()].clone()
+            Option.Some(RevisionRange {
+                left: if left.len() == 0u64 { "HEAD" } else { left },
+                right: if right.len() == 0u64 { "HEAD" } else { right },
+                symmetric: false,
+            })
+        }
+        .None => Option.None,
+    }
+}

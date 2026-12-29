@@ -2,163 +2,163 @@
 
 Stock Git 2.56.1 parity target: 149 builtins plus `submodule`, `daemon`, and `http-backend` (152 names).
 
-Status reflects the current committed unit (U6). Unimplemented commands and flags exit 129.
+Status reflects the current committed unit (U7). Unimplemented commands and flags exit 129.
 
 ## Summary
 
 | Command | Status | Notes |
 |---|---|---|
 | `add` | Implemented | Implemented in U6 with `-A`/`--all`, `-u`/`--update`, `-f`/`--force`, `-n`/`--dry-run`, `-v`/`--verbose`, `--ignore-removal`/`--no-ignore-removal`, and pathspecs. Ignored paths require `-f`. |
-| `am` | Deferred | Not implemented in U6; exits 129. |
-| `annotate` | Deferred | Not implemented in U6; exits 129. |
-| `apply` | Deferred | Not implemented in U6; exits 129. |
-| `archive` | Deferred | Not implemented in U6; exits 129. |
-| `backfill` | Deferred | Not implemented in U6; exits 129. |
-| `bisect` | Deferred | Not implemented in U6; exits 129. |
-| `blame` | Deferred | Not implemented in U6; exits 129. |
-| `branch` | Deferred | Not implemented in U6; exits 129. |
-| `bugreport` | Deferred | Not implemented in U6; exits 129. |
-| `bundle` | Deferred | Not implemented in U6; exits 129. |
+| `am` | Deferred | Deferred; exits 129. |
+| `annotate` | Deferred | Deferred; exits 129. |
+| `apply` | Deferred | Deferred; exits 129. |
+| `archive` | Deferred | Deferred; exits 129. |
+| `backfill` | Deferred | Deferred; exits 129. |
+| `bisect` | Deferred | Deferred; exits 129. |
+| `blame` | Deferred | Deferred; exits 129. |
+| `branch` | Implemented | Implemented in U7 for list, create, delete, rename, `--show-current`, `-v`, and remote-tracking display. |
+| `bugreport` | Deferred | Deferred; exits 129. |
+| `bundle` | Deferred | Deferred; exits 129. |
 | `cat-file` | Implemented | Implemented in U3. Packed object access is deferred to U8 and exits 128. |
-| `check-attr` | Deferred | Not implemented in U6; exits 129. |
+| `check-attr` | Deferred | Deferred; exits 129. |
 | `check-ignore` | Implemented | Implemented in U6 with `-v`/`--verbose`, `--no-index`, `--stdin`, `-z`, and `-q`/`--quiet`. Unknown flags are rejected; invalid UTF-8 stdin is decoded lossily. |
-| `check-mailmap` | Deferred | Not implemented in U6; exits 129. |
+| `check-mailmap` | Deferred | Deferred; exits 129. |
 | `check-ref-format` | Implemented | Implemented in U4. Supports `--branch`, `--normalize`, `--allow-onelevel`, and `--refspec-pattern`. |
-| `checkout` | Deferred | Not implemented in U6; exits 129. |
-| `checkout--worker` | Deferred | Not implemented in U6; exits 129. |
-| `checkout-index` | Deferred | Not implemented in U6; exits 129. |
-| `cherry` | Deferred | Not implemented in U6; exits 129. |
-| `cherry-pick` | Deferred | Not implemented in U6; exits 129. |
+| `checkout` | Implemented | Implemented in U7 with branch and commit checkout, `-b`, `-B`, `--detach`, path restore, and local-change refusal. Hooks wait for U15. |
+| `checkout--worker` | Implemented | Implemented in U7 with the stdin work-item protocol for path parity. |
+| `checkout-index` | Implemented | Implemented in U7 with `-a`, `-f`, `--stdin`, `-z`, `--prefix`, and pathspecs. |
+| `cherry` | Deferred | Deferred; exits 129. |
+| `cherry-pick` | Deferred | Deferred; exits 129. |
 | `clean` | Implemented | Implemented in U6 with `-n`/`--dry-run`, `-f`/`--force`, `-d`, `-x`, `-X`, `-q`/`--quiet`, and pathspecs. Refuses without `-f` under default `clean.requireForce`. |
-| `clone` | Deferred | Not implemented in U6; exits 129. |
-| `column` | Deferred | Not implemented in U6; exits 129. |
-| `commit` | Deferred | Not implemented in U6; exits 129. |
-| `commit-graph` | Deferred | Not implemented in U6; exits 129. |
-| `commit-tree` | Deferred | Not implemented in U6; exits 129. |
+| `clone` | Implemented | Implemented in U7 for local hardlink/copy clone and `--bare`. `--no-local` waits for U9. |
+| `column` | Deferred | Deferred; exits 129. |
+| `commit` | Implemented | Implemented in U7 with `-m`, `-F`, `-a`, `--allow-empty`, `--allow-empty-message`, `--amend`, `--author`, `--date`, and `-q`. Nothing-to-commit exits 1 with stock output; hooks and editor flows wait for U15. |
+| `commit-graph` | Deferred | Deferred; exits 129. |
+| `commit-tree` | Implemented | Implemented in U7 with stdin messages, `-F`, and repeated `-p`. |
 | `config` | Implemented | Implemented in U4 for get, set, unset, and list with `--local`, `--global`, `--type=bool|int|path`, `--null`, and `--name-only`. `--file`, `--system`, `--show-origin`, `--show-scope`, `--all`, and `include.path` are deferred. |
-| `count-objects` | Deferred | Not implemented in U6; exits 129. |
-| `credential` | Deferred | Not implemented in U6; exits 129. |
-| `credential-cache` | Deferred | Not implemented in U6; exits 129. |
-| `credential-cache--daemon` | Deferred | Not implemented in U6; exits 129. |
-| `credential-store` | Deferred | Not implemented in U6; exits 129. |
-| `daemon` | Deferred | Not implemented in U6; exits 129. |
-| `describe` | Deferred | Not implemented in U6; exits 129. |
-| `diagnose` | Deferred | Not implemented in U6; exits 129. |
-| `diff` | Deferred | Not implemented in U6; exits 129. |
-| `diff-files` | Deferred | Not implemented in U6; exits 129. |
-| `diff-index` | Deferred | Not implemented in U6; exits 129. |
-| `diff-pairs` | Deferred | Not implemented in U6; exits 129. |
-| `diff-tree` | Deferred | Not implemented in U6; exits 129. |
-| `difftool` | Deferred | Not implemented in U6; exits 129. |
-| `fast-export` | Deferred | Not implemented in U6; exits 129. |
-| `fast-import` | Deferred | Not implemented in U6; exits 129. |
-| `fetch` | Deferred | Not implemented in U6; exits 129. |
-| `fetch-pack` | Deferred | Not implemented in U6; exits 129. |
-| `fmt-merge-msg` | Deferred | Not implemented in U6; exits 129. |
+| `count-objects` | Deferred | Deferred; exits 129. |
+| `credential` | Deferred | Deferred; exits 129. |
+| `credential-cache` | Deferred | Deferred; exits 129. |
+| `credential-cache--daemon` | Deferred | Deferred; exits 129. |
+| `credential-store` | Deferred | Deferred; exits 129. |
+| `daemon` | Deferred | Deferred; exits 129. |
+| `describe` | Deferred | Deferred; exits 129. |
+| `diagnose` | Deferred | Deferred; exits 129. |
+| `diff` | Implemented | Implemented in U7 with `-p`, `--name-only`, `--name-status`, `--stat`, `-U<n>`, `-M`, `--diff-filter`, `-z`, `--cached`, and `--staged`. |
+| `diff-files` | Implemented | Implemented in U7 for worktree diff modes and shared diff output. |
+| `diff-index` | Implemented | Implemented in U7 for commit/tree comparison modes. |
+| `diff-pairs` | Implemented | Implemented in U7 for zero-tree pair input. |
+| `diff-tree` | Implemented | Implemented in U7 for tree and commit pair comparison. |
+| `difftool` | Deferred | Deferred; exits 129. |
+| `fast-export` | Deferred | Deferred; exits 129. |
+| `fast-import` | Deferred | Deferred; exits 129. |
+| `fetch` | Deferred | Deferred; exits 129. |
+| `fetch-pack` | Deferred | Deferred; exits 129. |
+| `fmt-merge-msg` | Deferred | Deferred; exits 129. |
 | `for-each-ref` | Implemented | Implemented in U4 for the baseline atoms, `--format`, `--count`, `--sort`, and patterns. Escaping and case-folding modes are deferred. |
-| `for-each-repo` | Deferred | Not implemented in U6; exits 129. |
-| `format-patch` | Deferred | Not implemented in U6; exits 129. |
-| `format-rev` | Deferred | Not implemented in U6; exits 129. |
-| `fsck` | Deferred | Not implemented in U6; exits 129. |
-| `fsck-objects` | Deferred | Not implemented in U6; exits 129. |
-| `fsmonitor--daemon` | Deferred | Not implemented in U6; exits 129. |
-| `gc` | Deferred | Not implemented in U6; exits 129. |
-| `get-tar-commit-id` | Deferred | Not implemented in U6; exits 129. |
-| `grep` | Deferred | Not implemented in U6; exits 129. |
+| `for-each-repo` | Deferred | Deferred; exits 129. |
+| `format-patch` | Deferred | Deferred; exits 129. |
+| `format-rev` | Deferred | Deferred; exits 129. |
+| `fsck` | Deferred | Deferred; exits 129. |
+| `fsck-objects` | Deferred | Deferred; exits 129. |
+| `fsmonitor--daemon` | Deferred | Deferred; exits 129. |
+| `gc` | Deferred | Deferred; exits 129. |
+| `get-tar-commit-id` | Deferred | Deferred; exits 129. |
+| `grep` | Deferred | Deferred; exits 129. |
 | `hash-object` | Implemented | Implemented in U3. |
-| `help` | Deferred | Not implemented in U6; exits 129. |
-| `history` | Deferred | Not implemented in U6; exits 129. |
-| `hook` | Deferred | Not implemented in U6; exits 129. |
-| `http-backend` | Deferred | Not implemented in U6; exits 129. |
-| `index-pack` | Deferred | Not implemented in U6; exits 129. |
+| `help` | Deferred | Deferred; exits 129. |
+| `history` | Deferred | Deferred; exits 129. |
+| `hook` | Deferred | Deferred; exits 129. |
+| `http-backend` | Deferred | Deferred; exits 129. |
+| `index-pack` | Deferred | Deferred; exits 129. |
 | `init` | Implemented | Implemented in U4 with `-b`/`--initial-branch`, `--bare`, `--shared`, and `-q`/`--quiet`. Hook samples are deferred to U15. |
 | `init-db` | Implemented | Implemented in U4 as an alias of `init`. |
-| `interpret-trailers` | Deferred | Not implemented in U6; exits 129. |
-| `last-modified` | Deferred | Not implemented in U6; exits 129. |
-| `log` | Deferred | Not implemented in U6; exits 129. |
+| `interpret-trailers` | Deferred | Deferred; exits 129. |
+| `last-modified` | Deferred | Deferred; exits 129. |
+| `log` | Implemented | Implemented in U7 with default, `--oneline`, `--format`, `--all`, `-n`, `--reverse`, and pathspec limiting. `--graph` waits for U16. |
 | `ls-files` | Implemented | Implemented in U5 with `-s`/`--stage`, `-z`, `--cached`, `--full-name`, and path specs. |
-| `ls-remote` | Deferred | Not implemented in U6; exits 129. |
+| `ls-remote` | Deferred | Deferred; exits 129. |
 | `ls-tree` | Implemented | Implemented in U5 with `-r`, `-t`, `-d`, `-z`, `--name-only`, and `--long` for loose objects. |
-| `mailinfo` | Deferred | Not implemented in U6; exits 129. |
-| `mailsplit` | Deferred | Not implemented in U6; exits 129. |
-| `maintenance` | Deferred | Not implemented in U6; exits 129. |
-| `merge` | Deferred | Not implemented in U6; exits 129. |
-| `merge-base` | Deferred | Not implemented in U6; exits 129. |
-| `merge-file` | Deferred | Not implemented in U6; exits 129. |
-| `merge-index` | Deferred | Not implemented in U6; exits 129. |
-| `merge-ours` | Deferred | Not implemented in U6; exits 129. |
-| `merge-recursive` | Deferred | Not implemented in U6; exits 129. |
-| `merge-recursive-ours` | Deferred | Not implemented in U6; exits 129. |
-| `merge-recursive-theirs` | Deferred | Not implemented in U6; exits 129. |
-| `merge-subtree` | Deferred | Not implemented in U6; exits 129. |
-| `merge-tree` | Deferred | Not implemented in U6; exits 129. |
-| `mktag` | Deferred | Not implemented in U6; exits 129. |
+| `mailinfo` | Deferred | Deferred; exits 129. |
+| `mailsplit` | Deferred | Deferred; exits 129. |
+| `maintenance` | Deferred | Deferred; exits 129. |
+| `merge` | Deferred | Deferred; exits 129. |
+| `merge-base` | Implemented | Implemented in U7 with common-ancestor and `--is-ancestor` forms. |
+| `merge-file` | Deferred | Deferred; exits 129. |
+| `merge-index` | Deferred | Deferred; exits 129. |
+| `merge-ours` | Deferred | Deferred; exits 129. |
+| `merge-recursive` | Deferred | Deferred; exits 129. |
+| `merge-recursive-ours` | Deferred | Deferred; exits 129. |
+| `merge-recursive-theirs` | Deferred | Deferred; exits 129. |
+| `merge-subtree` | Deferred | Deferred; exits 129. |
+| `merge-tree` | Deferred | Deferred; exits 129. |
+| `mktag` | Implemented | Implemented in U7 tag-object validation and writing. |
 | `mktree` | Implemented | Implemented in U5 with `-z` and `--missing`. |
-| `multi-pack-index` | Deferred | Not implemented in U6; exits 129. |
+| `multi-pack-index` | Deferred | Deferred; exits 129. |
 | `mv` | Implemented | Implemented in U6 with `-f`/`--force`, `-n`/`--dry-run`, `-v`/`--verbose`, and `-k` skip-errors for tracked and untracked sources. |
-| `name-rev` | Deferred | Not implemented in U6; exits 129. |
-| `notes` | Deferred | Not implemented in U6; exits 129. |
-| `pack-objects` | Deferred | Not implemented in U6; exits 129. |
-| `pack-redundant` | Deferred | Not implemented in U6; exits 129. |
-| `pack-refs` | Deferred | Not implemented in U6; exits 129. |
-| `patch-id` | Deferred | Not implemented in U6; exits 129. |
-| `pickaxe` | Deferred | Not implemented in U6; exits 129. |
-| `prune` | Deferred | Not implemented in U6; exits 129. |
-| `prune-packed` | Deferred | Not implemented in U6; exits 129. |
-| `pull` | Deferred | Not implemented in U6; exits 129. |
-| `push` | Deferred | Not implemented in U6; exits 129. |
-| `range-diff` | Deferred | Not implemented in U6; exits 129. |
+| `name-rev` | Deferred | Deferred; exits 129. |
+| `notes` | Deferred | Deferred; exits 129. |
+| `pack-objects` | Deferred | Deferred; exits 129. |
+| `pack-redundant` | Deferred | Deferred; exits 129. |
+| `pack-refs` | Deferred | Deferred; exits 129. |
+| `patch-id` | Deferred | Deferred; exits 129. |
+| `pickaxe` | Deferred | Deferred; exits 129. |
+| `prune` | Deferred | Deferred; exits 129. |
+| `prune-packed` | Deferred | Deferred; exits 129. |
+| `pull` | Deferred | Deferred; exits 129. |
+| `push` | Deferred | Deferred; exits 129. |
+| `range-diff` | Deferred | Deferred; exits 129. |
 | `read-tree` | Implemented | Implemented in U5 for a single tree-ish. |
-| `rebase` | Deferred | Not implemented in U6; exits 129. |
-| `receive-pack` | Deferred | Not implemented in U6; exits 129. |
-| `reflog` | Deferred | Not implemented in U6; exits 129. |
-| `refs` | Deferred | Not implemented in U6; exits 129. |
-| `remote` | Deferred | Not implemented in U6; exits 129. |
-| `remote-ext` | Deferred | Not implemented in U6; exits 129. |
-| `remote-fd` | Deferred | Not implemented in U6; exits 129. |
-| `repack` | Deferred | Not implemented in U6; exits 129. |
-| `replace` | Deferred | Not implemented in U6; exits 129. |
-| `replay` | Deferred | Not implemented in U6; exits 129. |
+| `rebase` | Deferred | Deferred; exits 129. |
+| `receive-pack` | Deferred | Deferred; exits 129. |
+| `reflog` | Implemented | Implemented in U7 for show, `--format`, `-n`, `exists`, and expire/delete. |
+| `refs` | Deferred | Deferred; exits 129. |
+| `remote` | Deferred | Deferred; exits 129. |
+| `remote-ext` | Deferred | Deferred; exits 129. |
+| `remote-fd` | Deferred | Deferred; exits 129. |
+| `repack` | Deferred | Deferred; exits 129. |
+| `replace` | Deferred | Deferred; exits 129. |
+| `replay` | Deferred | Deferred; exits 129. |
 | `repo` | Implemented | Implemented in U4 for `info` and `structure` with the baseline formats. |
-| `rerere` | Deferred | Not implemented in U6; exits 129. |
-| `reset` | Deferred | Not implemented in U6; exits 129. |
-| `restore` | Deferred | Not implemented in U6; exits 129. |
-| `rev-list` | Deferred | Not implemented in U6; exits 129. |
-| `rev-parse` | Implemented | Implemented in U4 for repository info flags, refs, abbreviated OIDs, `--verify`, `--short`, `--abbrev-ref`, `--symbolic`, and `--symbolic-full-name`. Revision operators wait for U7. |
-| `revert` | Deferred | Not implemented in U6; exits 129. |
+| `rerere` | Deferred | Deferred; exits 129. |
+| `reset` | Implemented | Implemented in U7 for `--soft`, `--mixed`, `--hard`, `-- <paths>`, and `ORIG_HEAD`. |
+| `restore` | Implemented | Implemented in U7 for worktree and `--staged` restore, `--source`, and pathspecs. |
+| `rev-list` | Implemented | Implemented in U7 with revision ranges, `--all`, `-n`, `--reverse`, and pathspec limiting. |
+| `rev-parse` | Implemented | Implemented in U4 for repository info flags, refs, abbreviated OIDs, `--verify`, `--short`, `--abbrev-ref`, `--symbolic`, and `--symbolic-full-name`. U7 adds revision operators including `~N`, `^N`, `^{type}`, `^{}`, ranges, and `:path`. |
+| `revert` | Deferred | Deferred; exits 129. |
 | `rm` | Implemented | Implemented in U6 with `-r`/`--recursive`, `-f`/`--force`, `--cached`, `-n`/`--dry-run`, `-q`/`--quiet`, `--ignore-unmatch`, and pathspecs. Modified files require `-f`. |
-| `send-pack` | Deferred | Not implemented in U6; exits 129. |
-| `shortlog` | Deferred | Not implemented in U6; exits 129. |
-| `show` | Deferred | Not implemented in U6; exits 129. |
-| `show-branch` | Deferred | Not implemented in U6; exits 129. |
-| `show-index` | Deferred | Not implemented in U6; exits 129. |
+| `send-pack` | Deferred | Deferred; exits 129. |
+| `shortlog` | Deferred | Deferred; exits 129. |
+| `show` | Implemented | Implemented in U7 for commits, tags, trees, and blobs. |
+| `show-branch` | Implemented | Implemented in U7 for baseline branch summaries. |
+| `show-index` | Deferred | Deferred; exits 129. |
 | `show-ref` | Implemented | Implemented in U4 with `--head`, `-d`/`--dereference`, `--tags`, `--heads`, `--hash`, `--abbrev`, `--verify`, `--exists`, and `--quiet`. |
-| `sparse-checkout` | Deferred | Not implemented in U6; exits 129. |
+| `sparse-checkout` | Deferred | Deferred; exits 129. |
 | `stage` | Implemented | Implemented in U6 as the `add` alias. |
-| `stash` | Deferred | Not implemented in U6; exits 129. |
+| `stash` | Deferred | Deferred; exits 129. |
 | `status` | Implemented | Implemented in U6 with ignore matching, pathspecs, XY codes `A/M/D/R/C/T`, untracked and ignored entries, and `--porcelain`/`--short`/`--long`. Unmerged index stages wait for U12. |
-| `stripspace` | Deferred | Not implemented in U6; exits 129. |
-| `submodule` | Deferred | Not implemented in U6; exits 129. |
-| `submodule--helper` | Deferred | Not implemented in U6; exits 129. |
-| `switch` | Deferred | Not implemented in U6; exits 129. |
+| `stripspace` | Implemented | Implemented in U7 for trimming, squeezing, comment stripping, and comment character selection. |
+| `submodule` | Deferred | Deferred; exits 129. |
+| `submodule--helper` | Deferred | Deferred; exits 129. |
+| `switch` | Implemented | Implemented in U7 with create, force-create, detach, and tracked-change refusal. |
 | `symbolic-ref` | Implemented | Implemented in U4 with `--short`, `--recurse`, `--no-recurse`, `-d`/`--delete`, `--quiet`, and `-m`. |
-| `tag` | Deferred | Not implemented in U6; exits 129. |
+| `tag` | Implemented | Implemented in U7 for lightweight and annotated create, `-m`, `-F`, `-l`, `-d`, and `-f`. |
 | `unpack-file` | Implemented | Implemented in U3. |
-| `unpack-objects` | Deferred | Not implemented in U6; exits 129. |
+| `unpack-objects` | Deferred | Deferred; exits 129. |
 | `update-index` | Implemented | Implemented in U5 with `--add`, `--remove`, `--cacheinfo`, `--index-info`, `--refresh`, `--chmod`, and `-q`. |
 | `update-ref` | Implemented | Implemented in U4 with `-d`, `-m`, `--no-deref`, `--create-reflog`, `--stdin`, and `-z`. |
-| `update-server-info` | Deferred | Not implemented in U6; exits 129. |
-| `upload-archive` | Deferred | Not implemented in U6; exits 129. |
-| `upload-archive--writer` | Deferred | Not implemented in U6; exits 129. |
-| `upload-pack` | Deferred | Not implemented in U6; exits 129. |
-| `url-parse` | Deferred | Not implemented in U6; exits 129. |
+| `update-server-info` | Deferred | Deferred; exits 129. |
+| `upload-archive` | Deferred | Deferred; exits 129. |
+| `upload-archive--writer` | Deferred | Deferred; exits 129. |
+| `upload-pack` | Deferred | Deferred; exits 129. |
+| `url-parse` | Deferred | Deferred; exits 129. |
 | `var` | Implemented | Implemented in U4 for `-l` and the baseline variables including `GIT_DEFAULT_BRANCH`. |
-| `verify-commit` | Deferred | Not implemented in U6; exits 129. |
-| `verify-pack` | Deferred | Not implemented in U6; exits 129. |
-| `verify-tag` | Deferred | Not implemented in U6; exits 129. |
-| `version` | Deferred | Not implemented in U6; exits 129. |
-| `whatchanged` | Deferred | Not implemented in U6; exits 129. |
-| `worktree` | Deferred | Not implemented in U6; exits 129. |
+| `verify-commit` | Implemented | Implemented in U7 commit and tree checks. |
+| `verify-pack` | Deferred | Deferred; exits 129. |
+| `verify-tag` | Implemented | Implemented in U7 tag-object and target checks. |
+| `version` | Deferred | Deferred; exits 129. |
+| `whatchanged` | Implemented | Implemented in U7 as a log/diff history view. |
+| `worktree` | Deferred | Deferred; exits 129. |
 | `write-tree` | Implemented | Implemented in U5; rejects unmerged entries with exit 128. |
 
 ## U3 flag matrix
@@ -186,9 +186,9 @@ Status reflects the current committed unit (U6). Unimplemented commands and flag
 | Command | Flag or form | Status |
 |---|---|---|
 | `init` | `-b`, `--initial-branch`, `--bare`, `--shared`, `-q`, `--quiet`, `init-db` alias | Implemented; hook samples deferred to U15. |
-| `rev-parse` | `--git-dir`, `--git-common-dir`, `--absolute-git-dir`, `--show-toplevel`, `--show-prefix`, `--show-cdup`, `--is-inside-work-tree`, `--is-inside-git-dir`, `--is-bare-repository`, `--is-shallow-repository`, `--show-superproject-working-tree` | Implemented |
-| `rev-parse` | refs, abbreviated OIDs, `--verify`, `--quiet`, `--short`, `--abbrev-ref`, `--symbolic`, `--symbolic-full-name` | Implemented |
-| `rev-parse` | revision operators such as `^{commit}` and `:path` | Deferred to U7. |
+| `rev-parse` | Implemented | Implemented in U4 for repository info flags, refs, abbreviated OIDs, `--verify`, `--short`, `--abbrev-ref`, `--symbolic`, and `--symbolic-full-name`. U7 adds revision operators including `~N`, `^N`, `^{type}`, `^{}`, ranges, and `:path`. |
+| `rev-parse` | Implemented | Implemented in U4 for repository info flags, refs, abbreviated OIDs, `--verify`, `--short`, `--abbrev-ref`, `--symbolic`, and `--symbolic-full-name`. U7 adds revision operators including `~N`, `^N`, `^{type}`, `^{}`, ranges, and `:path`. |
+| `rev-parse` | Implemented | Implemented in U4 for repository info flags, refs, abbreviated OIDs, `--verify`, `--short`, `--abbrev-ref`, `--symbolic`, and `--symbolic-full-name`. U7 adds revision operators including `~N`, `^N`, `^{type}`, `^{}`, ranges, and `:path`. |
 | `update-ref` | `-d`, `-m`, `--no-deref`, `--create-reflog`, `--stdin`, `-z` | Implemented with lock files and reflog append. |
 | `show-ref` | `--head`, `-d`/`--dereference`, `--tags`, `--heads`, `--hash`, `--abbrev`, `--verify`, `--exists`, `--quiet`, patterns | Implemented |
 | `for-each-ref` | `--format`, `--count`, `--sort`, patterns | Implemented with baseline atoms. |
@@ -231,3 +231,26 @@ Status reflects the current committed unit (U6). Unimplemented commands and flag
 | `check-ignore` | `-v`, `--verbose`, `--no-index`, `--stdin`, `-z`, `-q`, `--quiet` | Implemented; unknown flags are rejected. |
 | `check-ignore` | Invalid UTF-8 stdin path quoting | Known parity gap; decoded lossily rather than byte-preserved. |
 | Ignore matching | `**`, negation, trailing slash, anchoring, per-directory files, global excludes, `.git/info/exclude` precedence | Implemented |
+
+## U7 flag matrix
+
+| Command | Flag or form | Status |
+|---|---|---|
+| `commit` | `-m`, `-F`, `-a`, `--allow-empty`, `--allow-empty-message`, `--amend`, `--author`, `--date`, `-q` | Implemented; hooks wait for U15. |
+| `commit-tree` | stdin message, `-F`, `-p`, `-m` | Implemented |
+| `rev-parse` | `~N`, `^N`, `^{type}`, `^{}`, `A..B`, `A...B`, `:path` | Implemented |
+| `log` | default and `--oneline` formats, `--format`, `--all`, `-n`, `--reverse`, pathspecs | Implemented |
+| `log` | `--graph` | Deferred to U16. |
+| `diff` | `-p`, `--name-only`, `--name-status`, `--stat`, `-U<n>`, `-M`, `--diff-filter`, `-z`, `--cached`, `--staged` | Implemented |
+| `diff-files`, `diff-index`, `diff-tree`, `diff-pairs` | shared diff output and pair/tree modes | Implemented |
+| `branch` | list, create, delete, rename, `--show-current`, `-v`, remote-tracking display | Implemented |
+| `tag` | lightweight and annotated create, `-m`, `-F`, `-l`, `-d`, `-f` | Implemented |
+| `checkout`, `switch`, `restore` | branch/commit checkout, `-b`, `-B`, `--detach`, path restore, local-change refusal | Implemented; hooks wait for U15. |
+| `reset` | `--soft`, `--mixed`, `--hard`, `-- <paths>`, `ORIG_HEAD` | Implemented |
+| `reflog` | show, `--format`, `-n`, `exists`, expire/delete | Implemented |
+| `clone` | local default hardlink or copy, `--bare` | Implemented |
+| `clone` | `--no-local` | Deferred to U9. |
+| `checkout-index` | `-a`, `-f`, `--stdin`, `-z`, `--prefix`, pathspecs | Implemented |
+| `checkout--worker` | stdin work-item protocol | Implemented |
+| `mktag`, `verify-tag`, `verify-commit` | tag/commit validation | Implemented |
+| `merge-base`, `show-branch`, `rev-list`, `show`, `stripspace`, `whatchanged` | baseline forms | Implemented |

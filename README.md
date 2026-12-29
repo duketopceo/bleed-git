@@ -5,7 +5,19 @@ built with Blood 0.0.23 and no FFI, shims, or shelling out.
 
 ## Status
 
-U6 implements worktree porcelain and ignore matching on top of the U5 index layer.
+U7 implements commits, history, diff, and local branch operations on top of U6.
+
+- `commit`: `-m`, `-F`, `-a`, `--allow-empty`, `--amend`, `--author`, `--date`, `-q`, stock nothing-to-commit output, ref updates, and reflogs. Hooks wait for U15.
+- `commit-tree`, `log`, `show`, `rev-list`, `merge-base`, `show-branch`, and `rev-parse` revision operators including `~N`, `^N`, `^{type}`, `^{}`, `:path`, and ranges.
+- `diff`, `diff-files`, `diff-index`, `diff-tree`, and `diff-pairs`: Myers patches, `--name-status`, `--name-only`, `--stat`, `-U<n>`, `-M` rename detection, `--diff-filter`, `-z`, `--cached`, and `--staged`.
+- `branch`, `tag`, `mktag`, `verify-tag`, `verify-commit`, `checkout`, `switch`, `restore`, `reset`, `reflog`, `checkout-index`, `checkout--worker`, `stripspace`, and `whatchanged`.
+- Local `clone` with hardlink or copy checkout and `--bare`; `--no-local` waits for U9.
+- Known U7 limits: `--graph` waits for U16; checkout hooks wait for U15; worktree `--no-local` pack writing waits for U9.
+
+The three U7 benchmark cases pass functional parity and the strict wall-time and
+peak-RSS gate against the stock baseline. See `bench/results/u7-blood.json`.
+
+U6 remains in place: worktree porcelain, ignore matching, and pathspecs.
 
 - Ignore rules: `**`, negation, trailing slash, anchoring, per-directory `.gitignore`, global excludes, and `.git/info/exclude` precedence.
 - `status`: XY codes for added, modified, deleted, renamed, copied, and type-changed paths; untracked and ignored entries; `--porcelain`, `--short`, `--long`, `-b`/`--branch`, `--untracked-files`, `--ignored`, `-z`, and pathspecs. Unmerged codes wait for U12.
@@ -27,7 +39,7 @@ U5 remains in place: index v2 and trees.
 - `mktree` and `ls-tree`: `-z`, `--missing`, `-r`, `-t`, `-d`, `--name-only`, and `--long` for loose objects.
 - Index entries carry DIRC v2 stat data, sorting, stage bits, padding, and checksum validation. Racy entries re-hash content during refresh.
 
-U4 remains in place: `init`, `rev-parse`, refs, `config`, `var`, `check-ref-format`, and `repo`. Revision operators wait for U7 and packed object reads wait for U8.
+U4 remains in place: `init`, `rev-parse`, refs, `config`, `var`, `check-ref-format`, and `repo`. Packed object reads wait for U8.
 
 U3 remains in place: `hash-object`, `cat-file`, and `unpack-file` implement the loose SHA-1 object store. Packed object access is pending U8.
 
@@ -36,7 +48,7 @@ peak-RSS gate against the stock baseline. See `bench/results/u4-blood.json`.
 The three U3 object cases remain recorded in `bench/results/u3-blood.json`.
 
 U1 and U2 remain in place: the benchmark harness, workspace, global option
-parsing, help, version, and error contract. Commands outside U6 exit 129 as
+parsing, help, version, and error contract. Commands outside U7 exit 129 as
 unimplemented. See `docs/parity/command-matrix.md` and
 `docs/plans/2026-12-29-001-feat-git-in-blood-plan.md`.
 
