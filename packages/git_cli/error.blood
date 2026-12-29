@@ -1,0 +1,28 @@
+namespace git_cli
+
+@derive(Show)
+pub enum CliError {
+    Usage(str),
+    Failure(str),
+    Fatal(str),
+    NotImplemented(str),
+    CommandUsage(str),
+}
+
+pub const EXIT_OK: u8 = 0
+
+pub fn exit_code(err: CliError) -> u8 {
+    match err {
+        .Usage(_) => 129,
+        .Failure(_) => 1,
+        .Fatal(_) => 128,
+        .NotImplemented(_) => 129,
+        .CommandUsage(_) => 129,
+    }
+}
+
+priv fn message(err: CliError) -> str {
+    match err {
+        .Usage(text) | .Failure(text) | .Fatal(text) | .NotImplemented(text) | .CommandUsage(text) => text.clone(),
+    }
+}

@@ -1,0 +1,152 @@
+namespace git_cli
+
+fn vec_of_dispatch(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+test "--version prints required line and exits 0" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let code = run_in(vec_of_dispatch(["--version"]), "/work")
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "git version 2.56.1 (blood 0.0.23)\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "version subcommand matches --version" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let code = run_in(vec_of_dispatch(["version"]), "/work")
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == version_text()
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "version command rejects unimplemented options" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let code = run_in(vec_of_dispatch(["version", "--build-options"]), "/work")
+        assert code == 129
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("version")
+        assert err.contains("--build-options")
+    }
+}
+
+test "version command ignores non-options like stock" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let code = run_in(vec_of_dispatch(["--version", "status"]), "/work")
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == version_text()
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "version unknown option uses stock version usage and exits 129" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let code = run_in(vec_of_dispatch(["--version", "--bogus"]), "/work")
+        assert code == 129
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.starts_with("error: unknown option `bogus'\nusage: git version [--build-options]\n")
+    }
+}
+
+test "help with trailing arguments is not silently accepted" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let code = run_in(vec_of_dispatch(["--help", "--bogus"]), "/work")
+        assert code == 129
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("help")
+        assert err.contains("--bogus")
+    }
+}
+
+test "unknown global option prints error and short usage on stderr" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let code = run_in(vec_of_dispatch(["--bogus"]), "/work")
+        assert code == 129
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "unknown option: --bogus\n${short_usage()}"
+    }
+}
+
+test "unknown subcommand exits 1 with stock message" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let code = run_in(vec_of_dispatch(["notacommand"]), "/work")
+        assert code == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "git: 'notacommand' is not a git command. See 'git --help'.\n"
+    }
+}
+
+test "known command absent from dispatch exits 129 and names command" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let code = run_in(vec_of_dispatch(["status"]), "/work")
+        assert code == 129
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("'status'")
+        assert err.contains("not implemented")
+    }
+}
+
+test "-C directory is validated before dispatch" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/work/repo")?
+        let ok_code = run_in(vec_of_dispatch(["-C", "repo", "--version"]), "/work")
+        assert ok_code == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+
+        let bad_code = run_in(vec_of_dispatch(["-C", "missing", "--version"]), "/work")
+        assert bad_code == 128
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("fatal: cannot change to 'missing'")
+    }
+}
+
+test "-c override does not disturb version output" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let code = run_in(vec_of_dispatch(["-c", "user.name=Ada", "--version"]), "/work")
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == version_text()
+    }
+}
+
+test "no arguments prints full help to stdout and exits 1" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let code = run_in(vec_of_dispatch([]), "/work")
+        assert code == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == full_help()
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "--help and -h print full help and exit 0" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let long_code = run_in(vec_of_dispatch(["--help"]), "/work")
+        assert long_code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == full_help()
+        std.sys.Stdio.Capture.clear_stdout()
+
+        let short_code = run_in(vec_of_dispatch(["-h"]), "/work")
+        assert short_code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == full_help()
+    }
+}
+
+test "stock known command roster includes scripts and builtins" {
+    assert is_known_command("status")
+    assert is_known_command("cat-file")
+    assert is_known_command("submodule")
+    assert is_known_command("daemon")
+    assert is_known_command("http-backend")
+    assert is_known_command("upload-archive--writer")
+    assert !is_known_command("notacommand")
+}

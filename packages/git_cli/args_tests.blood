@@ -1,0 +1,219 @@
+namespace git_cli
+
+fn vec_of_args(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+fn expect_parse_error(args: Vec<str>, cwd: str) -> CliError needs { std.sys.Fs } {
+    try {
+        parse_global(args, cwd)?
+        CliError.Failure("expected parse failure")
+    } catch { err => err }
+}
+
+test "version flag parses with no command" {
+    provide { std.sys.MemFs } {
+        let opts = parse_global(vec_of_args(["--version"]), "/work")?
+        assert opts.is_version_requested
+        assert opts.command is .None
+        assert opts.cwd == "/work"
+    }
+}
+
+test "help flags parse" {
+    provide { std.sys.MemFs } {
+        let long = parse_global(vec_of_args(["--help"]), "/work")?
+        assert long.is_help_requested
+        let short = parse_global(vec_of_args(["-h"]), "/work")?
+        assert short.is_help_requested
+    }
+}
+
+test "chained -C composes relative directories" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/repo/sub")?
+        let opts = parse_global(vec_of_args(["-C", "repo", "-C", "sub", "--version"]), "/work")?
+        assert opts.cwd == "/work/repo/sub"
+        assert opts.is_version_requested
+    }
+}
+
+test "absolute -C replaces working directory" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/other/place")?
+        let opts = parse_global(vec_of_args(["-C", "/other/place", "--version"]), "/work")?
+        assert opts.cwd == "/other/place"
+    }
+}
+
+test "-C follows a symlink to a directory" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/real/dir")?
+        std.sys.Fs.symlink("/real/dir", "/link")?
+        let opts = parse_global(vec_of_args(["-C", "/link", "--version"]), "/work")?
+        assert opts.cwd == "/real/dir"
+    }
+}
+
+test "empty -C is a no-op" {
+    provide { std.sys.MemFs } {
+        let opts = parse_global(vec_of_args(["-C", "", "--version"]), "/work")?
+        assert opts.cwd == "/work"
+    }
+}
+
+test "missing -C directory is fatal 128" {
+    provide { std.sys.MemFs } {
+        let err = expect_parse_error(vec_of_args(["-C", "missing", "--version"]), "/work")
+        assert exit_code(err) == 128
+        assert message(err).contains("cannot change to 'missing'")
+        assert message(err).contains("No such file or directory")
+    }
+}
+
+test "-C file target reports not a directory" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.write_text("/work/afile", "x")?
+        let err = expect_parse_error(vec_of_args(["-C", "/work/afile", "--version"]), "/")
+        assert exit_code(err) == 128
+        assert message(err).contains("cannot change to '/work/afile'")
+        assert message(err).contains("Not a directory")
+    }
+}
+
+test "unknown global option is usage 129" {
+    provide { std.sys.MemFs } {
+        let err = expect_parse_error(vec_of_args(["--bogus"]), "/work")
+        assert exit_code(err) == 129
+        assert message(err) == "unknown option: --bogus\n"
+    }
+}
+
+test "attached short option is rejected like stock" {
+    provide { std.sys.MemFs } {
+        let err = expect_parse_error(vec_of_args(["-C/tmp"]), "/work")
+        assert exit_code(err) == 129
+        assert message(err) == "unknown option: -C/tmp\n"
+    }
+}
+
+test "missing option arguments are usage 129" {
+    provide { std.sys.MemFs } {
+        let missing_c = expect_parse_error(vec_of_args(["-c"]), "/work")
+        assert exit_code(missing_c) == 129
+        assert message(missing_c) == "-c expects a configuration string\n"
+
+        let missing_dir = expect_parse_error(vec_of_args(["-C"]), "/work")
+        assert message(missing_dir) == "no directory given for '-C' option\n"
+
+        let missing_git_dir = expect_parse_error(vec_of_args(["--git-dir"]), "/work")
+        assert message(missing_git_dir) == "no directory given for '--git-dir' option\n"
+
+        let missing_work_tree = expect_parse_error(vec_of_args(["--work-tree"]), "/work")
+        assert message(missing_work_tree) == "no directory given for '--work-tree' option\n"
+    }
+}
+
+test "-c overrides are visible and last wins" {
+    provide { std.sys.MemFs } {
+        let opts = parse_global(vec_of_args([
+            "-c", "user.name=Ada",
+            "-c", "user.email=ada@example.com",
+            "-c", "user.name=Grace",
+        ]), "/work")?
+        match config_value(opts, "user.name") {
+            .Some(value) => assert value == "Grace",
+            .None => assert false,
+        }
+        match config_value(opts, "USER.EMAIL") {
+            .Some(value) => assert value == "ada@example.com",
+            .None => assert false,
+        }
+        assert config_value(opts, "missing.key") is .None
+    }
+}
+
+test "-c keeps equals signs inside values" {
+    provide { std.sys.MemFs } {
+        let opts = parse_global(vec_of_args(["-c", "alias.x=show --format=a=b"]), "/work")?
+        match config_value(opts, "alias.x") {
+            .Some(value) => assert value == "show --format=a=b",
+            .None => assert false,
+        }
+    }
+}
+
+test "git-dir and work-tree accept split and attached forms" {
+    provide { std.sys.MemFs } {
+        let split = parse_global(vec_of_args(["--git-dir", "/repo/.git", "--work-tree", "/repo", "--version"]), "/work")?
+        match split.git_dir {
+            .Some(value) => assert value == "/repo/.git",
+            .None => assert false,
+        }
+        match split.work_tree {
+            .Some(value) => assert value == "/repo",
+            .None => assert false,
+        }
+        let attached = parse_global(vec_of_args(["--git-dir=.git", "--work-tree=wt", "--version"]), "/work")?
+        match attached.git_dir {
+            .Some(value) => assert value == ".git",
+            .None => assert false,
+        }
+        match attached.work_tree {
+            .Some(value) => assert value == "wt",
+            .None => assert false,
+        }
+    }
+}
+
+test "pathspec magic switches parse before the command" {
+    provide { std.sys.MemFs } {
+        let opts = parse_global(vec_of_args([
+            "--literal-pathspecs", "--icase-pathspecs", "--glob-pathspecs", "--version",
+        ]), "/work")?
+        assert opts.pathspec_mode is .Glob
+        assert opts.is_pathspec_icase
+
+        let noglob = parse_global(vec_of_args(["--noglob-pathspecs", "--version"]), "/work")?
+        assert noglob.pathspec_mode is .NoGlob
+    }
+}
+
+test "parsing stops at the subcommand" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/repo")?
+        let opts = parse_global(vec_of_args([
+            "-C", "repo", "status", "-C", "other", "--version",
+        ]), "/work")?
+        assert opts.cwd == "/work/repo"
+        assert !opts.is_version_requested
+        match opts.command {
+            .Some(name) => assert name == "status",
+            .None => assert false,
+        }
+        assert opts.command_args.len() == 3
+        assert opts.command_args[0] == "-C"
+        assert opts.command_args[1] == "other"
+        assert opts.command_args[2] == "--version"
+    }
+}
+
+test "dash alone is an unknown option" {
+    provide { std.sys.MemFs } {
+        let err = expect_parse_error(vec_of_args(["-"]), "/work")
+        assert exit_code(err) == 129
+        assert message(err) == "unknown option: -\n"
+    }
+}
+
+test "error exit codes map to stock values" {
+    assert exit_code(CliError.Failure("x")) == 1
+    assert exit_code(CliError.Fatal("x")) == 128
+    assert exit_code(CliError.Usage("x")) == 129
+    assert exit_code(CliError.NotImplemented("x")) == 129
+}

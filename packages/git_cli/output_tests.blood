@@ -1,0 +1,19 @@
+namespace git_cli
+
+test "version text names stock and Blood versions" {
+    assert version_text() == "git version 2.56.1 (blood 0.0.23)\n"
+}
+
+test "short usage matches stock byte length" {
+    assert short_usage().len() == 426
+    assert short_usage().starts_with("usage: git [-v | --version]")
+    assert short_usage().ends_with("           <command> [<args>]\n")
+}
+
+test "full help matches stock byte length" {
+    let text = full_help()
+    assert text.len() == 2290
+    assert text.starts_with("usage: git ")
+    assert text.contains("These are common Git commands used in various situations:")
+    assert text.ends_with("See 'git help git' for an overview of the system.\n")
+}

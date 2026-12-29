@@ -271,13 +271,13 @@ packages/git_ext/     hooks, editor, pager, credentials, aliases; added in U15
 - **Goal:** A Blood workspace that builds one binary and dispatches commands with stock-compatible global options and exit codes.
 - **Requirements:** R1, R4, R6, R8, R9, R18; KTD1, KTD4, KTD11, KTD14.
 - **Dependencies:** U1.
-- **Files:** `workspace.blood`, `packages/git_core/package.blood`, `packages/git_cli/package.blood`, `packages/git_cli/main.blood`, `packages/git_cli/dispatch.blood`, `packages/git_cli/args.blood`, `packages/git_cli/output.blood`, `packages/git_cli/error.blood`, `packages/git_cli/*_tests.blood`, `docs/blood-gaps.md`, `README.md`.
+- **Files:** `workspace.blood`, `packages/git_core/package.blood`, `packages/git_core/version.blood`, `packages/git_cli/package.blood`, `packages/git_cli/main.blood`, `packages/git_cli/dispatch.blood`, `packages/git_cli/args.blood`, `packages/git_cli/output.blood`, `packages/git_cli/error.blood`, `packages/git_cli/*_tests.blood`, `docs/blood-gaps.md`, `README.md`.
 - **Approach:** Create a Blood workspace with members `packages/git_core` and `packages/git_cli`. `git_core` declares `.Fs`; `git_cli` declares `.Fs .Net .Stdio .Env .Clock .Random`. An error enum maps failures to stock exit codes 0, 1, 128, and 129. Global options `-c`, `-C`, `--git-dir`, `--work-tree`, `--version`, `--help`, and pathspec magic parse before the subcommand. An unknown global option exits 129 with usage on stderr; an unknown subcommand exits 1 with stock's message. Dispatch returns not-implemented for names absent from the table. `docs/blood-gaps.md` opens with a header and a gap format recording the gap, std signature evidence, and affected units. `README.md` documents build, test, and bench commands.
 - **Patterns to follow:** The Keep Receipts `compact_core` Blood package layout: one `package.blood`, namespace per module, severity error enum, sibling `*_tests.blood` files, Python parity and bench scripts, and a parity status document.
 - **Test scenarios:**
   - `--version` prints `git version 2.56.1 (blood 0.0.23)`.
   - Unknown global option exits 129; unknown subcommand exits 1.
-  - `-C dir` changes working directory before dispatch.
+  - `-C dir` updates the effective working directory before dispatch without process chdir.
   - `-c key=value` is visible to later config reads.
   - A command absent from the dispatch table exits 129 and names the command.
 - **Verification:** `blood check`, `blood test`, and `blood lint` pass in the workspace; `blood build packages/git_cli/main.blood -o bin/git`; `./bin/git --version`.

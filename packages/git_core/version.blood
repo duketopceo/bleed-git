@@ -1,0 +1,4 @@
+namespace git_core
+
+pub const STOCK_GIT_VERSION: str = "2.56.1"
+pub const BLOOD_VERSION: str = "0.0.23"

@@ -1,0 +1,252 @@
+namespace git_cli
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let cwd = std.path.resolve(".") ?? "."
+    run_in(args, cwd)
+}
+
+pub fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let parsed = try { parse_global(args, initial_cwd)? } catch { err => {
+        report_error(err)
+        return exit_code(err)
+    } }
+    dispatch(parsed)
+}
+
+pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
+    if opts.is_help_requested {
+        if !opts.command_args.is_empty() {
+            return report_not_implemented_arg("help", opts.command_args[0])
+        }
+        write_stdout(full_help())
+        return EXIT_OK
+    }
+    if opts.is_version_requested {
+        return run_version(opts.command_args)
+    }
+    let name = match opts.command.clone() {
+        .Some(value) => value,
+        .None => {
+            write_stdout(full_help())
+            return 1
+        }
+    }
+    if name == "version" {
+        return run_version(opts.command_args)
+    }
+    if is_known_command(name) {
+        return report_not_implemented(name)
+    }
+    write_stderr("git: '$name' is not a git command. See 'git --help'.\n")
+    1
+}
+
+pub fn is_known_command(name: str) -> bool {
+    let commands = [
+        "add",
+        "am",
+        "annotate",
+        "apply",
+        "archive",
+        "backfill",
+        "bisect",
+        "blame",
+        "branch",
+        "bugreport",
+        "bundle",
+        "cat-file",
+        "check-attr",
+        "check-ignore",
+        "check-mailmap",
+        "check-ref-format",
+        "checkout",
+        "checkout--worker",
+        "checkout-index",
+        "cherry",
+        "cherry-pick",
+        "clean",
+        "clone",
+        "column",
+        "commit",
+        "commit-graph",
+        "commit-tree",
+        "config",
+        "count-objects",
+        "credential",
+        "credential-cache",
+        "credential-cache--daemon",
+        "credential-store",
+        "daemon",
+        "describe",
+        "diagnose",
+        "diff",
+        "diff-files",
+        "diff-index",
+        "diff-pairs",
+        "diff-tree",
+        "difftool",
+        "fast-export",
+        "fast-import",
+        "fetch",
+        "fetch-pack",
+        "fmt-merge-msg",
+        "for-each-ref",
+        "for-each-repo",
+        "format-patch",
+        "format-rev",
+        "fsck",
+        "fsck-objects",
+        "fsmonitor--daemon",
+        "gc",
+        "get-tar-commit-id",
+        "grep",
+        "hash-object",
+        "help",
+        "history",
+        "hook",
+        "http-backend",
+        "index-pack",
+        "init",
+        "init-db",
+        "interpret-trailers",
+        "last-modified",
+        "log",
+        "ls-files",
+        "ls-remote",
+        "ls-tree",
+        "mailinfo",
+        "mailsplit",
+        "maintenance",
+        "merge",
+        "merge-base",
+        "merge-file",
+        "merge-index",
+        "merge-ours",
+        "merge-recursive",
+        "merge-recursive-ours",
+        "merge-recursive-theirs",
+        "merge-subtree",
+        "merge-tree",
+        "mktag",
+        "mktree",
+        "multi-pack-index",
+        "mv",
+        "name-rev",
+        "notes",
+        "pack-objects",
+        "pack-redundant",
+        "pack-refs",
+        "patch-id",
+        "pickaxe",
+        "prune",
+        "prune-packed",
+        "pull",
+        "push",
+        "range-diff",
+        "read-tree",
+        "rebase",
+        "receive-pack",
+        "reflog",
+        "refs",
+        "remote",
+        "remote-ext",
+        "remote-fd",
+        "repack",
+        "replace",
+        "replay",
+        "repo",
+        "rerere",
+        "reset",
+        "restore",
+        "rev-list",
+        "rev-parse",
+        "revert",
+        "rm",
+        "send-pack",
+        "shortlog",
+        "show",
+        "show-branch",
+        "show-index",
+        "show-ref",
+        "sparse-checkout",
+        "stage",
+        "stash",
+        "status",
+        "stripspace",
+        "submodule",
+        "submodule--helper",
+        "switch",
+        "symbolic-ref",
+        "tag",
+        "unpack-file",
+        "unpack-objects",
+        "update-index",
+        "update-ref",
+        "update-server-info",
+        "upload-archive",
+        "upload-archive--writer",
+        "upload-pack",
+        "url-parse",
+        "var",
+        "verify-commit",
+        "verify-pack",
+        "verify-tag",
+        "version",
+        "whatchanged",
+        "worktree",
+        "write-tree",
+    ]
+    for command in commands {
+        if command == name {
+            return true
+        }
+    }
+    false
+}
+
+fn report_error(err: CliError) needs { std.sys.Stdio } {
+    match err {
+        .Usage(text) => {
+            write_stderr(text)
+            write_stderr(short_usage())
+        }
+        .Failure(text) | .Fatal(text) | .NotImplemented(text) | .CommandUsage(text) => {
+            write_stderr(text)
+        }
+    }
+}
+
+fn report_not_implemented(name: str) -> u8 needs { std.sys.Stdio } {
+    let err = CliError.NotImplemented("fatal: '$name' is not implemented in this build\n")
+    report_error(err)
+    exit_code(err)
+}
+
+priv fn report_not_implemented_arg(name: str, arg: str) -> u8 needs { std.sys.Stdio } {
+    let err = CliError.NotImplemented("fatal: '$name' does not support '$arg' in this build\n")
+    report_error(err)
+    exit_code(err)
+}
+
+priv fn run_version(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg.starts_with("-") {
+            if arg == "--build-options" || arg == "--no-build-options" || arg == "-h" || arg == "--help" {
+                return report_not_implemented_arg("version", arg)
+            }
+            let name = if arg.starts_with("--") {
+                arg[2..arg.len()].clone()
+            } else {
+                arg[1..arg.len()].clone()
+            }
+            let err = CliError.CommandUsage("error: unknown option `$name'\nusage: git version [--build-options]\n\n    --[no-]build-options  also print build options\n\n")
+            report_error(err)
+            return exit_code(err)
+        }
+        i = i + 1
+    }
+    write_stdout(version_text())
+    EXIT_OK
+}
