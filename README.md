@@ -1,4 +1,4 @@
-# git in blood
+# bleed-git
 
 A clean-room Git implementation in Blood. The parity target is stock Git 2.56.1,
 built with Blood 0.0.23 and no FFI, shims, or shelling out.
@@ -72,3 +72,7 @@ produced it. Comparisons are only meaningful on the same host and load.
 - `packages/git_cli`: CLI binary, global parsing, dispatch, and tests.
 - `bench`: fixtures, functional checks, benchmarks, and baseline results.
 - `docs/blood-gaps.md`: Blood std gaps that block work under R6 and R7.
+
+## License
+
+MIT. See `LICENSE`.
