@@ -232,7 +232,7 @@ priv fn run_version(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
     let i = 0u64
     while i < args.len() {
         let arg = args[i]
-        if arg.starts_with("-") {
+        if arg.starts_with("-") && arg != "-" && arg != "--" {
             if arg == "--build-options" || arg == "--no-build-options" || arg == "-h" || arg == "--help" {
                 return report_not_implemented_arg("version", arg)
             }

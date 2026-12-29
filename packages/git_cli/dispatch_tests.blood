@@ -46,6 +46,19 @@ test "version command ignores non-options like stock" {
     }
 }
 
+test "version ignores lone dash and double dash like stock" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let dash = run_in(vec_of_dispatch(["version", "-"]), "/work")
+        assert dash == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == version_text()
+        std.sys.Stdio.Capture.clear_stdout()
+        let doubled = run_in(vec_of_dispatch(["version", "--"]), "/work")
+        assert doubled == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == version_text()
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
 test "version unknown option uses stock version usage and exits 129" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {
         let code = run_in(vec_of_dispatch(["--version", "--bogus"]), "/work")
