@@ -1,0 +1,50 @@
+namespace git_core
+
+pub fn byte_similarity(old_data: [u8], new_data: [u8]) -> u64 {
+    if old_data.len() == 0u64 && new_data.len() == 0u64 {
+        return 100u64
+    }
+    if old_data.len() == 0u64 || new_data.len() == 0u64 {
+        return 0u64
+    }
+    if old_data.len() == new_data.len() {
+        let same = true
+        let i = 0u64
+        while i < old_data.len() {
+            if old_data[i] != new_data[i] {
+                same = false
+                break
+            }
+            i = i + 1u64
+        }
+        if same {
+            return 100u64
+        }
+    }
+    let common_limit = if old_data.len() < new_data.len() { old_data.len() } else { new_data.len() }
+    let prefix = 0u64
+    while prefix < common_limit && old_data[prefix] == new_data[prefix] {
+        prefix = prefix + 1u64
+    }
+    let suffix_limit = common_limit - prefix
+    let suffix = 0u64
+    while suffix < suffix_limit && old_data[old_data.len() - 1u64 - suffix] == new_data[new_data.len() - 1u64 - suffix] {
+        suffix = suffix + 1u64
+    }
+    let common = prefix + suffix
+    let largest = if old_data.len() > new_data.len() { old_data.len() } else { new_data.len() }
+    let score = (common * 100u64) / largest
+    if score > 100u64 { 100u64 } else { score }
+}
+
+pub fn blob_similarity_score(git_dir: str, old_oid: str, new_oid: str) -> u64 needs { std.sys.Fs } fails { GitError } {
+    if old_oid == new_oid {
+        return 100u64
+    }
+    let old_obj = read(git_dir, old_oid)?
+    let new_obj = read(git_dir, new_oid)?
+    if old_obj.kind != "blob" || new_obj.kind != "blob" {
+        return 0u64
+    }
+    byte_similarity(old_obj.data, new_obj.data)
+}

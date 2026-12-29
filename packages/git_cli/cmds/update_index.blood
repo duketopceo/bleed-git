@@ -325,7 +325,7 @@ fn update_index_execute(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.E
     let entries = index.entries.clone()
     let has_other_ops = parsed.index_info || !parsed.cacheinfos.is_empty() || !parsed.paths.is_empty()
     if parsed.refresh {
-        let mtime = git_core.index_mtime_sec(repo.git_dir)
+        let mtime = git_core.index_mtime(repo.git_dir)
         let result = git_core.refresh_index(repo.git_dir, repo.work_tree, index, mtime)
         let refreshed_entries = result.index.entries.clone()
         let refreshed = git_core.Index { version: result.index.version, entries: refreshed_entries.clone() }

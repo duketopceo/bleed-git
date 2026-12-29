@@ -1,0 +1,257 @@
+namespace git_core
+
+pub struct IgnoreRule {
+    pub pattern: str,
+    pub base: str,
+    pub negated: bool,
+    pub dir_only: bool,
+    pub anchored: bool,
+    pub has_slash: bool,
+    pub source: str,
+    pub line: u64,
+    pub display: str,
+}
+
+pub struct IgnoreMatch {
+    pub ignored: bool,
+    pub matched: bool,
+    pub rule: IgnoreRule,
+}
+
+pub fn empty_rule() -> IgnoreRule {
+    IgnoreRule {
+        pattern: "",
+        base: "",
+        negated: false,
+        dir_only: false,
+        anchored: false,
+        has_slash: false,
+        source: "",
+        line: 0u64,
+        display: "",
+    }
+}
+
+fn count_trailing_backslashes(text: str, end: u64) -> u64 {
+    let n = 0u64
+    let i = end
+    while i > 0u64 && text.byte(i - 1u64) == 92u8 {
+        n = n + 1u64
+        i = i - 1u64
+    }
+    n
+}
+
+fn trim_trailing_spaces(text: str) -> str {
+    let end = text.len()
+    while end > 0u64 && text.byte(end - 1u64) == 32u8 && (count_trailing_backslashes(text, end - 1u64) % 2u64) == 0u64 {
+        end = end - 1u64
+    }
+    text[0..end].clone()
+}
+
+fn contains_slash(text: str) -> bool {
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) == 47u8 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+fn parse_ignore_line(line: str, base: str, source: str, line_no: u64) -> Option<IgnoreRule> {
+    let text = line.clone()
+    if text.len() > 0u64 && text.byte(text.len() - 1u64) == 13u8 {
+        text = text[0..text.len() - 1u64].clone()
+    }
+    if text.len() == 0u64 || text.byte(0u64) == 35u8 {
+        return Option.None
+    }
+    let display = trim_trailing_spaces(text)
+    let mut_rule = text.clone()
+    let negated = false
+    if mut_rule.starts_with("!") {
+        negated = true
+        mut_rule = mut_rule[1..mut_rule.len()].clone()
+    } else if mut_rule.starts_with("\\!") || mut_rule.starts_with("\\#") {
+        mut_rule = mut_rule[1..mut_rule.len()].clone()
+    }
+    mut_rule = trim_trailing_spaces(mut_rule)
+    if mut_rule.len() == 0u64 {
+        return Option.None
+    }
+    let dir_only = false
+    while mut_rule.len() > 0u64 && mut_rule.byte(mut_rule.len() - 1u64) == 47u8 {
+        dir_only = true
+        mut_rule = mut_rule[0..mut_rule.len() - 1u64].clone()
+    }
+    if mut_rule.len() == 0u64 {
+        return Option.None
+    }
+    let anchored = false
+    if mut_rule.starts_with("/") {
+        anchored = true
+        mut_rule = mut_rule[1..mut_rule.len()].clone()
+    } else if mut_rule.starts_with("**/") {
+        anchored = false
+    }
+    let has_slash = contains_slash(mut_rule)
+    Option.Some(IgnoreRule {
+        pattern: mut_rule,
+        base: base.clone(),
+        negated: negated,
+        dir_only: dir_only,
+        anchored: anchored,
+        has_slash: has_slash,
+        source: source.clone(),
+        line: line_no,
+        display: display,
+    })
+}
+
+fn load_ignore_file_into(path: str, base: str, source: str, mut rules: Vec<IgnoreRule>) needs { std.sys.Fs } {
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return
+    }
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return,
+        std.Malformed { .. } => return,
+    }
+    let line_no = 1u64
+    for line in text.split("\n") {
+        match parse_ignore_line(line, base, source, line_no) {
+            .Some(rule) => rules.push(rule),
+            .None => (),
+        }
+        line_no = line_no + 1u64
+    }
+}
+
+pub fn load_base_ignore(git_dir: str, work_tree: str, global_path: Option<str>) -> Vec<IgnoreRule> needs { std.sys.Fs } {
+    let rules: Vec<IgnoreRule> = []
+    match global_path {
+        .Some(path) => load_ignore_file_into(path, "", path, mut rules),
+        .None => (),
+    }
+    load_ignore_file_into(std.path.join(std.path.join(git_dir, "info"), "exclude"), "", ".git/info/exclude", mut rules)
+    load_ignore_file_into(std.path.join(work_tree, ".gitignore"), "", ".gitignore", mut rules)
+    rules
+}
+
+pub fn load_dir_ignore(work_tree: str, rel_dir: str, mut rules: Vec<IgnoreRule>) needs { std.sys.Fs } {
+    let rel = if rel_dir.len() == 0u64 { "" } else { rel_dir }
+    let gitignore = if rel.len() == 0u64 {
+        std.path.join(work_tree, ".gitignore")
+    } else {
+        std.path.join(std.path.join(work_tree, rel), ".gitignore")
+    }
+    let source = if rel.len() == 0u64 { ".gitignore" } else { "${rel}/.gitignore" }
+    load_ignore_file_into(gitignore, rel, source, mut rules)
+}
+
+fn last_component(path: str) -> str {
+    let i = path.len()
+    while i > 0u64 {
+        if path.byte(i - 1u64) == 47u8 {
+            return path[i..path.len()].clone()
+        }
+        i = i - 1u64
+    }
+    path.clone()
+}
+
+fn relative_to_base(path: str, base: str) -> Option<str> {
+    if base.len() == 0u64 {
+        return Option.Some(path.clone())
+    }
+    if path == base {
+        return Option.Some("")
+    }
+    if path.starts_with("${base}/") {
+        return Option.Some(path[base.len() + 1u64..path.len()].clone())
+    }
+    Option.None
+}
+
+fn rule_matches(rule: IgnoreRule, path: str, is_dir: bool) -> bool {
+    let candidate = match relative_to_base(path, rule.base) {
+        .Some(value) => value,
+        .None => return false,
+    }
+    if candidate.len() == 0u64 {
+        return false
+    }
+    if rule.dir_only && !is_dir {
+        return false
+    }
+    if rule.anchored || rule.has_slash {
+        if wildmatch_pattern(rule.pattern, candidate, true) {
+            return true
+        }
+        return is_dir && rule.pattern.ends_with("/**") && wildmatch_pattern(rule.pattern, "${candidate}/", true)
+    }
+    let name = last_component(candidate)
+    wildmatch_pattern(rule.pattern, name, false)
+}
+
+fn evaluate_rules(rules: Vec<IgnoreRule>, path: str, is_dir: bool) -> IgnoreMatch {
+    let matched = false
+    let ignored = false
+    let found = empty_rule()
+    for rule in rules {
+        if rule_matches(rule, path, is_dir) {
+            matched = true
+            ignored = !rule.negated
+            found = rule.clone()
+        }
+    }
+    IgnoreMatch { ignored: ignored, matched: matched, rule: found }
+}
+
+pub fn match_ignored(rules: Vec<IgnoreRule>, path: str, is_dir: bool) -> IgnoreMatch {
+    if rules.is_empty() {
+        return IgnoreMatch { ignored: false, matched: false, rule: empty_rule() }
+    }
+    let full = evaluate_rules(rules, path, is_dir)
+    if full.ignored {
+        return full
+    }
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == 47u8 {
+            let prefix = path[0..i].clone()
+            if prefix.len() > 0u64 {
+                let parent = evaluate_rules(rules, prefix, true)
+                if parent.ignored {
+                    return parent
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    full
+}
+
+pub fn has_ignore_rule(rules: Vec<IgnoreRule>) -> bool {
+    !rules.is_empty()
+}
+
+pub fn load_ignore_for_path(git_dir: str, work_tree: str, path: str, global_path: Option<str>) -> Vec<IgnoreRule> needs { std.sys.Fs } {
+    let rules = load_base_ignore(git_dir, work_tree, global_path)
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == 47u8 {
+            let dir = path[0..i].clone()
+            if dir.len() > 0u64 {
+                load_dir_ignore(work_tree, dir, mut rules)
+            }
+        }
+        i = i + 1u64
+    }
+    rules
+}

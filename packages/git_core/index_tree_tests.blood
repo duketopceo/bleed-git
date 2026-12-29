@@ -139,6 +139,19 @@ test "tree builder writes stock root tree recursively" {
     }
 }
 
+test "racy timestamp compares nanoseconds within the same second" {
+    let entry = zero_stat_entry("a.txt", "ce013625030ba8dba906f756967f9e9ca394464a", MODE_REGULAR, 0u8)
+    entry.mtime_sec = 100u32
+    entry.mtime_nsec = 100u32
+    assert entry_is_racy(entry, IndexTimestamp { sec: 100u32, nsec: 200u32 }) == false
+    entry.mtime_nsec = 200u32
+    assert entry_is_racy(entry, IndexTimestamp { sec: 100u32, nsec: 200u32 }) == true
+    entry.mtime_nsec = 201u32
+    assert entry_is_racy(entry, IndexTimestamp { sec: 100u32, nsec: 200u32 }) == true
+    assert entry_is_racy(entry, IndexTimestamp { sec: 0u32, nsec: 0u32 }) == false
+    assert entry_is_racy(entry, IndexTimestamp { sec: 100u32, nsec: 0u32 }) == true
+}
+
 test "refresh fills changed stat and detects racy content changes" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/repo/.git")?
@@ -147,7 +160,7 @@ test "refresh fills changed stat and detects racy content changes" {
         assert blob == "ce013625030ba8dba906f756967f9e9ca394464a"
         std.sys.Fs.write("/repo/a.txt", b"hello\n")?
         let stale = zero_stat_entry("a.txt", blob, MODE_REGULAR, 0u8)
-        let first = refresh_index(git_dir, "/repo", Index { version: 2u32, entries: [stale] }, 0u32)
+        let first = refresh_index(git_dir, "/repo", Index { version: 2u32, entries: [stale] }, IndexTimestamp { sec: 1u32, nsec: 0u32 })
         assert first.needs_update.len() == 0u64
         assert first.index.entries[0].file_size == 6u32
         assert first.index.entries[0].oid == blob
@@ -155,7 +168,7 @@ test "refresh fills changed stat and detects racy content changes" {
         let racy = first.index.entries[0].clone()
         racy.mtime_sec = 4000000000u32
         std.sys.Fs.write("/repo/a.txt", b"changed\n")?
-        let second = refresh_index(git_dir, "/repo", Index { version: 2u32, entries: [racy] }, 0u32)
+        let second = refresh_index(git_dir, "/repo", Index { version: 2u32, entries: [racy] }, IndexTimestamp { sec: 1u32, nsec: 0u32 })
         assert second.needs_update.len() == 1u64
         assert second.needs_update[0] == "a.txt"
         assert second.index.entries[0].oid == blob

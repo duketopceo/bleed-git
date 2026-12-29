@@ -1,0 +1,234 @@
+namespace git_cli
+
+struct MvOptions {
+    force: bool,
+    dry_run: bool,
+    verbose: bool,
+    skip_errors: bool,
+    args: Vec<str>,
+}
+
+fn mv_parse(args: Vec<str>) -> MvOptions fails { CliError } {
+    let force = false
+    let dry_run = false
+    let verbose = false
+    let skip_errors = false
+    let rest: Vec<str> = []
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && arg.starts_with("--") {
+            if arg == "--force" { force = true }
+            else if arg == "--dry-run" { dry_run = true }
+            else if arg == "--verbose" { verbose = true }
+            else if arg == "--help" { fail .CommandUsage("usage: git mv [<options>] <source>... <destination>\n") }
+            else { fail .CommandUsage("error: unknown option `$arg'\n") }
+        } else if !end_opts && arg.starts_with("-") && arg != "-" {
+            let j = 1u64
+            while j < arg.len() {
+                let ch = arg.byte(j)
+                if ch == 102u8 { force = true }
+                else if ch == 110u8 { dry_run = true }
+                else if ch == 118u8 { verbose = true }
+                else if ch == 107u8 { skip_errors = true }
+                else { fail .CommandUsage("error: unknown option `$arg'\n") }
+                j = j + 1u64
+            }
+        } else {
+            rest.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    MvOptions { force: force, dry_run: dry_run, verbose: verbose, skip_errors: skip_errors, args: rest }
+}
+
+fn mv_basename(path: str) -> str {
+    let last = 0u64
+    let i = 0u64
+    let found = false
+    while i < path.len() {
+        if path.byte(i) == 47u8 {
+            last = i + 1u64
+            found = true
+        }
+        i = i + 1u64
+    }
+    let _ = found
+    path[last..path.len()].clone()
+}
+
+fn mv_parent(path: str) -> str {
+    let last = 0u64
+    let found = false
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == 47u8 {
+            last = i
+            found = true
+        }
+        i = i + 1u64
+    }
+    if found { path[0..last].clone() } else { "" }
+}
+
+fn mv_lstat_kind(work_tree: str, rel: str) -> u8 needs { std.sys.Fs } {
+    let abs = if rel.len() == 0u64 { work_tree.clone() } else { std.path.join(work_tree, rel) }
+    try {
+        let st = std.sys.Fs.lstat(abs)?
+        if st.kind is .Dir { 2u8 } else if st.kind is .File { 1u8 } else if st.kind is .Symlink { 3u8 } else { 4u8 }
+    } catch { std.sys.IoError { .. } => 0u8 }
+}
+
+fn mv_index_has(entries: Vec<git_core.IndexEntry>, path: str) -> bool {
+    for entry in entries {
+        if entry.name == path || entry.name.starts_with("${path}/") {
+            return true
+        }
+    }
+    false
+}
+
+fn mv_index_rename(entries: Vec<git_core.IndexEntry>, src: str, dst: str) -> Vec<git_core.IndexEntry> {
+    let out: Vec<git_core.IndexEntry> = []
+    for entry in entries {
+        if entry.name == src {
+            let stage = git_core.entry_stage(entry)
+            out.push(git_core.zero_stat_entry(dst, entry.oid, entry.mode, stage))
+        } else if entry.name.starts_with("${src}/") {
+            let suffix = entry.name[src.len()..entry.name.len()].clone()
+            let stage = git_core.entry_stage(entry)
+            out.push(git_core.zero_stat_entry("${dst}${suffix}", entry.oid, entry.mode, stage))
+        } else {
+            out.push(entry.clone())
+        }
+    }
+    out.clone()
+}
+
+fn mv_refresh_stats(entries: Vec<git_core.IndexEntry>, repo: WorkRepo, src: str, dst: str) -> Vec<git_core.IndexEntry> needs { std.sys.Fs } {
+    let out: Vec<git_core.IndexEntry> = []
+    for entry in entries {
+        let is_moved = entry.name == dst || entry.name.starts_with("${dst}/")
+        if is_moved {
+            let abs = std.path.join(repo.work_tree, entry.name)
+            let stat_opt: Option<std.sys.Stat> = try { Option.Some(std.sys.Fs.lstat(abs)?) } catch { std.sys.IoError { .. } => Option.None }
+            match stat_opt {
+                .Some(st) => {
+                    if entry.mode == git_core.MODE_GITLINK {
+                        out.push(entry.clone())
+                    } else {
+                        let mode = if entry.mode == git_core.MODE_SYMLINK { git_core.MODE_SYMLINK } else if entry.mode == git_core.MODE_EXECUTABLE { git_core.MODE_EXECUTABLE } else { git_core.MODE_REGULAR }
+                        out.push(git_core.fill_entry_stat(entry, st, mode))
+                    }
+                }
+                .None => out.push(entry.clone()),
+            }
+        } else {
+            out.push(entry.clone())
+        }
+    }
+    out.clone()
+}
+
+fn mv_execute(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let parsed = mv_parse(opts.command_args)?
+    if parsed.args.len() < 2u64 {
+        fail .CommandUsage("usage: git mv [<options>] <source>... <destination>\n")
+    }
+    let repo = open_work_repo(opts)?
+    let index = read_index_or_error(repo.git_dir)?
+    let entries = index.entries.clone()
+    let raw_dest = parsed.args[parsed.args.len() - 1u64].clone()
+    let dest_name_opt = index_name_for_path(repo.work_tree, repo.cwd, raw_dest)
+    let dest_name = match dest_name_opt {
+        .Some(value) => value,
+        .None => fail .Fatal("fatal: '${raw_dest}' is outside repository\n"),
+    }
+    let dest_kind = mv_lstat_kind(repo.work_tree, dest_name)
+    let multiple = parsed.args.len() > 2u64
+    if multiple && dest_kind != 2u8 {
+        fail .Fatal("fatal: destination directory does not exist, source=${parsed.args[0]}, directory=${raw_dest}\n")
+    }
+    let updated = entries.clone()
+    let src_len = parsed.args.len() - 1u64
+    let i = 0u64
+    while i < src_len {
+        let raw_src = parsed.args[i].clone()
+        let src_name = match index_name_for_path(repo.work_tree, repo.cwd, raw_src) {
+            .Some(value) => value,
+            .None => fail .Fatal("fatal: '${raw_src}' is outside repository\n"),
+        }
+        if !mv_index_has(entries, src_name) {
+            if parsed.skip_errors { i = i + 1u64; continue }
+            if mv_lstat_kind(repo.work_tree, src_name) == 0u8 {
+                fail .Fatal("fatal: bad source, source=${raw_src}, destination=${raw_dest}\n")
+            }
+            fail .Fatal("fatal: not under version control, source=${raw_src}, destination=${raw_dest}\n")
+        }
+        let target_name = if dest_kind == 2u8 {
+            if dest_name.len() == 0u64 { mv_basename(src_name) } else { "${dest_name}/${mv_basename(src_name)}" }
+        } else {
+            dest_name
+        }
+        if target_name == src_name || target_name.starts_with("${src_name}/") {
+            fail .Fatal("fatal: cannot move '${raw_src}' into itself\n")
+        }
+        let target_kind = mv_lstat_kind(repo.work_tree, target_name)
+        if target_kind != 0u8 && !parsed.force {
+            fail .Fatal("fatal: destination exists, source=${raw_src}, target=${raw_dest}\n")
+        }
+        let src_abs = std.path.join(repo.work_tree, src_name)
+        let dst_abs = std.path.join(repo.work_tree, target_name)
+        let parent_rel = mv_parent(target_name)
+        let parent_abs = if parent_rel.len() == 0u64 { repo.work_tree } else { std.path.join(repo.work_tree, parent_rel) }
+        let parent_dir = try { let st = std.sys.Fs.lstat(parent_abs)?; st.kind is .Dir } catch { std.sys.IoError { .. } => false }
+        if !parent_dir {
+            fail .Fatal("fatal: destination directory does not exist, source=${raw_src}, directory=${raw_dest}\n")
+        }
+        let shown_src = status_display_path(repo, src_name)
+        let shown_dst = status_display_path(repo, target_name)
+        if parsed.dry_run {
+            if parsed.verbose || parsed.dry_run { write_stdout("Renaming ${shown_src} to ${shown_dst}\n") }
+            i = i + 1u64
+            continue
+        }
+        if target_kind != 0u8 && parsed.force {
+            let removed = try { let _ = std.sys.Fs.remove(dst_abs)?; true } catch { std.sys.IoError { .. } => false }
+            if !removed { fail .Fatal("fatal: unable to remove '${raw_dest}'\n") }
+        }
+        try {
+            let _ = std.sys.Fs.rename(src_abs, dst_abs)?
+        } catch {
+            std.sys.IoError { .. } => {
+                if parsed.skip_errors { i = i + 1u64; continue }
+                fail .Fatal("fatal: renaming '${raw_src}' failed: Invalid argument\n")
+            }
+        }
+        let renamed = mv_index_rename(updated, src_name, target_name)
+        updated = renamed
+        let refreshed = mv_refresh_stats(updated, repo, src_name, target_name)
+        updated = refreshed
+        if parsed.verbose { write_stdout("Renaming ${shown_src} to ${shown_dst}\n") }
+        i = i + 1u64
+    }
+    if !parsed.dry_run {
+        let sortable = updated.clone()
+        let sorted = git_core.sort_index_entries(mut sortable)
+        write_index_or_error(repo.git_dir, git_core.Index { version: 2u32, entries: sorted })? 
+    }
+    EXIT_OK
+}
+
+pub fn run_mv(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        mv_execute(opts)?
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

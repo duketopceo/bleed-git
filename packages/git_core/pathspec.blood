@@ -1,0 +1,323 @@
+namespace git_core
+
+@derive(Copy, Show)
+pub enum PathspecKind {
+    Default,
+    Literal,
+    Glob,
+    NoGlob,
+}
+
+pub struct PathspecItem {
+    pub pattern: str,
+    pub exclude: bool,
+    pub kind: PathspecKind,
+}
+
+fn has_glob_meta(pattern: str) -> bool {
+    let i = 0u64
+    while i < pattern.len() {
+        let b = pattern.byte(i)
+        if b == 42u8 || b == 63u8 || b == 91u8 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+fn skip_star_run(pattern: str, start: u64) -> u64 {
+    let i = start
+    while i < pattern.len() && pattern.byte(i) == 42u8 {
+        i = i + 1u64
+    }
+    i
+}
+
+fn class_match(pattern: str, start: u64, byte: u8) -> (bool, u64) {
+    let i = start + 1u64
+    let negated = false
+    if i < pattern.len() && (pattern.byte(i) == 33u8 || pattern.byte(i) == 94u8) {
+        negated = true
+        i = i + 1u64
+    }
+    let matched = false
+    let first = true
+    while i < pattern.len() {
+        let b = pattern.byte(i)
+        if b == 93u8 && !first {
+            if negated {
+                return (!matched, i + 1u64)
+            }
+            return (matched, i + 1u64)
+        }
+        first = false
+        if i + 2u64 < pattern.len() && pattern.byte(i + 1u64) == 45u8 && pattern.byte(i + 2u64) != 93u8 {
+            let lo = b
+            let hi = pattern.byte(i + 2u64)
+            if byte >= lo && byte <= hi {
+                matched = true
+            }
+            i = i + 3u64
+        } else {
+            if byte == b {
+                matched = true
+            }
+            i = i + 1u64
+        }
+    }
+    (false, start + 1u64)
+}
+
+fn wildmatch_rec(pattern: str, pi: u64, text: str, ti: u64, pathname: bool) -> bool {
+    if pi >= pattern.len() {
+        return ti >= text.len()
+    }
+    let b = pattern.byte(pi)
+    if b == 92u8 {
+        if pi + 1u64 >= pattern.len() {
+            return ti < text.len() && text.byte(ti) == 92u8 && wildmatch_rec(pattern, pi + 1u64, text, ti + 1u64, pathname)
+        }
+        return ti < text.len() && text.byte(ti) == pattern.byte(pi + 1u64) && wildmatch_rec(pattern, pi + 2u64, text, ti + 1u64, pathname)
+    }
+    if b == 42u8 {
+        let next = skip_star_run(pattern, pi)
+        if next - pi >= 2u64 && pathname {
+            if next < pattern.len() && pattern.byte(next) == 47u8 {
+                if wildmatch_rec(pattern, next + 1u64, text, ti, pathname) {
+                    return true
+                }
+            }
+            if wildmatch_rec(pattern, next, text, ti, pathname) {
+                return true
+            }
+            let j = ti
+            while j < text.len() {
+                if wildmatch_rec(pattern, next, text, j + 1u64, pathname) {
+                    return true
+                }
+                j = j + 1u64
+            }
+            return false
+        }
+        if wildmatch_rec(pattern, next, text, ti, pathname) {
+            return true
+        }
+        let j = ti
+        while j < text.len() {
+            if pathname && text.byte(j) == 47u8 {
+                return false
+            }
+            if wildmatch_rec(pattern, next, text, j + 1u64, pathname) {
+                return true
+            }
+            j = j + 1u64
+        }
+        return false
+    }
+    if ti >= text.len() {
+        return false
+    }
+    if b == 63u8 {
+        if pathname && text.byte(ti) == 47u8 {
+            return false
+        }
+        return wildmatch_rec(pattern, pi + 1u64, text, ti + 1u64, pathname)
+    }
+    if b == 91u8 {
+        if pathname && text.byte(ti) == 47u8 {
+            return false
+        }
+        let result = class_match(pattern, pi, text.byte(ti))
+        if result.0 {
+            return wildmatch_rec(pattern, result.1, text, ti + 1u64, pathname)
+        }
+        return false
+    }
+    if text.byte(ti) != b {
+        return false
+    }
+    wildmatch_rec(pattern, pi + 1u64, text, ti + 1u64, pathname)
+}
+
+pub fn wildmatch_pattern(pattern: str, text: str, pathname: bool) -> bool {
+    wildmatch_rec(pattern, 0u64, text, 0u64, pathname)
+}
+
+fn normalize_pattern(raw: str, prefix: str, top: bool) -> str {
+    let value = raw.clone()
+    if value.starts_with("/") {
+        value = value[1..value.len()].clone()
+    } else if !top && prefix.len() > 0u64 {
+        value = std.path.join(prefix, value)
+    }
+    let normalized = std.path.normalize(value)
+    if normalized == "." {
+        return ""
+    }
+    normalized
+}
+
+fn parse_magic(raw: str) -> (str, bool, bool, PathspecKind) {
+    let rest = raw.clone()
+    let exclude = false
+    let top = false
+    let kind = PathspecKind.Default
+    if rest.starts_with(":(") {
+        let close = try { std.text.find(rest, ")")? } catch { std.NotFound { .. } => 0u64 }
+        if close > 2u64 {
+            let magics = rest[2u64..close].clone()
+            rest = rest[close + 1u64..rest.len()].clone()
+            for magic in magics.split(",") {
+                let m = normalize_spec_text(magic)
+                if m == "exclude" || m == "!" || m == "^" {
+                    exclude = true
+                } else if m == "top" || m == "/" {
+                    top = true
+                } else if m == "glob" {
+                    kind = PathspecKind.Glob
+                } else if m == "literal" {
+                    kind = PathspecKind.Literal
+                } else if m == "noglob" {
+                    kind = PathspecKind.NoGlob
+                }
+            }
+        }
+    } else if rest.starts_with(":!") || rest.starts_with(":^") {
+        exclude = true
+        rest = rest[2..rest.len()].clone()
+    } else if rest.starts_with(":/") {
+        top = true
+        rest = rest[1..rest.len()].clone()
+    }
+    (rest, exclude, top, kind)
+}
+
+fn normalize_spec_text(text: str) -> str {
+    let start = 0u64
+    let end = text.len()
+    while start < end && text.byte(start) == 32u8 {
+        start = start + 1u64
+    }
+    while end > start && text.byte(end - 1u64) == 32u8 {
+        end = end - 1u64
+    }
+    text[start..end].clone()
+}
+
+pub fn parse_pathspec(raws: Vec<str>, prefix: str) -> Vec<PathspecItem> {
+    let items: Vec<PathspecItem> = []
+    for raw in raws {
+        let parsed = parse_magic(raw)
+        let pattern = normalize_pattern(parsed.0, prefix, parsed.2)
+        items.push(PathspecItem { pattern: pattern, exclude: parsed.1, kind: parsed.3 })
+    }
+    items
+}
+
+fn item_matches(path: str, item: PathspecItem) -> bool {
+    let pattern = item.pattern
+    if pattern.len() == 0u64 {
+        return true
+    }
+    let literal = item.kind is .Literal || item.kind is .NoGlob || !has_glob_meta(pattern)
+    if literal {
+        return path == pattern || path.starts_with("${pattern}/")
+    }
+    let pathname = item.kind is .Glob
+    if wildmatch_pattern(pattern, path, pathname) {
+        return true
+    }
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == 47u8 {
+            let prefix = path[0..i].clone()
+            if wildmatch_pattern(pattern, prefix, pathname) {
+                return true
+            }
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn pathspec_selected(path: str, items: Vec<PathspecItem>) -> bool {
+    if items.is_empty() {
+        return true
+    }
+    let has_positive = false
+    let positive = false
+    let excluded = false
+    for item in items.clone() {
+        if item.exclude {
+            if item_matches(path, item) {
+                excluded = true
+            }
+        } else {
+            has_positive = true
+            if item_matches(path, item) {
+                positive = true
+            }
+        }
+    }
+    if has_positive && !positive {
+        return false
+    }
+    if excluded {
+        return false
+    }
+    true
+}
+
+pub fn pathspec_has_excludes(items: Vec<PathspecItem>) -> bool {
+    for item in items {
+        if item.exclude {
+            return true
+        }
+    }
+    false
+}
+
+pub fn pathspec_may_match_dir(dir_path: str, items: Vec<PathspecItem>) -> bool {
+    if items.is_empty() {
+        return true
+    }
+    for item in items {
+        if item.exclude {
+            continue
+        }
+        let p = item.pattern
+        if p.len() == 0u64 {
+            return true
+        }
+        if !has_glob_meta(p) || item.kind is .Literal || item.kind is .NoGlob {
+            if p.starts_with("${dir_path}/") || dir_path.starts_with("${p}/") || p == dir_path {
+                return true
+            }
+        } else {
+            if dir_path.len() == 0u64 {
+                return true
+            }
+            let dir_with_slash = "${dir_path}/"
+            let i = 0u64
+            while i < p.len() {
+                if p.byte(i) == 47u8 {
+                    let prefix = p[0..i].clone()
+                    if item_matches(dir_path, PathspecItem { pattern: prefix, exclude: false, kind: item.kind }) {
+                        return true
+                    }
+                }
+                i = i + 1u64
+            }
+            if item_matches(dir_path, item) {
+                return true
+            }
+            if item.kind is .Glob && p.starts_with("**/") {
+                return true
+            }
+            let _ = dir_with_slash
+            return true
+        }
+    }
+    false
+}

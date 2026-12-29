@@ -1,0 +1,390 @@
+namespace git_cli
+
+struct StatusCliOptions {
+    short: bool,
+    branch: bool,
+    nul: bool,
+    untracked_mode: u8,
+    show_ignored: bool,
+    specs: Vec<str>,
+}
+
+fn status_usage() -> str {
+    "usage: git status [<options>] [--] [<pathspec>...]\n"
+}
+
+fn status_parse(args: Vec<str>) -> StatusCliOptions fails { CliError } {
+    let short = false
+    let branch = false
+    let nul = false
+    let untracked_mode = 1u8
+    let show_ignored = false
+    let specs: Vec<str> = []
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && (arg == "--porcelain" || arg == "--porcelain=v1" || arg == "-s" || arg == "--short") {
+            short = true
+        } else if !end_opts && arg == "--long" {
+            short = false
+        } else if !end_opts && (arg == "-b" || arg == "--branch") {
+            branch = true
+        } else if !end_opts && (arg == "--no-branch") {
+            branch = false
+        } else if !end_opts && arg == "-z" {
+            nul = true
+        } else if !end_opts && arg == "-u" {
+            untracked_mode = 2u8
+        } else if !end_opts && arg == "-uno" {
+            untracked_mode = 0u8
+        } else if !end_opts && arg == "-unormal" {
+            untracked_mode = 1u8
+        } else if !end_opts && arg == "-uall" {
+            untracked_mode = 2u8
+        } else if !end_opts && arg == "--untracked-files" {
+            untracked_mode = 2u8
+        } else if !end_opts && arg.starts_with("--untracked-files=") {
+            let mode = arg[18..arg.len()].clone()
+            if mode == "no" {
+                untracked_mode = 0u8
+            } else if mode == "normal" {
+                untracked_mode = 1u8
+            } else if mode == "all" {
+                untracked_mode = 2u8
+            } else {
+                fail .CommandUsage("fatal: Invalid untracked files mode '${mode}'\n")
+            }
+        } else if !end_opts && arg == "--ignored" {
+            show_ignored = true
+        } else if !end_opts && arg.starts_with("--ignored=") {
+            let mode = arg[10..arg.len()].clone()
+            if mode == "no" {
+                show_ignored = false
+            } else if mode == "traditional" || mode == "matching" {
+                show_ignored = true
+            } else {
+                fail .CommandUsage("fatal: Invalid ignored mode '${mode}'\n")
+            }
+        } else if !end_opts && (arg == "-h" || arg == "--help") {
+            fail .CommandUsage(status_usage())
+        } else if !end_opts && arg.starts_with("-") && arg != "-" && arg != "--" && !arg.starts_with("--") {
+            let j = 1u64
+            let valid = true
+            while j < arg.len() {
+                let ch = arg.byte(j)
+                if ch == 115u8 {
+                    short = true
+                } else if ch == 98u8 {
+                    branch = true
+                } else if ch == 122u8 {
+                    nul = true
+                } else if ch == 117u8 {
+                    let rest = arg[j + 1u64..arg.len()].clone()
+                    if rest.len() == 0u64 || rest == "all" {
+                        untracked_mode = 2u8
+                    } else if rest == "no" {
+                        untracked_mode = 0u8
+                    } else if rest == "normal" {
+                        untracked_mode = 1u8
+                    } else {
+                        fail .CommandUsage("fatal: Invalid untracked files mode '${rest}'\n")
+                    }
+                    j = arg.len()
+                } else {
+                    valid = false
+                }
+                j = j + 1u64
+            }
+            if !valid {
+                fail .CommandUsage("error: unknown option `$arg'\n${status_usage()}")
+            }
+        } else if !end_opts && arg.starts_with("-") && arg != "-" {
+            fail .CommandUsage("error: unknown option `$arg'\n${status_usage()}")
+        } else {
+            specs.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    StatusCliOptions {
+        short: short,
+        branch: branch,
+        nul: nul,
+        untracked_mode: untracked_mode,
+        show_ignored: show_ignored,
+        specs: specs,
+    }
+}
+
+pub fn needs_c_quote_ignore(text: str) -> bool {
+    let i = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b < 32u8 || b >= 127u8 || b == 34u8 || b == 92u8 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn needs_c_quote(text: str) -> bool {
+    let i = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b <= 32u8 || b >= 127u8 || b == 34u8 || b == 92u8 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+fn quote_c_path_mode(text: str, quote_space: bool) -> str {
+    let needs = if quote_space { needs_c_quote(text) } else { needs_c_quote_ignore(text) }
+    if !needs {
+        return text.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(text.len() + 8u64)
+    out.push_byte(34u8)
+    let i = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 10u8 {
+            out.push_str("\\n")
+        } else if b == 9u8 {
+            out.push_str("\\t")
+        } else if b == 13u8 {
+            out.push_str("\\r")
+        } else if b == 34u8 {
+            out.push_str("\\\"")
+        } else if b == 92u8 {
+            out.push_str("\\\\")
+        } else if b < 32u8 || b >= 127u8 {
+            out.push_byte(92u8)
+            let o1 = 48u8 + ((b >> 6u8) & 7u8)
+            let o2 = 48u8 + ((b >> 3u8) & 7u8)
+            let o3 = 48u8 + (b & 7u8)
+            out.push_byte(o1)
+            out.push_byte(o2)
+            out.push_byte(o3)
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1u64
+    }
+    out.push_byte(34u8)
+    out.into_str_lossy()
+}
+
+pub fn quote_c_path(text: str) -> str {
+    quote_c_path_mode(text, true)
+}
+
+pub fn quote_c_path_ignore(text: str) -> str {
+    quote_c_path_mode(text, false)
+}
+
+pub fn status_display_path(repo: WorkRepo, root_path: str) -> str {
+    if repo.prefix.len() == 0u64 {
+        return root_path.clone()
+    }
+    let trailing = root_path.ends_with("/")
+    let trimmed = if trailing {
+        root_path[0..root_path.len() - 1u64].clone()
+    } else {
+        root_path.clone()
+    }
+    let base = repo.prefix[0..repo.prefix.len() - 1u64].clone()
+    let rel = relative_path(base, trimmed)
+    if trailing {
+        return "${rel}/"
+    }
+    rel
+}
+
+fn status_branch_line(repo: WorkRepo, result: git_core.StatusResult) -> str needs { std.sys.Fs } {
+    match result.head_ref.clone() {
+        .Some(refname) => {
+            let name = if refname.starts_with("refs/heads/") {
+                refname[11..refname.len()].clone()
+            } else {
+                refname.clone()
+            }
+            if result.head_oid.is_none() {
+                return "## No commits yet on ${name}"
+            }
+            let cfg = try { load_local_config(repo.git_dir)? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
+            let remote_key = "branch.${name}.remote"
+            let merge_key = "branch.${name}.merge"
+            match git_core.config_get(cfg, remote_key) {
+                .Some(remote) => match git_core.config_get(cfg, merge_key) {
+                    .Some(merge_ref) => {
+                        let branch_name = if merge_ref.starts_with("refs/heads/") {
+                            merge_ref[11..merge_ref.len()].clone()
+                        } else {
+                            merge_ref.clone()
+                        }
+                        return "## ${name}...${remote}/${branch_name}"
+                    }
+                    .None => return "## ${name}",
+                },
+                .None => return "## ${name}",
+            }
+        }
+        .None => {
+            if result.head_oid.is_some() {
+                return "## HEAD (no branch)"
+            }
+            return "## No commits yet on master"
+        }
+    }
+}
+
+fn status_write_short(repo: WorkRepo, result: git_core.StatusResult, opts: StatusCliOptions) needs { std.sys.Fs, std.sys.Stdio } {
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    if opts.branch {
+        let line = status_branch_line(repo, result)
+        out.push_str(line)
+        if opts.nul { out.push_byte(0u8) } else { out.push_byte(10u8) }
+        let _ = line
+    }
+    for entry in result.entries {
+        let xch = entry.x
+        let ych = entry.y
+        let code = std.bytes.Bytes.with_capacity(2u64)
+        code.push_byte(xch)
+        code.push_byte(ych)
+        let xy_text = code.into_str_lossy()
+        if opts.nul {
+            out.push_str(xy_text)
+            out.push_byte(32u8)
+            let new_path = status_display_path(repo, entry.path)
+            out.push_str(new_path)
+            out.push_byte(0u8)
+            if entry.x == 82u8 {
+                let old_path = status_display_path(repo, entry.orig_path)
+                out.push_str(old_path)
+                out.push_byte(0u8)
+            }
+        } else {
+            out.push_str(xy_text)
+            out.push_byte(32u8)
+            if entry.x == 82u8 {
+                let old_path = status_display_path(repo, entry.orig_path)
+                let new_path = status_display_path(repo, entry.path)
+                out.push_str(quote_c_path(old_path))
+                out.push_str(" -> ")
+                out.push_str(quote_c_path(new_path))
+            } else {
+                let shown = status_display_path(repo, entry.path)
+                out.push_str(quote_c_path(shown))
+            }
+            out.push_byte(10u8)
+        }
+    }
+    write_stdout(out.into_str_lossy())
+}
+
+fn status_write_human(repo: WorkRepo, result: git_core.StatusResult) needs { std.sys.Stdio } {
+    let text = std.bytes.Bytes.with_capacity(4096u64)
+    let branch_name = match result.head_ref.clone() {
+        .Some(refname) => {
+            if refname.starts_with("refs/heads/") {
+                refname[11..refname.len()].clone()
+            } else {
+                refname.clone()
+            }
+        }
+        .None => "HEAD",
+    }
+    text.push_str("On branch ${branch_name}\n")
+    if result.head_oid.is_none() {
+        text.push_str("\nNo commits yet\n")
+    }
+    let staged: Vec<git_core.StatusEntry> = []
+    let unstaged: Vec<git_core.StatusEntry> = []
+    let untracked: Vec<git_core.StatusEntry> = []
+    let ignored: Vec<git_core.StatusEntry> = []
+    for entry in result.entries.clone() {
+        if entry.x == 63u8 {
+            untracked.push(entry.clone())
+        } else if entry.x == 33u8 {
+            ignored.push(entry.clone())
+        } else {
+            if entry.x != 32u8 {
+                staged.push(entry.clone())
+            }
+            if entry.y != 32u8 {
+                unstaged.push(entry.clone())
+            }
+        }
+    }
+    if !staged.is_empty() {
+        text.push_str("\nChanges to be committed:\n")
+        for entry in staged {
+            let shown = status_display_path(repo, entry.path)
+            text.push_str("\tnew file:   ${shown}\n")
+        }
+    }
+    if !unstaged.is_empty() {
+        text.push_str("\nChanges not staged for commit:\n")
+        for entry in unstaged {
+            let shown = status_display_path(repo, entry.path)
+            text.push_str("\tmodified:   ${shown}\n")
+        }
+    }
+    if !untracked.is_empty() {
+        text.push_str("\nUntracked files:\n")
+        for entry in untracked {
+            let shown = status_display_path(repo, entry.path)
+            text.push_str("\t${shown}\n")
+        }
+        text.push_str("\nno changes added to commit (use \"git add\" and/or \"git commit -a\")\n")
+    }
+    if !ignored.is_empty() {
+        text.push_str("\nIgnored files:\n")
+        for entry in ignored {
+            let shown = status_display_path(repo, entry.path)
+            text.push_str("\t${shown}\n")
+        }
+    }
+    if staged.is_empty() && unstaged.is_empty() && untracked.is_empty() {
+        text.push_str("nothing to commit, working tree clean\n")
+    }
+    write_stdout(text.into_str_lossy())
+}
+
+fn status_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let parsed = status_parse(opts.command_args)?
+    let repo = open_work_repo(opts)?
+    let pathspec = git_core.parse_pathspec(parsed.specs, repo.prefix)
+    let result = try {
+        git_core.compute_status(repo.git_dir, repo.work_tree, git_core.StatusOptions {
+            untracked_mode: parsed.untracked_mode,
+            show_ignored: parsed.show_ignored,
+            pathspec: pathspec,
+        })?
+    } catch {
+        git_core.GitError.Message(msg) => fail fatal_git_error(msg)
+    }
+    if parsed.short {
+        status_write_short(repo, result, parsed)
+    } else {
+        status_write_human(repo, result)
+    }
+}
+
+pub fn run_status(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        status_execute(opts)?
+        EXIT_OK
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

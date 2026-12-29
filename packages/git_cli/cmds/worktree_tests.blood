@@ -1,0 +1,223 @@
+namespace git_cli
+
+priv fn wt_args(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+priv fn wt_clear_capture() needs { std.sys.Stdio.CaptureControl } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+}
+
+priv fn wt_init_repo() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } {
+    wt_clear_capture()
+    assert run_in(wt_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+    wt_clear_capture()
+}
+
+priv fn wt_reset_children(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let listed = std.sys.Fs.list(root)?
+    for entry in listed {
+        if entry.name == ".git" {
+            continue
+        }
+        let abs = std.path.join(root, entry.name)
+        if entry.kind is .Dir {
+            std.sys.Fs.remove_tree(abs)?
+        } else {
+            std.sys.Fs.remove(abs)?
+        }
+    }
+}
+
+priv fn wt_assert_ignore(lines: str, path: str, is_dir: bool, expected_code: u8, expected_out: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    wt_reset_children("/repo")?
+    std.sys.Fs.write("/repo/.gitignore", std.bytes.of_str(lines))?
+    let slash = false
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == 47u8 {
+            slash = true
+        }
+        i = i + 1u64
+    }
+    let abs = std.path.join("/repo", path)
+    if is_dir {
+        std.sys.Fs.make_dir_all(abs)?
+    } else {
+        if slash {
+            std.sys.Fs.make_dir_all(std.path.parent(abs)?)?
+        }
+        std.sys.Fs.write(abs, b"x")?
+    }
+    let arg = if is_dir { "${path}/" } else { path.clone() }
+    wt_clear_capture()
+    let code = run_in(wt_args(["-C", "/repo", "check-ignore", "-v", "--no-index", arg]), "/work")
+    assert code == expected_code
+    assert std.sys.Stdio.Capture.stdout_text()? == expected_out
+    assert std.sys.Stdio.Capture.stderr_text()? == ""
+}
+
+priv fn wt_commit_initial(paths: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { std.Malformed, git_core.GitError } {
+    let add_args = wt_args(["-C", "/repo", "update-index", "--add"])
+    for path in paths {
+        add_args.push(path.clone())
+    }
+    wt_clear_capture()
+    assert run_in(add_args, "/work") == 0
+    wt_clear_capture()
+    assert run_in(wt_args(["-C", "/repo", "write-tree"]), "/work") == 0
+    let tree = std.sys.Stdio.Capture.stdout_text()?.trim().clone()
+    wt_clear_capture()
+    let message = "tree ${tree}\nauthor Test <test@example.com> 1577836800 +0000\ncommitter Test <test@example.com> 1577836800 +0000\n\ninit\n"
+    let commit = git_core.write("/repo/.git", "commit", std.bytes.of_str(message))?
+    assert commit.len() == 40u64
+    assert run_in(wt_args(["-C", "/repo", "update-ref", "refs/heads/main", commit]), "/work") == 0
+    wt_clear_capture()
+}
+
+test "ignore pattern matrix matches stock check-ignore verbose output" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        assert run_in(wt_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        wt_clear_capture()
+        wt_assert_ignore("*.log\n", "a.log", false, 0u8, ".gitignore:1:*.log\ta.log\n")?
+        wt_assert_ignore("*.log\n", "a.txt", false, 1u8, "")?
+        wt_assert_ignore("build/\n", "build", true, 0u8, ".gitignore:1:build/\tbuild/\n")?
+        wt_assert_ignore("build/\n", "build", false, 1u8, "")?
+        wt_assert_ignore("/root.txt\n", "root.txt", false, 0u8, ".gitignore:1:/root.txt\troot.txt\n")?
+        wt_assert_ignore("/root.txt\n", "sub/root.txt", false, 1u8, "")?
+        wt_assert_ignore("doc/*.txt\n", "doc/a.txt", false, 0u8, ".gitignore:1:doc/*.txt\tdoc/a.txt\n")?
+        wt_assert_ignore("doc/*.txt\n", "doc/sub/a.txt", false, 1u8, "")?
+        wt_assert_ignore("doc/**/*.txt\n", "doc/a.txt", false, 0u8, ".gitignore:1:doc/**/*.txt\tdoc/a.txt\n")?
+        wt_assert_ignore("doc/**/*.txt\n", "doc/sub/a.txt", false, 0u8, ".gitignore:1:doc/**/*.txt\tdoc/sub/a.txt\n")?
+        wt_assert_ignore("**/foo\n", "foo", false, 0u8, ".gitignore:1:**/foo\tfoo\n")?
+        wt_assert_ignore("**/foo\n", "a/foo", false, 0u8, ".gitignore:1:**/foo\ta/foo\n")?
+        wt_assert_ignore("foo/**\n", "foo/a/b", false, 0u8, ".gitignore:1:foo/**\tfoo/a/b\n")?
+        wt_assert_ignore("foo/**\n", "foo", true, 0u8, ".gitignore:1:foo/**\tfoo/\n")?
+        wt_assert_ignore("*.log\n!keep.log\n", "keep.log", false, 0u8, ".gitignore:2:!keep.log\tkeep.log\n")?
+        wt_assert_ignore("*.log\n!keep.log\n", "bad.log", false, 0u8, ".gitignore:1:*.log\tbad.log\n")?
+        wt_assert_ignore("build/\n!build/keep.txt\n", "build/keep.txt", false, 0u8, ".gitignore:1:build/\tbuild/keep.txt\n")?
+        wt_assert_ignore("build/*\n!build/keep.txt\n", "build/keep.txt", false, 0u8, ".gitignore:2:!build/keep.txt\tbuild/keep.txt\n")?
+        wt_assert_ignore("*.tmp\n!important/\n!important/keep.tmp\n", "important/keep.tmp", false, 0u8, ".gitignore:3:!important/keep.tmp\timportant/keep.tmp\n")?
+        wt_assert_ignore("dir/\n", "dir/a.txt", false, 0u8, ".gitignore:1:dir/\tdir/a.txt\n")?
+        wt_assert_ignore("dir/*.x\n", "dir/sub/a.x", false, 1u8, "")?
+        wt_assert_ignore("dir/**/*.x\n", "dir/sub/deep/a.x", false, 0u8, ".gitignore:1:dir/**/*.x\tdir/sub/deep/a.x\n")?
+        wt_assert_ignore("a?c\n", "abc", false, 0u8, ".gitignore:1:a?c\tabc\n")?
+        wt_assert_ignore("a?c\n", "abbc", false, 1u8, "")?
+        wt_assert_ignore("[abc].txt\n", "b.txt", false, 0u8, ".gitignore:1:[abc].txt\tb.txt\n")?
+        wt_assert_ignore("[!a].txt\n", "b.txt", false, 0u8, ".gitignore:1:[!a].txt\tb.txt\n")?
+        wt_assert_ignore("[!a].txt\n", "a.txt", false, 1u8, "")?
+        wt_assert_ignore("[a-c].txt\n", "c.txt", false, 0u8, ".gitignore:1:[a-c].txt\tc.txt\n")?
+        wt_assert_ignore("[a-c].txt\n", "d.txt", false, 1u8, "")?
+        wt_assert_ignore("foo\\ bar\n", "foo bar", false, 0u8, ".gitignore:1:foo\\ bar\tfoo bar\n")?
+        wt_assert_ignore("\\#hash\n", "#hash", false, 0u8, ".gitignore:1:\\#hash\t#hash\n")?
+        wt_assert_ignore("\\!bang\n", "!bang", false, 0u8, ".gitignore:1:\\!bang\t!bang\n")?
+        wt_assert_ignore("trail   \n", "trail", false, 0u8, ".gitignore:1:trail\ttrail\n")?
+        wt_assert_ignore("trail\\ \n", "trail ", false, 0u8, ".gitignore:1:trail\\ \ttrail \n")?
+        wt_assert_ignore("**/foo/**\n", "a/foo/b/c", false, 0u8, ".gitignore:1:**/foo/**\ta/foo/b/c\n")?
+        wt_assert_ignore("foo/**/bar\n", "foo/x/y/bar", false, 0u8, ".gitignore:1:foo/**/bar\tfoo/x/y/bar\n")?
+        wt_assert_ignore("foo/**/bar\n", "foo/bar", false, 0u8, ".gitignore:1:foo/**/bar\tfoo/bar\n")?
+        wt_assert_ignore("*.log\n!sub/keep.log\n", "sub/keep.log", false, 0u8, ".gitignore:2:!sub/keep.log\tsub/keep.log\n")?
+        wt_assert_ignore("sub/*.log\n!sub/keep.log\n", "sub/keep.log", false, 0u8, ".gitignore:2:!sub/keep.log\tsub/keep.log\n")?
+        wt_assert_ignore("*.a\n!important.a\nimportant.a\n", "important.a", false, 0u8, ".gitignore:3:important.a\timportant.a\n")?
+    }
+}
+
+test "status porcelain reports dirty worktree and collapses untracked dirs" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        wt_init_repo()
+        std.sys.Fs.write("/repo/.gitignore", b"*.log\n")?
+        std.sys.Fs.write("/repo/a.txt", b"hello\n")?
+        std.sys.Fs.write("/repo/b.txt", b"bye\n")?
+        wt_commit_initial([".gitignore", "a.txt", "b.txt"])?
+
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "status", "--porcelain"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+
+        std.sys.Fs.write("/repo/a.txt", b"changed\n")?
+        std.sys.Fs.remove("/repo/b.txt")?
+        std.sys.Fs.write("/repo/c.txt", b"new\n")?
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "add", "c.txt"]), "/work") == 0
+        wt_clear_capture()
+        std.sys.Fs.write("/repo/u.txt", b"u")?
+        std.sys.Fs.write("/repo/bad.log", b"x")?
+        std.sys.Fs.make_dir_all("/repo/newdir/sub")?
+        std.sys.Fs.write("/repo/newdir/n.txt", b"n")?
+        std.sys.Fs.write("/repo/newdir/sub/m.txt", b"m")?
+
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "status", "--porcelain"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == " M a.txt\n D b.txt\nA  c.txt\n?? newdir/\n?? u.txt\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "status", "--porcelain", "--ignored"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == " M a.txt\n D b.txt\nA  c.txt\n?? newdir/\n?? u.txt\n!! bad.log\n"
+
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "status", "--porcelain", "--untracked-files=all"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == " M a.txt\n D b.txt\nA  c.txt\n?? newdir/n.txt\n?? newdir/sub/m.txt\n?? u.txt\n"
+    }
+}
+
+test "status -z preserves spaces and non-ASCII paths" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        wt_init_repo()
+        std.sys.Fs.write("/repo/sp ace.txt", b"hello\n")?
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "update-index", "--add", "sp ace.txt"]), "/work") == 0
+        std.sys.Fs.write("/repo/\u{00e9}.txt", b"x")?
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "status", "--porcelain", "-z"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "A  sp ace.txt\u{0000}?? \u{00e9}.txt\u{0000}"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "rm modified refusal and clean dry-run leave tree untouched" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        wt_init_repo()
+        std.sys.Fs.write("/repo/a.txt", b"hello\n")?
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "update-index", "--add", "a.txt"]), "/work") == 0
+        std.sys.Fs.write("/repo/a.txt", b"changed\n")?
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "rm", "a.txt"]), "/work") == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "error: the following file has local modifications:\n    a.txt\n(use --cached to keep the file, or -f to force removal)\n"
+        assert std.sys.Fs.read_text("/repo/a.txt")? == "changed\n"
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "ls-files"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "a.txt\n"
+
+        std.sys.Fs.write("/repo/.gitignore", b"*.log\n")?
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "update-index", "--add", ".gitignore"]), "/work") == 0
+        std.sys.Fs.write("/repo/u.txt", b"u")?
+        std.sys.Fs.write("/repo/bad.log", b"x")?
+        std.sys.Fs.make_dir_all("/repo/newdir")?
+        std.sys.Fs.write("/repo/newdir/nested.txt", b"n")?
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "status", "--porcelain"]), "/work") == 0
+        let before = std.sys.Stdio.Capture.stdout_text()?
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "clean", "-n"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Would remove u.txt\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert std.sys.Fs.exists("/repo/u.txt")?
+        assert std.sys.Fs.exists("/repo/bad.log")?
+        assert std.sys.Fs.exists("/repo/newdir/nested.txt")?
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "status", "--porcelain"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == before
+        wt_clear_capture()
+        assert run_in(wt_args(["-C", "/repo", "clean"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "fatal: clean.requireForce is true and -f not given: refusing to clean\n"
+    }
+}

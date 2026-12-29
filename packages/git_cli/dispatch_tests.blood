@@ -100,11 +100,11 @@ test "unknown subcommand exits 1 with stock message" {
 
 test "known command absent from dispatch exits 129 and names command" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
-        let code = run_in(vec_of_dispatch(["status"]), "/work")
+        let code = run_in(vec_of_dispatch(["bisect"]), "/work")
         assert code == 129
         assert std.sys.Stdio.Capture.stdout_text()? == ""
         let err = std.sys.Stdio.Capture.stderr_text()?
-        assert err.contains("'status'")
+        assert err.contains("'bisect'")
         assert err.contains("not implemented")
     }
 }

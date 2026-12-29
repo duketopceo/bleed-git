@@ -1,0 +1,103 @@
+namespace git_core
+
+pub fn worktree_blob_oid(work_tree: str, rel_path: str) -> Option<str> needs { std.sys.Fs } {
+    let abs = std.path.join(work_tree, rel_path)
+    let st = try {
+        std.sys.Fs.lstat(abs)?
+    } catch {
+        std.sys.IoError { .. } => return Option.None
+    }
+    let data = if st.kind is .Symlink {
+        try {
+            let target = std.sys.Fs.read_link(abs)?
+            std.bytes.of_str(target)
+        } catch {
+            std.sys.IoError { .. } => return Option.None
+        }
+    } else if st.kind is .File {
+        try {
+            std.sys.Fs.read(abs)?
+        } catch {
+            std.sys.IoError { .. } => return Option.None
+        }
+    } else {
+        return Option.None
+    }
+    Option.Some(object_id("blob", data))
+}
+
+pub fn worktree_entry_modified(work_tree: str, entry: IndexEntry) -> bool needs { std.sys.Fs } {
+    let abs = std.path.join(work_tree, entry.name)
+    let st = try {
+        std.sys.Fs.lstat(abs)?
+    } catch {
+        std.sys.IoError { .. } => return true
+    }
+    let mode = mode_from_stat(st)
+    if entry_stat_matches(entry, st, mode) && entry.mode == mode {
+        return false
+    }
+    if entry.mode != mode {
+        return true
+    }
+    match worktree_blob_oid(work_tree, entry.name) {
+        .Some(oid) => oid != entry.oid,
+        .None => true,
+    }
+}
+
+pub fn remove_worktree_file(work_tree: str, rel_path: str) -> bool needs { std.sys.Fs } {
+    let abs = std.path.join(work_tree, rel_path)
+    try {
+        std.sys.Fs.remove(abs)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+pub fn remove_empty_parent_dirs(work_tree: str, rel_paths: Vec<str>) needs { std.sys.Fs } {
+    let dirs: Vec<str> = []
+    for rel in rel_paths {
+        let current = rel.clone()
+        let i = 0u64
+        while i < current.len() {
+            if current.byte(i) == 47u8 {
+                let dir = current[0..i].clone()
+                let exists = false
+                for seen in dirs.clone() {
+                    if seen == dir { exists = true }
+                }
+                if !exists { dirs.push(dir) }
+            }
+            i = i + 1u64
+        }
+    }
+    let sorted: Vec<str> = []
+    let remaining = dirs.clone()
+    while !remaining.is_empty() {
+        let best_idx = 0u64
+        let best_len = remaining[0].len()
+        let k = 1u64
+        while k < remaining.len() {
+            if remaining[k].len() > best_len {
+                best_idx = k
+                best_len = remaining[k].len()
+            }
+            k = k + 1u64
+        }
+        sorted.push(remaining[best_idx].clone())
+        let next: Vec<str> = []
+        let m = 0u64
+        while m < remaining.len() {
+            if m != best_idx { next.push(remaining[m].clone()) }
+            m = m + 1u64
+        }
+        remaining = next
+    }
+    for dir in sorted {
+        let abs = std.path.join(work_tree, dir)
+        let removed = try { let _ = std.sys.Fs.remove(abs)?; true } catch { std.sys.IoError { .. } => false }
+        if !removed { continue }
+    }
+}

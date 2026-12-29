@@ -49,7 +49,7 @@ pub fn fill_entry_stat(entry: IndexEntry, st: std.sys.Stat, mode: u32) -> IndexE
     }
 }
 
-fn entry_stat_matches(entry: IndexEntry, st: std.sys.Stat, mode: u32) -> bool {
+pub fn entry_stat_matches(entry: IndexEntry, st: std.sys.Stat, mode: u32) -> bool {
     entry.ctime_sec == timestamp_sec(st.changed)
         && entry.ctime_nsec == timestamp_nsec(st.changed)
         && entry.mtime_sec == timestamp_sec(st.modified)
@@ -60,14 +60,26 @@ fn entry_stat_matches(entry: IndexEntry, st: std.sys.Stat, mode: u32) -> bool {
         && entry.file_size == st.len.to_u32()
 }
 
-pub fn index_mtime_sec(git_dir: str) -> u32 needs { std.sys.Fs } {
+@derive(Copy)
+pub struct IndexTimestamp {
+    pub sec: u32,
+    pub nsec: u32,
+}
+
+pub fn index_mtime(git_dir: str) -> IndexTimestamp needs { std.sys.Fs } {
     let path = index_path(git_dir)
     try {
         let st = std.sys.Fs.lstat(path)?
-        timestamp_sec(st.modified)
+        IndexTimestamp { sec: timestamp_sec(st.modified), nsec: timestamp_nsec(st.modified) }
     } catch {
-        std.sys.IoError { .. } => 0u32
+        std.sys.IoError { .. } => IndexTimestamp { sec: 0u32, nsec: 0u32 }
     }
+}
+
+pub fn entry_is_racy(entry: IndexEntry, index_mtime: IndexTimestamp) -> bool {
+    index_mtime.sec != 0u32
+        && (index_mtime.sec < entry.mtime_sec
+            || (index_mtime.sec == entry.mtime_sec && index_mtime.nsec <= entry.mtime_nsec))
 }
 
 pub fn hash_worktree_path(git_dir: str, path: str, kind: std.sys.FileKind) -> Option<str> needs { std.sys.Fs } {
@@ -92,7 +104,7 @@ pub fn hash_worktree_path(git_dir: str, path: str, kind: std.sys.FileKind) -> Op
     }
 }
 
-pub fn refresh_index(git_dir: str, work_tree: str, index: Index, index_mtime: u32) -> RefreshResult needs { std.sys.Fs } {
+pub fn refresh_index(git_dir: str, work_tree: str, index: Index, index_mtime: IndexTimestamp) -> RefreshResult needs { std.sys.Fs } {
     let updated: Vec<IndexEntry> = []
     let needs_update: Vec<str> = []
     for entry in index.entries {
@@ -112,7 +124,7 @@ pub fn refresh_index(git_dir: str, work_tree: str, index: Index, index_mtime: u3
         }
         let mode = mode_from_stat(st)
         let stat_same = entry_stat_matches(entry, st, mode)
-        let is_racy = entry.mtime_sec >= index_mtime
+        let is_racy = entry_is_racy(entry, index_mtime)
         if stat_same && !is_racy {
             updated.push(entry.clone())
             continue

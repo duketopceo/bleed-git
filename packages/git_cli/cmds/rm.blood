@@ -1,0 +1,171 @@
+namespace git_cli
+
+struct RmOptions {
+    recursive: bool,
+    force: bool,
+    cached: bool,
+    dry_run: bool,
+    quiet: bool,
+    ignore_unmatch: bool,
+    specs: Vec<str>,
+}
+
+fn rm_parse(args: Vec<str>) -> RmOptions fails { CliError } {
+    let recursive = false
+    let force = false
+    let cached = false
+    let dry_run = false
+    let quiet = false
+    let ignore_unmatch = false
+    let specs: Vec<str> = []
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && arg.starts_with("--") {
+            if arg == "--recursive" { recursive = true }
+            else if arg == "--force" { force = true }
+            else if arg == "--cached" { cached = true }
+            else if arg == "--dry-run" { dry_run = true }
+            else if arg == "--quiet" { quiet = true }
+            else if arg == "--ignore-unmatch" { ignore_unmatch = true }
+            else if arg == "--help" { fail .CommandUsage("usage: git rm [-r] [-f] [--cached] <pathspec>...\n") }
+            else { fail .CommandUsage("error: unknown option `$arg'\n") }
+        } else if !end_opts && arg.starts_with("-") && arg != "-" {
+            let j = 1u64
+            while j < arg.len() {
+                let ch = arg.byte(j)
+                if ch == 114u8 { recursive = true }
+                else if ch == 102u8 { force = true }
+                else if ch == 110u8 { dry_run = true }
+                else if ch == 113u8 { quiet = true }
+                else { fail .CommandUsage("error: unknown option `$arg'\n") }
+                j = j + 1u64
+            }
+        } else {
+            specs.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    RmOptions { recursive: recursive, force: force, cached: cached, dry_run: dry_run, quiet: quiet, ignore_unmatch: ignore_unmatch, specs: specs }
+}
+
+fn rm_without_paths(entries: Vec<git_core.IndexEntry>, paths: Vec<str>) -> Vec<git_core.IndexEntry> {
+    let kept: Vec<git_core.IndexEntry> = []
+    for entry in entries {
+        let drop = false
+        let k = 0u64
+        while k < paths.len() {
+            if entry.name == paths[k] { drop = true }
+            k = k + 1u64
+        }
+        if !drop { kept.push(entry.clone()) }
+    }
+    kept.clone()
+}
+
+fn rm_execute(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let parsed = rm_parse(opts.command_args)?
+    if parsed.specs.is_empty() {
+        fail .Fatal("fatal: No pathspec was given. Which files should I remove?\n")
+    }
+    let repo = open_work_repo(opts)?
+    let index = read_index_or_error(repo.git_dir)?
+    let entries = index.entries.clone()
+    let stage0: Vec<git_core.IndexEntry> = []
+    for entry in entries.clone() {
+        if git_core.entry_stage(entry) == 0u8 { stage0.push(entry.clone()) }
+    }
+    let targets: Vec<git_core.IndexEntry> = []
+    for spec_index in 0u64..parsed.specs.len() {
+        let raw = parsed.specs[spec_index].clone()
+        let single = git_core.parse_pathspec([raw.clone()], repo.prefix)
+        let matched: Vec<git_core.IndexEntry> = []
+        for entry in stage0.clone() {
+            if git_core.pathspec_selected(entry.name, single) {
+                matched.push(entry.clone())
+            }
+        }
+        if matched.is_empty() {
+            if !parsed.ignore_unmatch {
+                if parsed.ignore_unmatch { continue }
+                fail .Fatal("fatal: pathspec '${raw}' did not match any files\n")
+            }
+            continue
+        }
+        if !parsed.recursive {
+            let is_dir = false
+            if !git_core.pathspec_has_excludes(single) {
+                if single.len() == 1u64 {
+                    let pattern = single[0].pattern.clone()
+                    let abs = if std.path.is_abs(raw) { raw.clone() } else { std.path.join(repo.cwd, raw) }
+                    let kind_dir = try { let st = std.sys.Fs.lstat(abs)?; st.kind is .Dir } catch { std.sys.IoError { .. } => false }
+                    if kind_dir { is_dir = true }
+                    for entry in matched.clone() {
+                        if pattern == "" || entry.name.starts_with("${pattern}/") {
+                            if entry.name != pattern { is_dir = true }
+                        }
+                    }
+                }
+            }
+            if is_dir { fail .Fatal("fatal: not removing '${raw}' recursively without -r\n") }
+        }
+        for entry in matched.clone() {
+            let exists = false
+            for t in targets.clone() { if t.name == entry.name { exists = true } }
+            if !exists { targets.push(entry.clone()) }
+        }
+    }
+    let modified: Vec<str> = []
+    for entry in targets.clone() {
+        if entry.mode == git_core.MODE_GITLINK { continue }
+        let is_mod = !parsed.cached && git_core.worktree_entry_modified(repo.work_tree, entry)
+        if is_mod && !parsed.force { modified.push(entry.name.clone()) }
+    }
+    if !modified.is_empty() {
+        if modified.len() == 1u64 {
+            write_stderr("error: the following file has local modifications:\n")
+        } else {
+            write_stderr("error: the following files have local modifications:\n")
+        }
+        for path in modified.clone() { write_stderr("    ${path}\n") }
+        write_stderr("(use --cached to keep the file, or -f to force removal)\n")
+        return 1u8
+    }
+    let paths: Vec<str> = []
+    for entry in targets.clone() { paths.push(entry.name.clone()) }
+    if !parsed.quiet {
+        for path in paths.clone() {
+            let shown = if repo.prefix.len() > 0u64 {
+                let base = repo.prefix[0..repo.prefix.len() - 1u64].clone()
+                relative_path(base, path)
+            } else { path.clone() }
+            write_stdout("rm '${shown}'\n")
+        }
+    }
+    if parsed.dry_run { return EXIT_OK }
+    if !parsed.cached {
+        for path in paths.clone() {
+            let _ = git_core.remove_worktree_file(repo.work_tree, path)
+        }
+        git_core.remove_empty_parent_dirs(repo.work_tree, paths)
+    }
+    let kept = rm_without_paths(entries, paths)
+    let sortable = kept.clone()
+    let sorted = git_core.sort_index_entries(mut sortable)
+    write_index_or_error(repo.git_dir, git_core.Index { version: 2u32, entries: sorted })? 
+    EXIT_OK
+}
+
+pub fn run_rm(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        rm_execute(opts)?
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

@@ -1,0 +1,150 @@
+namespace git_cli
+
+struct CheckIgnoreOptions {
+    verbose: bool,
+    no_index: bool,
+    nul: bool,
+    stdin_paths: bool,
+    quiet: bool,
+    specs: Vec<str>,
+}
+
+fn check_ignore_parse(args: Vec<str>) -> CheckIgnoreOptions fails { CliError } {
+    let verbose = false
+    let no_index = false
+    let nul = false
+    let stdin_paths = false
+    let quiet = false
+    let specs: Vec<str> = []
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && arg.starts_with("--") {
+            if arg == "--verbose" { verbose = true }
+            else if arg == "--no-index" { no_index = true }
+            else if arg == "--stdin" { stdin_paths = true }
+            else if arg == "--quiet" { quiet = true }
+            else if arg == "--help" { fail .CommandUsage("usage: git check-ignore [-v] [--no-index] [--stdin] [<path>...]\n") }
+            else { fail .CommandUsage("error: unknown option `$arg'\n") }
+        } else if !end_opts && arg.starts_with("-") && arg != "-" {
+            let j = 1u64
+            while j < arg.len() {
+                let ch = arg.byte(j)
+                if ch == 118u8 { verbose = true }
+                else if ch == 122u8 { nul = true }
+                else if ch == 113u8 { quiet = true }
+                else { fail .CommandUsage("error: unknown option `$arg'\n") }
+                j = j + 1u64
+            }
+        } else {
+            specs.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    CheckIgnoreOptions { verbose: verbose, no_index: no_index, nul: nul, stdin_paths: stdin_paths, quiet: quiet, specs: specs }
+}
+
+fn check_ignore_tracked(entries: Vec<git_core.IndexEntry>, name: str) -> bool {
+    for entry in entries {
+        if entry.name == name && git_core.entry_stage(entry) == 0u8 { return true }
+    }
+    false
+}
+
+fn check_ignore_split_stdin(text: str, nul: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let sep = if nul { "\u{0000}" } else { "\n" }
+    for line in text.split(sep) {
+        if line.len() == 0u64 { continue }
+        out.push(line.clone())
+    }
+    out.clone()
+}
+
+fn check_ignore_execute(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let parsed = check_ignore_parse(opts.command_args)?
+    if parsed.nul && !parsed.stdin_paths {
+        fail .Fatal("fatal: -z only makes sense with --stdin\n")
+    }
+    let repo = open_work_repo(opts)?
+    let index = read_index_or_error(repo.git_dir)?
+    let mut_raw: Vec<str> = parsed.specs.clone()
+    if parsed.stdin_paths {
+        let raw = read_stdin_bytes()?
+        let text = std.text.from_utf8_lossy(raw)
+        let inputs = check_ignore_split_stdin(text, parsed.nul)
+        for item in inputs { mut_raw.push(item.clone()) }
+    }
+    let global_path = git_core.global_excludes_path(repo.git_dir)
+    let found_any = false
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    for raw in mut_raw {
+        let root_name = match index_name_for_path(repo.work_tree, repo.cwd, raw) {
+            .Some(value) => value,
+            .None => {
+                let abs = if std.path.is_abs(raw) { raw.clone() } else { std.path.join(repo.cwd, raw) }
+                relative_path(repo.work_tree, std.path.normalize(abs))
+            }
+        }
+        if root_name.len() == 0u64 { continue }
+        if !parsed.no_index && check_ignore_tracked(index.entries, root_name) {
+            continue
+        }
+        let trailing_slash = raw.ends_with("/")
+        let is_dir = trailing_slash || (mv_lstat_kind(repo.work_tree, root_name) == 2u8)
+        let rules = git_core.load_ignore_for_path(repo.git_dir, repo.work_tree, root_name, global_path)
+        let result = git_core.match_ignored(rules, root_name, is_dir)
+        let emits = if parsed.verbose { result.matched } else { result.ignored }
+        if !emits { continue }
+        found_any = true
+        if parsed.quiet { continue }
+        let shown_root = if trailing_slash { "${root_name}/" } else { root_name.clone() }
+        let shown = status_display_path(repo, shown_root)
+        if parsed.verbose {
+            let rule = result.rule
+            if parsed.nul {
+                out.push_str(rule.source)
+                out.push_byte(0u8)
+                out.push_u64(rule.line)
+                out.push_byte(0u8)
+                out.push_str(rule.display)
+                out.push_byte(0u8)
+                out.push_str(shown)
+                out.push_byte(0u8)
+            } else {
+                out.push_str(rule.source)
+                out.push_str(":")
+                out.push_u64(rule.line)
+                out.push_str(":")
+                out.push_str(rule.display)
+                out.push_byte(9u8)
+                out.push_str(quote_c_path_ignore(shown))
+                out.push_byte(10u8)
+            }
+        } else if parsed.nul {
+            out.push_str(shown)
+            out.push_byte(0u8)
+        } else {
+            out.push_str(quote_c_path_ignore(shown))
+            out.push_byte(10u8)
+        }
+    }
+    if !parsed.quiet {
+        write_stdout(out.into_str_lossy())
+    }
+    if found_any { EXIT_OK } else { 1u8 }
+}
+
+pub fn run_check_ignore(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        check_ignore_execute(opts)?
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

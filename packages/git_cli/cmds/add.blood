@@ -1,0 +1,342 @@
+namespace git_cli
+
+struct AddOptions {
+    all: bool,
+    update: bool,
+    force: bool,
+    dry_run: bool,
+    verbose: bool,
+    ignore_removal: bool,
+    specs: Vec<str>,
+}
+
+struct AddCandidate {
+    path: str,
+    ignored: bool,
+}
+
+struct AddOp {
+    kind: str,
+    path: str,
+}
+
+fn add_usage() -> str {
+    "usage: git add [<options>] [--] <pathspec>...\n"
+}
+
+fn add_parse(args: Vec<str>) -> AddOptions fails { CliError } {
+    let all = false
+    let update = false
+    let force = false
+    let dry_run = false
+    let verbose = false
+    let ignore_removal = false
+    let specs: Vec<str> = []
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && (arg == "-A" || arg == "--all" || arg == "--no-ignore-removal") {
+            all = true
+            if arg == "--no-ignore-removal" {
+                ignore_removal = false
+            }
+        } else if !end_opts && (arg == "-u" || arg == "--update") {
+            update = true
+        } else if !end_opts && (arg == "-f" || arg == "--force") {
+            force = true
+        } else if !end_opts && (arg == "-n" || arg == "--dry-run") {
+            dry_run = true
+        } else if !end_opts && (arg == "-v" || arg == "--verbose") {
+            verbose = true
+        } else if !end_opts && arg == "--ignore-removal" {
+            ignore_removal = true
+        } else if !end_opts && (arg == "-h" || arg == "--help") {
+            fail .CommandUsage(add_usage())
+        } else if !end_opts && arg.starts_with("-") && arg != "-" {
+            let cluster = arg.starts_with("--") == false
+            let ok = cluster
+            if ok {
+                let j = 1u64
+                while j < arg.len() {
+                    let ch = arg.byte(j)
+                    if ch == 65u8 { all = true }
+                    else if ch == 117u8 { update = true }
+                    else if ch == 102u8 { force = true }
+                    else if ch == 110u8 { dry_run = true }
+                    else if ch == 118u8 { verbose = true }
+                    else if ch == 115u8 { }
+                    else { fail .CommandUsage("error: unknown option `$arg'\n${add_usage()}") }
+                    j = j + 1u64
+                }
+            } else {
+                fail .CommandUsage("error: unknown option `$arg'\n${add_usage()}")
+            }
+        } else {
+            specs.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    AddOptions { all: all, update: update, force: force, dry_run: dry_run, verbose: verbose, ignore_removal: ignore_removal, specs: specs }
+}
+
+fn add_stage0_entry(entries: Vec<git_core.IndexEntry>, path: str) -> Option<git_core.IndexEntry> {
+    for entry in entries {
+        if entry.name == path && git_core.entry_stage(entry) == 0u8 {
+            return Option.Some(entry.clone())
+        }
+    }
+    Option.None
+}
+
+fn add_has_stage0(entries: Vec<git_core.IndexEntry>, path: str) -> bool {
+    match add_stage0_entry(entries, path) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+fn add_contains_path(paths: Vec<str>, path: str) -> bool {
+    for item in paths {
+        if item == path { return true }
+    }
+    false
+}
+
+fn add_build_ops(stage0: Vec<git_core.IndexEntry>, to_stage: Vec<str>, to_remove: Vec<str>) -> Vec<AddOp> {
+    let ops: Vec<AddOp> = []
+    let seen_stage: Vec<str> = []
+    for entry in stage0 {
+        if git_core.entry_stage(entry) != 0u8 { continue }
+        if add_contains_path(to_remove, entry.name) {
+            ops.push(AddOp { kind: "remove", path: entry.name.clone() })
+        } else if add_contains_path(to_stage, entry.name) {
+            ops.push(AddOp { kind: "add", path: entry.name.clone() })
+            seen_stage.push(entry.name.clone())
+        }
+    }
+    for path in to_stage {
+        if !add_contains_path(seen_stage, path) && !add_contains_path(to_remove, path) {
+            ops.push(AddOp { kind: "add", path: path.clone() })
+        }
+    }
+    ops
+}
+
+fn add_without_path(entries: Vec<git_core.IndexEntry>, path: str) -> Vec<git_core.IndexEntry> {
+    let kept: Vec<git_core.IndexEntry> = []
+    for entry in entries {
+        if entry.name != path {
+            kept.push(entry.clone())
+        }
+    }
+    kept.clone()
+}
+
+fn add_has_index_prefix(entries: Vec<git_core.IndexEntry>, pattern: str) -> bool {
+    for entry in entries {
+        if entry.name == pattern || entry.name.starts_with("${pattern}/") {
+            return true
+        }
+    }
+    false
+}
+
+fn add_spec_has_magic(pattern: str) -> bool {
+    let i = 0u64
+    while i < pattern.len() {
+        let b = pattern.byte(i)
+        if b == 42u8 || b == 63u8 || b == 91u8 || b == 92u8 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+fn add_explicit_selected(path: str, items: Vec<git_core.PathspecItem>) -> bool {
+    for item in items {
+        if item.exclude {
+            continue
+        }
+        if item.pattern.len() > 0u64 && (path == item.pattern || path.starts_with("${item.pattern}/")) {
+            return true
+        }
+    }
+    false
+}
+
+fn add_walk(repo: WorkRepo, rel_dir: str, rules: Vec<git_core.IgnoreRule>, items: Vec<git_core.PathspecItem>, root: bool, mut out: Vec<AddCandidate>) -> Vec<AddCandidate> needs { std.sys.Fs } {
+    let mut_rules = rules.clone()
+    if !root {
+        git_core.load_dir_ignore(repo.work_tree, rel_dir, mut mut_rules)
+    }
+    let abs_dir = if rel_dir.len() == 0u64 { repo.work_tree.clone() } else { std.path.join(repo.work_tree, rel_dir) }
+    let listed = try { std.sys.Fs.list(abs_dir)? } catch { std.sys.IoError { .. } => return out.clone() }
+    for child in listed {
+        let name = child.name
+        if root && name == ".git" { continue }
+        if name == "." || name == ".." { continue }
+        let rel = if rel_dir.len() == 0u64 { name.clone() } else { "${rel_dir}/${name}" }
+        let is_dir = child.kind is .Dir
+        let ignored = git_core.match_ignored(mut_rules, rel, is_dir).ignored
+        if is_dir {
+            if ignored {
+                out.push(AddCandidate { path: rel.clone(), ignored: true })
+                continue
+            }
+            if git_core.pathspec_may_match_dir(rel, items) {
+                out = add_walk(repo, rel, mut_rules, items, false, mut out)
+            }
+        } else if git_core.pathspec_selected(rel, items) {
+            out.push(AddCandidate { path: rel, ignored: ignored })
+        }
+    }
+    out.clone()
+}
+
+fn add_execute(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let parsed = add_parse(opts.command_args)?
+    if parsed.specs.is_empty() && !parsed.all && !parsed.update {
+        write_stderr("Nothing specified, nothing added.\nhint: Maybe you wanted to say 'git add .'?\nhint: Disable this message with \"git config set advice.addEmptyPathspec false\"\n")
+        return EXIT_OK
+    }
+    let repo = open_work_repo(opts)?
+    let index = read_index_or_error(repo.git_dir)?
+    let entries = index.entries.clone()
+    let items = git_core.parse_pathspec(parsed.specs, repo.prefix)
+    let stage0: Vec<git_core.IndexEntry> = []
+    for entry in entries.clone() {
+        if git_core.entry_stage(entry) == 0u8 { stage0.push(entry.clone()) }
+    }
+    for item in items.clone() {
+        if item.exclude { continue }
+        if add_spec_has_magic(item.pattern) { continue }
+        let p = item.pattern.clone()
+        if p.len() == 0u64 { continue }
+        let abs = std.path.join(repo.work_tree, p)
+        let exists_fs = try { let _st = std.sys.Fs.lstat(abs)?; true } catch { std.sys.IoError { .. } => false }
+        if !exists_fs && !add_has_index_prefix(stage0, p) {
+            let raw = if parsed.specs.len() == 1u64 { parsed.specs[0].clone() } else { p.clone() }
+            fail .Fatal("fatal: pathspec '${raw}' did not match any files\n")
+        }
+    }
+    let base_rules = git_core.load_base_ignore(repo.git_dir, repo.work_tree, git_core.global_excludes_path(repo.git_dir))
+    let empty_candidates: Vec<AddCandidate> = []
+    let candidates = if parsed.update && parsed.specs.is_empty() {
+        empty_candidates
+    } else {
+        add_walk(repo, "", base_rules, items, true, mut empty_candidates)
+    }
+    let ignored_errors: Vec<str> = []
+    let to_stage: Vec<str> = []
+    let to_remove: Vec<str> = []
+    for cand in candidates {
+        let tracked = add_has_stage0(stage0, cand.path)
+        if parsed.update && !tracked { continue }
+        if cand.ignored && !tracked && !parsed.force {
+            if parsed.update { continue }
+            if add_explicit_selected(cand.path, items) {
+                ignored_errors.push(cand.path.clone())
+            }
+            continue
+        }
+        to_stage.push(cand.path.clone())
+    }
+    if !ignored_errors.is_empty() {
+        write_stderr("The following paths are ignored by one of your .gitignore files:\n")
+        for path in ignored_errors { write_stderr("${path}\n") }
+        write_stderr("hint: Use -f if you really want to add them.\nhint: Disable this message with \"git config set advice.addIgnoredFile false\"\n")
+        return 1u8
+    }
+    if !parsed.ignore_removal {
+        for entry in stage0.clone() {
+            let selected = if items.is_empty() {
+                parsed.all || parsed.update
+            } else {
+                git_core.pathspec_selected(entry.name, items)
+            }
+            if !selected { continue }
+            let abs = std.path.join(repo.work_tree, entry.name)
+            let missing = try {
+                let st = std.sys.Fs.lstat(abs)?
+                st.kind is .Dir
+            } catch { std.sys.IoError { .. } => true }
+            if missing {
+                if !parsed.update && !parsed.all && items.is_empty() { continue }
+                to_remove.push(entry.name.clone())
+                continue
+            }
+        }
+    }
+    if parsed.update && items.is_empty() {
+        for entry in stage0.clone() {
+            let abs = std.path.join(repo.work_tree, entry.name)
+            let regular = try { let st = std.sys.Fs.lstat(abs)?; !(st.kind is .Dir) } catch { std.sys.IoError { .. } => false }
+            if regular { to_stage.push(entry.name.clone()) }
+        }
+    }
+    let filtered_stage: Vec<str> = []
+    for path in to_stage.clone() {
+        match add_stage0_entry(stage0, path) {
+            .Some(entry) => {
+                if git_core.worktree_entry_modified(repo.work_tree, entry) {
+                    filtered_stage.push(path.clone())
+                }
+            }
+            .None => filtered_stage.push(path.clone()),
+        }
+    }
+    to_stage = filtered_stage
+    let updated = entries.clone()
+    let ops = add_build_ops(stage0, to_stage, to_remove)
+    if parsed.dry_run {
+        for op in ops {
+            if parsed.verbose || parsed.dry_run {
+                if op.kind == "remove" { write_stdout("remove '${op.path}'\n") }
+                else { write_stdout("add '${op.path}'\n") }
+            }
+        }
+        return EXIT_OK
+    }
+    for op in ops {
+        if op.kind == "remove" {
+            let next = add_without_path(updated, op.path)
+            updated = next
+            if parsed.verbose { write_stdout("remove '${op.path}'\n") }
+        } else {
+            let abs = std.path.join(repo.work_tree, op.path)
+            let staged = git_core.stage_worktree_entry(repo.git_dir, abs, op.path, Option.None)
+            match staged {
+                .Some(entry) => {
+                    let next = add_without_path(updated, op.path)
+                    next.push(entry)
+                    updated = next
+                    if parsed.verbose { write_stdout("add '${op.path}'\n") }
+                }
+                .None => {
+                    if parsed.verbose { write_stdout("remove '${op.path}'\n") }
+                }
+            }
+        }
+    }
+    let sortable = updated.clone()
+    let sorted = git_core.sort_index_entries(mut sortable)
+    if sorted.len() != entries.len() || !to_stage.is_empty() || !to_remove.is_empty() {
+        write_index_or_error(repo.git_dir, git_core.Index { version: 2u32, entries: sorted })? 
+    }
+    EXIT_OK
+}
+
+pub fn run_add(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        add_execute(opts)?
+    } catch {
+        err => {
+            report_error(err)
+            exit_code(err)
+        }
+    }
+}

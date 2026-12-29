@@ -1,0 +1,5 @@
+namespace git_cli
+
+pub fn run_stage(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    run_add(opts)
+}

@@ -5,7 +5,21 @@ built with Blood 0.0.23 and no FFI, shims, or shelling out.
 
 ## Status
 
-U5 implements index v2 and trees on top of the U4 repository layer.
+U6 implements worktree porcelain and ignore matching on top of the U5 index layer.
+
+- Ignore rules: `**`, negation, trailing slash, anchoring, per-directory `.gitignore`, global excludes, and `.git/info/exclude` precedence.
+- `status`: XY codes for added, modified, deleted, renamed, copied, and type-changed paths; untracked and ignored entries; `--porcelain`, `--short`, `--long`, `-b`/`--branch`, `--untracked-files`, `--ignored`, `-z`, and pathspecs. Unmerged codes wait for U12.
+- `add`/`stage`: `-A`, `-u`, `-f`, `-n`, `-v`, ignore-removal flags, and ignored-path refusal.
+- `rm`: `-r`, `--cached`, `-f` refusal for modified files, dry-run, quiet, and `--ignore-unmatch`.
+- `mv`: tracked and untracked sources with force, dry-run, verbose, and skip-errors.
+- `clean`: dry-run, force, directory, ignored-mode flags, and refusal without `-f`.
+- `check-ignore`: verbose, no-index, stdin, NUL-delimited stdin, and quiet modes. Invalid UTF-8 stdin quoting remains a known parity gap.
+- Pathspec magic and worktree path filtering cover the U6 forms.
+
+Both U6 benchmark cases pass functional parity and the strict wall-time and
+peak-RSS gate against the stock baseline. See `bench/results/u6-blood.json`.
+
+U5 remains in place: index v2 and trees.
 
 - `ls-files`: `-s`/`--stage`, `-z`, `--cached`, `--full-name`, and path specs.
 - `update-index`: `--add`, `--remove`, `--cacheinfo`, `--index-info`, `--refresh`, `--chmod`, and `-q`.
@@ -22,7 +36,7 @@ peak-RSS gate against the stock baseline. See `bench/results/u4-blood.json`.
 The three U3 object cases remain recorded in `bench/results/u3-blood.json`.
 
 U1 and U2 remain in place: the benchmark harness, workspace, global option
-parsing, help, version, and error contract. Commands outside U5 exit 129 as
+parsing, help, version, and error contract. Commands outside U6 exit 129 as
 unimplemented. See `docs/parity/command-matrix.md` and
 `docs/plans/2026-12-29-001-feat-git-in-blood-plan.md`.
 
