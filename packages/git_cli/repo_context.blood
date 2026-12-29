@@ -1,0 +1,268 @@
+namespace git_cli
+
+pub fn effective_git_dir(opts: GlobalOptions) -> Option<str> needs { std.sys.Env } {
+    match opts.git_dir {
+        .Some(value) => .Some(value.clone()),
+        .None => std.sys.Env.var("GIT_DIR"),
+    }
+}
+
+pub fn effective_work_tree(opts: GlobalOptions) -> Option<str> needs { std.sys.Env } {
+    match opts.work_tree {
+        .Some(value) => .Some(value.clone()),
+        .None => std.sys.Env.var("GIT_WORK_TREE"),
+    }
+}
+
+pub fn open_repo(opts: GlobalOptions) -> Option<git_core.Repo> needs { std.sys.Fs, std.sys.Env } {
+    git_core.discover_repo(opts.cwd, effective_git_dir(opts), effective_work_tree(opts))
+}
+
+pub fn config_lookup(opts: GlobalOptions, cfg: git_core.Config, key: str) -> Option<str> {
+    match config_value(opts, key) {
+        .Some(value) => .Some(value.clone()),
+        .None => git_core.config_get(cfg, key),
+    }
+}
+
+pub fn config_lookup_bool(opts: GlobalOptions, cfg: git_core.Config, key: str) -> Option<bool> {
+    match config_lookup(opts, cfg, key) {
+        .Some(raw) => git_core.parse_bool(raw),
+        .None => .None,
+    }
+}
+
+pub fn config_lookup_int(opts: GlobalOptions, cfg: git_core.Config, key: str) -> Option<i64> {
+    match config_lookup(opts, cfg, key) {
+        .Some(raw) => git_core.parse_config_int(raw),
+        .None => .None,
+    }
+}
+
+pub fn load_local_config(git_dir: str) -> git_core.Config needs { std.sys.Fs } fails { git_core.ConfigError } {
+    let path = std.path.join(git_dir, "config")
+    try {
+        git_core.load_config(path)?
+    } catch { err => fail err }
+}
+
+pub fn home_dir() -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var("HOME")
+}
+
+pub fn global_config_paths() -> Vec<str> needs { std.sys.Env } {
+    let paths: Vec<str> = []
+    match std.sys.Env.var("GIT_CONFIG_GLOBAL") {
+        .Some(raw) => {
+            if raw.len() > 0u64 {
+                let parts = raw.split(":")
+                for part in parts {
+                    if part.len() > 0u64 {
+                        paths.push(part.clone())
+                    }
+                }
+            }
+            return paths
+        }
+        .None => (),
+    }
+    match std.sys.Env.var("XDG_CONFIG_HOME") {
+        .Some(xdg) => {
+            if xdg.len() > 0u64 {
+                paths.push(std.path.join(std.path.join(xdg, "git"), "config"))
+            }
+        }
+        .None => match home_dir() {
+            .Some(home) => paths.push(std.path.join(std.path.join(std.path.join(home, ".config"), "git"), "config")),
+            .None => (),
+        },
+    }
+    match home_dir() {
+        .Some(home) => paths.push(std.path.join(home, ".gitconfig")),
+        .None => (),
+    }
+    paths
+}
+
+pub fn load_global_config() -> git_core.Config needs { std.sys.Fs, std.sys.Env } fails { git_core.ConfigError } {
+    let merged = git_core.empty_config()
+    let paths = global_config_paths()
+    for path in paths {
+        let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+        if !exists {
+            continue
+        }
+        let loaded = try {
+            git_core.load_config(path)?
+        } catch { err => fail err }
+        for entry in loaded.entries {
+            let _ = git_core.config_add(mut merged, entry.key, entry.value)
+        }
+    }
+    merged
+}
+
+pub fn load_effective_config(opts: GlobalOptions, repo: Option<git_core.Repo>) -> git_core.Config needs { std.sys.Fs, std.sys.Env } fails { git_core.ConfigError } {
+    let merged = try {
+        load_global_config()?
+    } catch { err => fail err }
+    match repo {
+        .Some(found) => {
+            let local = try {
+                load_local_config(found.git_dir)?
+            } catch { err => fail err }
+            for entry in local.entries {
+                let _ = git_core.config_add(mut merged, entry.key, entry.value)
+            }
+        }
+        .None => (),
+    }
+    for override in opts.config_overrides {
+        let _ = git_core.config_add(mut merged, override.key, override.value)
+    }
+    merged
+}
+
+pub fn real_cwd(opts: GlobalOptions) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.resolve(opts.cwd)?
+    } catch {
+        std.sys.IoError { .. } => opts.cwd.clone()
+    }
+}
+
+pub fn relative_path(from_dir: str, target: str) -> str {
+    let from_parts = from_dir.split("/")
+    let target_parts = target.split("/")
+    let i = 0u64
+    while i < from_parts.len() && i < target_parts.len() && from_parts[i] == target_parts[i] {
+        i = i + 1u64
+    }
+    let result: Vec<str> = []
+    let j = i
+    while j < from_parts.len() {
+        if from_parts[j].len() > 0u64 {
+            result.push("..")
+        }
+        j = j + 1u64
+    }
+    let k = i
+    while k < target_parts.len() {
+        if target_parts[k].len() > 0u64 {
+            result.push(target_parts[k].clone())
+        }
+        k = k + 1u64
+    }
+    if result.is_empty() {
+        return "."
+    }
+    let joined = std.text.join(result, "/")
+    joined
+}
+
+pub fn show_prefix(cwd: str, top: str) -> str {
+    if cwd == top {
+        return ""
+    }
+    let rel = relative_path(top, cwd)
+    if rel == "." {
+        return ""
+    }
+    "${rel}/"
+}
+
+pub fn show_cdup(cwd: str, top: str) -> str {
+    if cwd == top {
+        return ""
+    }
+    let rel = relative_path(cwd, top)
+    if rel == "." || rel.len() == 0u64 {
+        return ""
+    }
+    "${rel}/"
+}
+
+pub fn abort_with_config(err: git_core.ConfigError) -> u8 needs { std.sys.Stdio } {
+    match err {
+        git_core.ConfigError.Message(text) => {
+            write_stderr("fatal: ${text}\n")
+            128
+        }
+    }
+}
+
+pub fn format_zone_offset(offset_seconds: i64) -> str {
+    let sign = "+"
+    let magnitude = offset_seconds
+    if offset_seconds < 0i64 {
+        sign = "-"
+        magnitude = -offset_seconds
+    }
+    let hours = magnitude / 3600i64
+    let minutes = (magnitude % 3600i64) / 60i64
+    let hh = "${hours}"
+    let mm = "${minutes}"
+    let hh_pad = if hours < 10i64 { "0${hours}" } else { "${hours}" }
+    let mm_pad = if minutes < 10i64 { "0${minutes}" } else { "${minutes}" }
+    let _ = hh
+    let _ = mm
+    "${sign}${hh_pad}${mm_pad}"
+}
+
+pub fn committer_ident(opts: GlobalOptions, repo: Option<git_core.Repo>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let cfg = try {
+        load_effective_config(opts, repo)?
+    } catch {
+        git_core.ConfigError.Message(_) => git_core.empty_config()
+    }
+    let name = match std.sys.Env.var("GIT_COMMITTER_NAME") {
+        .Some(value) => if value.len() > 0u64 { value.clone() } else { "unknown" },
+        .None => match config_lookup(opts, cfg, "user.name") {
+            .Some(value) => if value.trim().len() > 0u64 { value.trim().clone() } else { "unknown" },
+            .None => match std.sys.Env.var("USER") {
+                .Some(value) => if value.len() > 0u64 { value.clone() } else { "unknown" },
+                .None => "unknown",
+            },
+        },
+    }
+    let email = match std.sys.Env.var("GIT_COMMITTER_EMAIL") {
+        .Some(value) => if value.len() > 0u64 { value.clone() } else { "unknown" },
+        .None => match config_lookup(opts, cfg, "user.email") {
+            .Some(value) => if value.trim().len() > 0u64 { value.trim().clone() } else { "unknown" },
+            .None => "unknown",
+        },
+    }
+    let seconds: i64 = 0i64
+    let zone = "+0000"
+    match std.sys.Env.var("GIT_COMMITTER_DATE") {
+        .Some(raw) => {
+            let parts = raw.trim().split_whitespace()
+            if parts.len() >= 2u64 {
+                let parsed: Option<i64> = try {
+                    .Some(std.num.parse_i64(parts[0].clone())?)
+                } catch {
+                    std.Malformed { .. } => .None
+                    std.Overflow { .. } => .None
+                }
+                match parsed {
+                    .Some(value) => {
+                        seconds = value
+                        zone = parts[1].clone()
+                    }
+                    .None => (),
+                }
+            }
+        }
+        .None => {
+            let now = std.sys.Clock.wall()
+            seconds = now.ns / 1000000000i64
+            let offset: i64 = try {
+                std.sys.Clock.zone_offset(now)?
+            } catch {
+                std.sys.IoError { .. } => 0i64
+            }
+            zone = format_zone_offset(offset)
+        },
+    }
+    "${name} <${email}> ${seconds} ${zone}"
+}

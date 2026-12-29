@@ -1,0 +1,528 @@
+namespace git_core
+
+pub enum RefValue {
+    Direct(str)
+    Symbolic(str)
+}
+
+pub struct RefEntry {
+    pub name: str
+    pub oid: str
+    pub peeled: Option<str>
+    pub symref: Option<str>
+}
+
+pub struct SymbolicRefUpdate {
+    pub name: str
+    pub target: str
+    pub ident: str
+    pub message: str
+    pub log_enabled: bool
+}
+
+pub struct SymbolicRefDelete {
+    pub name: str
+    pub ident: str
+    pub message: str
+    pub head_log_enabled: bool
+}
+
+pub struct RefUpdate {
+    pub name: str
+    pub new_oid: Option<str>
+    pub old_oid: Option<str>
+    pub no_deref: bool
+    pub message: str
+    pub ident: str
+    pub log_refs: Vec<str>
+}
+
+pub enum RefUpdateError {
+    Locked(str, str, str)
+    Message(str)
+}
+
+priv fn follow_symbolic_chain(git_dir: str, name: str) -> str needs { std.sys.Fs } fails { RefUpdateError } {
+    let current = name.clone()
+    let depth = 0u64
+    let done = false
+    while !done && depth <= 16u64 {
+        let next: Option<str> = try {
+            read_symbolic_ref(git_dir, current)?
+        } catch { GitError.Message(text) => fail .Message(text) }
+        match next {
+            .Some(value) => {
+                current = value
+                depth = depth + 1u64
+            }
+            .None => {
+                done = true
+            }
+        }
+    }
+    if depth > 16u64 {
+        fail .Message("symbolic ref chain too deep at '${name}'")
+    }
+    current.clone()
+}
+
+priv fn symbolic_chain_contains(git_dir: str, start: str, wanted: str) -> bool needs { std.sys.Fs } {
+    let current = start.clone()
+    let depth = 0u64
+    while depth <= 16u64 {
+        if current == wanted {
+            return true
+        }
+        let next: Option<str> = try {
+            read_symbolic_ref(git_dir, current)?
+        } catch { GitError.Message(_) => .None }
+        match next {
+            .Some(value) => current = value,
+            .None => return false,
+        }
+        depth = depth + 1u64
+    }
+    false
+}
+
+pub fn read_ref_value(git_dir: str, name: str) -> Option<RefValue> needs { std.sys.Fs } fails { GitError } {
+    let path = std.path.join(git_dir, name)
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if exists {
+        let text = try {
+            std.sys.Fs.read_text(path)?
+        } catch {
+            std.sys.IoError { .. } => fail .Message("could not read ref '${name}'")
+            std.Malformed { .. } => fail .Message("invalid UTF-8 in ref '${name}'")
+        }
+        let value = text.trim()
+        if value.starts_with("ref:") {
+            let target = value[4..value.len()].trim()
+            return .Some(RefValue.Symbolic(target.clone()))
+        }
+        if is_hex_oid(value) {
+            return .Some(RefValue.Direct(value.clone()))
+        }
+        fail .Message("invalid ref content for '${name}'")
+    }
+    if name == "HEAD" {
+        return .None
+    }
+    let packed = load_packed_refs(git_dir)?
+    match packed_ref_by_name(packed, name) {
+        .Some(entry) => .Some(RefValue.Direct(entry.oid.clone())),
+        .None => .None,
+    }
+}
+
+pub fn read_symbolic_ref(git_dir: str, name: str) -> Option<str> needs { std.sys.Fs } fails { GitError } {
+    match read_ref_value(git_dir, name)? {
+        .Some(RefValue.Symbolic(target)) => .Some(target.clone()),
+        _ => .None,
+    }
+}
+
+pub fn resolve_ref(git_dir: str, name: str) -> Option<str> needs { std.sys.Fs } fails { GitError } {
+    let resolved = resolve_ref_depth(git_dir, name, 0u64)?
+    resolved
+}
+
+priv fn resolve_ref_depth(git_dir: str, name: str, depth: u64) -> Option<str> needs { std.sys.Fs } fails { GitError } {
+    if depth > 16u64 {
+        fail .Message("symbolic ref chain too deep at '${name}'")
+    }
+    match read_ref_value(git_dir, name)? {
+        .None => .None,
+        .Some(RefValue.Direct(oid)) => .Some(oid.clone()),
+        .Some(RefValue.Symbolic(target)) => {
+            let resolved = resolve_ref_depth(git_dir, target, depth + 1u64)?
+            resolved
+        }
+    }
+}
+
+pub fn peel_once(git_dir: str, oid: str) -> Option<str> needs { std.sys.Fs } fails { GitError } {
+    let obj = read(git_dir, oid)?
+    if obj.kind != "tag" {
+        return .None
+    }
+    let text = try {
+        std.bytes.to_str(obj.data)?
+    } catch {
+        std.Malformed { .. } => fail .Message("invalid tag object '${oid}'")
+    }
+    let tag_lines = std.text.lines(text)
+    if tag_lines.len() == 0u64 {
+        fail .Message("invalid tag object '${oid}'")
+    }
+    let first_line = tag_lines[0].clone()
+    if !first_line.starts_with("object ") {
+        fail .Message("invalid tag object '${oid}'")
+    }
+    let target = first_line[7..first_line.len()].trim()
+    if !is_hex_oid(target) {
+        fail .Message("invalid tag object '${oid}'")
+    }
+    .Some(target.clone())
+}
+
+fn loose_ref_names_under(base_dir: str, rel: str) -> Vec<str> needs { std.sys.Fs } {
+    let result: Vec<str> = []
+    let dir_path = if rel.len() == 0u64 { base_dir.clone() } else { std.path.join(base_dir, rel) }
+    let entries = try { std.sys.Fs.list(dir_path)? } catch { std.sys.IoError { .. } => return result }
+    for entry in entries {
+        if entry.hidden || entry.name.ends_with(".lock") {
+            continue
+        }
+        let child_rel = if rel.len() == 0u64 {
+            entry.name.clone()
+        } else {
+            "${rel}/${entry.name}"
+        }
+        if entry.kind is .Dir {
+            let sub = loose_ref_names_under(base_dir, child_rel)
+            for item in sub {
+                result.push(item.clone())
+            }
+        } else if entry.kind is .File {
+            result.push(child_rel.clone())
+        }
+    }
+    result
+}
+
+pub fn list_refs(git_dir: str) -> Vec<RefEntry> needs { std.sys.Fs } fails { GitError } {
+    let refs_dir = std.path.join(git_dir, "refs")
+    let loose_names = loose_ref_names_under(refs_dir, "")
+    let packed = load_packed_refs(git_dir)?
+    let names: Vec<str> = []
+    for loose in loose_names {
+        names.push("refs/${loose}")
+    }
+    for p in packed {
+        let exists = false
+        for loose in names.clone() {
+            if loose == p.name {
+                exists = true
+            }
+        }
+        if !exists {
+            names.push(p.name.clone())
+        }
+    }
+    names.sort_by { a, b => a.cmp(b) }
+    let result: Vec<RefEntry> = []
+    for name in names {
+        let raw = read_ref_value(git_dir, name)?
+        match raw {
+            .None => continue,
+            .Some(RefValue.Direct(oid)) => {
+                let packed_peel = packed_peel_for(git_dir, name)?
+                result.push(RefEntry {
+                    name: name.clone(),
+                    oid: oid.clone(),
+                    peeled: packed_peel,
+                    symref: .None,
+                })
+            }
+            .Some(RefValue.Symbolic(symref)) => {
+                match resolve_ref_depth(git_dir, symref, 0u64)? {
+                    .Some(oid) => {
+                        result.push(RefEntry {
+                            name: name.clone(),
+                            oid: oid.clone(),
+                            peeled: .None,
+                            symref: .Some(symref.clone()),
+                        })
+                    }
+                    .None => continue,
+                }
+            }
+        }
+    }
+    result
+}
+
+priv fn packed_peel_for(git_dir: str, name: str) -> Option<str> needs { std.sys.Fs } fails { GitError } {
+    let packed = load_packed_refs(git_dir)?
+    match packed_ref_by_name(packed, name) {
+        .Some(entry) => entry.peeled.clone(),
+        .None => .None,
+    }
+}
+
+pub fn update_ref(git_dir: str, opts: RefUpdate) -> () needs { std.sys.Fs } fails { RefUpdateError } {
+    if opts.name != "HEAD" && !is_valid_refname(opts.name) {
+        fail .Message("refusing to update ref with bad name '${opts.name}'")
+    }
+    match opts.new_oid {
+        .Some(oid) => if !is_hex_oid(oid) {
+            fail .Message("invalid new oid '${oid}'")
+        },
+        .None => (),
+    }
+    match opts.old_oid {
+        .Some(oid) => if !is_hex_oid(oid) {
+            fail .Message("invalid old oid '${oid}'")
+        },
+        .None => (),
+    }
+    let target = if opts.no_deref {
+        opts.name.clone()
+    } else {
+        try { follow_symbolic_chain(git_dir, opts.name)? } catch {
+            RefUpdateError.Locked(a, b, c) => fail .Locked(a, b, c)
+            RefUpdateError.Message(text) => fail .Message(text)
+        }
+    }
+    if target != "HEAD" && !is_valid_refname(target) {
+        fail .Message("refusing to update ref with bad name '${target}'")
+    }
+    let ref_path = std.path.join(git_dir, target)
+    let parent = std.path.parent(ref_path) ?? ""
+    if parent.len() > 0u64 {
+        if !dir_exists(parent) {
+            try { fs_make_dir_all(parent)? } catch { GitError.Message(text) => fail .Message(text) }
+        }
+    }
+    let lock_path = lock_target_path(ref_path)
+    let fd = try {
+        lock_create(ref_path)?
+    } catch {
+        LockError.Busy(busy_path) => fail .Locked(opts.name.clone(), target.clone(), busy_path)
+        LockError.Io(io_path) => fail .Message("cannot lock ref '${target}': could not create '${io_path}'")
+    }
+    let current: Option<str> = try {
+        resolve_ref(git_dir, target)?
+    } catch { GitError.Message(text) => {
+        lock_abort(lock_path, move fd)
+        fail .Message("cannot lock ref '${target}': ${text}")
+    } }
+    match opts.old_oid {
+        .Some(expected) => {
+            if expected == ZERO_OID {
+                match current {
+                    .Some(actual) => {
+                        lock_abort(lock_path, move fd)
+                        fail .Message("cannot lock ref '${opts.name}': reference already exists")
+                    }
+                    .None => (),
+                }
+            } else {
+                match current {
+                    .Some(actual) => {
+                        if actual != expected {
+                            lock_abort(lock_path, move fd)
+                            fail .Message("cannot lock ref '${opts.name}': is at ${actual} but expected ${expected}")
+                        }
+                    }
+                    .None => {
+                        lock_abort(lock_path, move fd)
+                        fail .Message("cannot lock ref '${opts.name}': unable to resolve reference '${opts.name}'")
+                    }
+                }
+            }
+        }
+        .None => (),
+    }
+    let old_for_log = match current {
+        .Some(value) => value.clone(),
+        .None => ZERO_OID,
+    }
+    let delete_requested = match opts.new_oid {
+        .None => true,
+        .Some(oid) => oid == ZERO_OID,
+    }
+    if delete_requested {
+        if current is .None {
+            lock_abort(lock_path, move fd)
+            return ()
+        }
+        let packed = try {
+            load_packed_refs(git_dir)?
+        } catch { GitError.Message(text) => {
+            lock_abort(lock_path, move fd)
+            fail .Message(text)
+        } }
+        let in_packed = false
+        let kept: Vec<PackedRef> = []
+        for entry in packed {
+            if entry.name == target {
+                in_packed = true
+            } else {
+                kept.push(entry.clone())
+            }
+        }
+        if in_packed {
+            try {
+                save_packed_refs_locked(git_dir, kept)?
+            } catch {
+                LockError.Busy(busy_path) => {
+                    lock_abort(lock_path, move fd)
+                    fail .Message("unable to create '${busy_path}': File exists.")
+                }
+                LockError.Io(io_path) => {
+                    lock_abort(lock_path, move fd)
+                    fail .Message("could not write packed-refs '${io_path}'")
+                }
+            }
+        }
+        lock_abort(lock_path, move fd)
+        let loose_path = std.path.join(git_dir, target)
+        let loose_exists = try { std.sys.Fs.exists(loose_path)? } catch { std.sys.IoError { .. } => false }
+        if loose_exists {
+            let _ = try { std.sys.Fs.remove(loose_path)?; true } catch { std.sys.IoError { .. } => false }
+        }
+        for log_ref in opts.log_refs.clone() {
+            if log_ref == target {
+                remove_reflog_file(git_dir, target)
+            } else {
+                try {
+                    append_reflog(git_dir, log_ref, ReflogEntry { old_oid: old_for_log.clone(), new_oid: ZERO_OID.clone(), ident: opts.ident.clone(), message: opts.message.clone() })?
+                } catch { GitError.Message(text) => fail .Message(text) }
+            }
+        }
+        return ()
+    }
+    let new_oid = match opts.new_oid {
+        .Some(oid) => oid,
+        .None => ZERO_OID,
+    }
+    let same = match current {
+        .Some(old) => old == new_oid,
+        .None => false,
+    }
+    if same {
+        lock_abort(lock_path, move fd)
+        for log_ref in opts.log_refs.clone() {
+            if log_ref == "HEAD" {
+                try {
+                    append_reflog(git_dir, "HEAD", ReflogEntry { old_oid: new_oid.clone(), new_oid: new_oid.clone(), ident: opts.ident.clone(), message: opts.message.clone() })?
+                } catch { GitError.Message(text) => fail .Message(text) }
+            }
+        }
+        return ()
+    }
+    let payload = std.bytes.of_str("${new_oid}\n")
+    try {
+        lock_write(fd, payload)?
+    } catch {
+        LockError.Busy(_) => {
+            lock_abort(lock_path, move fd)
+            fail .Message("cannot lock ref '${target}': could not write lock")
+        }
+        LockError.Io(_) => {
+            lock_abort(lock_path, move fd)
+            fail .Message("cannot lock ref '${target}': could not write lock")
+        }
+    }
+    try {
+        lock_commit(lock_path, ref_path, move fd)?
+    } catch {
+        LockError.Busy(p) => fail .Message("could not commit ref '${target}': ${p}")
+        LockError.Io(p) => fail .Message("could not commit ref '${target}': ${p}")
+    }
+    for log_ref in opts.log_refs.clone() {
+        try {
+            append_reflog(git_dir, log_ref, ReflogEntry { old_oid: old_for_log.clone(), new_oid: new_oid.clone(), ident: opts.ident.clone(), message: opts.message.clone() })?
+        } catch { GitError.Message(text) => fail .Message(text) }
+    }
+}
+
+pub fn set_symbolic_ref(git_dir: str, op: SymbolicRefUpdate) -> () needs { std.sys.Fs } fails { RefUpdateError } {
+    let name = op.name.clone()
+    let target = op.target.clone()
+    let ident = op.ident.clone()
+    let message = op.message.clone()
+    let log_enabled = op.log_enabled
+    if name == "HEAD" {
+        if !target.starts_with("refs/") {
+            fail .Message("Refusing to point HEAD outside of refs/")
+        }
+        if !is_valid_refname(target) {
+            fail .Message("Refusing to set '${name}' to invalid ref '${target}'")
+        }
+    } else if !is_valid_refname_opts(target, RefNameOptions { allow_onelevel: true, refspec_pattern: false }) {
+        fail .Message("Refusing to set '${name}' to invalid ref '${target}'")
+    }
+    if name != "HEAD" && !is_valid_refname(name) {
+        fail .Message("refusing to update ref with bad name '${name}'")
+    }
+    let old_oid: Option<str> = try { resolve_ref(git_dir, name)? } catch { GitError.Message(_) => .None }
+    let new_oid: Option<str> = try { resolve_ref(git_dir, target)? } catch { GitError.Message(_) => .None }
+    let ref_path = std.path.join(git_dir, name)
+    let parent = std.path.parent(ref_path) ?? ""
+    if parent.len() > 0u64 && !dir_exists(parent) {
+        try { fs_make_dir_all(parent)? } catch { GitError.Message(text) => fail .Message(text) }
+    }
+    let lock_path = lock_target_path(ref_path)
+    let fd = try {
+        lock_create(ref_path)?
+    } catch {
+        LockError.Busy(busy_path) => fail .Locked(name.clone(), name.clone(), busy_path)
+        LockError.Io(io_path) => fail .Message("cannot lock ref '${name}': could not create '${io_path}'")
+    }
+    let payload = std.bytes.of_str("ref: ${target}\n")
+    try {
+        lock_write(fd, payload)?
+    } catch {
+        LockError.Busy(_) => {
+            lock_abort(lock_path, move fd)
+            fail .Message("cannot lock ref '${name}': could not write lock")
+        }
+        LockError.Io(_) => {
+            lock_abort(lock_path, move fd)
+            fail .Message("cannot lock ref '${name}': could not write lock")
+        }
+    }
+    try {
+        lock_commit(lock_path, ref_path, move fd)?
+    } catch {
+        LockError.Busy(p) => fail .Message("could not commit ref '${name}': ${p}")
+        LockError.Io(p) => fail .Message("could not commit ref '${name}': ${p}")
+    }
+    if log_enabled {
+        match new_oid {
+            .Some(new_value) => {
+                let old_for_log = match old_oid {
+                    .Some(value) => value.clone(),
+                    .None => ZERO_OID.clone(),
+                }
+                try {
+                    append_reflog(git_dir, name, ReflogEntry { old_oid: old_for_log, new_oid: new_value.clone(), ident: ident, message: message })?
+                } catch { GitError.Message(text) => fail .Message(text) }
+            }
+            .None => (),
+        }
+    }
+}
+
+pub fn delete_symbolic_ref(git_dir: str, op: SymbolicRefDelete) -> () needs { std.sys.Fs } fails { RefUpdateError } {
+    let name = op.name.clone()
+    let ident = op.ident.clone()
+    let message = op.message.clone()
+    let head_log_enabled = op.head_log_enabled
+    let path = std.path.join(git_dir, name)
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        fail .Message("could not delete '${name}'")
+    }
+    let head_contains = symbolic_chain_contains(git_dir, "HEAD", name)
+    let head_old: Option<str> = if head_contains {
+        try { resolve_ref(git_dir, "HEAD")? } catch { GitError.Message(_) => .None }
+    } else {
+        .None
+    }
+    let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => fail .Message("could not delete '${name}'") }
+    remove_reflog_file(git_dir, name)
+    if head_contains && head_log_enabled {
+        match head_old {
+            .Some(value) => {
+                try {
+                    append_reflog(git_dir, "HEAD", ReflogEntry { old_oid: value, new_oid: ZERO_OID.clone(), ident: ident, message: message })?
+                } catch { GitError.Message(text) => fail .Message(text) }
+            }
+            .None => (),
+        }
+    }
+}

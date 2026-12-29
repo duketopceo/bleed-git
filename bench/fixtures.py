@@ -297,6 +297,7 @@ class Context:
     work: Path
     fixtures: Fixtures
     _dirty: Path | None = field(default=None, init=False, repr=False)
+    _refs_medium: Path | None = field(default=None, init=False, repr=False)
     _push_bare: Path | None = field(default=None, init=False, repr=False)
     _pusher: Path | None = field(default=None, init=False, repr=False)
     _fetcher: Path | None = field(default=None, init=False, repr=False)
@@ -373,6 +374,30 @@ class Context:
             )
             self._dirty = dirty
         return self._dirty
+
+    def refs_medium(self) -> Path:
+        """Copy of medium with 500 loose refs and 1000 config entries."""
+        if self._refs_medium is None:
+            self.ensure_work()
+            repo = fresh(self.work / "refs-config-medium")
+            shutil.copytree(self.fixtures.medium(), repo)
+            head = run(
+                [self.reference_git, "rev-parse", "HEAD"], cwd=repo
+            ).stdout.decode().strip()
+            updates = "".join(
+                f"create refs/heads/bench-{i:04d} {head}\n" for i in range(500)
+            ).encode()
+            run(
+                [self.reference_git, "update-ref", "--stdin"],
+                cwd=repo,
+                input_bytes=updates,
+            )
+            with (repo / ".git" / "config").open("a", encoding="utf-8") as handle:
+                handle.write("\n[bench]\n")
+                for i in range(1000):
+                    handle.write(f"\tkey{i:04d} = value-{i:04d}\n")
+            self._refs_medium = repo
+        return self._refs_medium
 
     def dirty_target(self) -> tuple[Path, Path]:
         dirty = self.dirty_repo()

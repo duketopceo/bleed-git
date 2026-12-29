@@ -1,0 +1,169 @@
+namespace git_core
+
+pub struct Repo {
+    pub git_dir: str
+    pub work_tree: Option<str>
+    pub is_bare: bool
+}
+
+fn path_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        .Some(st.kind)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+fn resolve_existing_dir(path: str) -> Option<str> needs { std.sys.Fs } {
+    let canonical: Option<str> = try {
+        .Some(std.sys.Fs.resolve(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    match canonical {
+        .Some(resolved) => {
+            if path_kind(resolved) is .Some(.Dir) {
+                .Some(resolved.clone())
+            } else {
+                .None
+            }
+        }
+        .None => {
+            let normalized = std.path.resolve(path) ?? path
+            if path_kind(normalized) is .Some(.Dir) {
+                .Some(normalized.clone())
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+fn repo_config_bare(git_dir: str) -> Option<bool> needs { std.sys.Fs } {
+    let config_path = std.path.join(git_dir, "config")
+    let cfg = try {
+        load_config(config_path)?
+    } catch {
+        ConfigError.Message(_) => return .None
+    }
+    config_bool(cfg, "core.bare")
+}
+
+fn pointer_target(dir: str, dot_git_path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text(dot_git_path)?
+    } catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let line = text.trim()
+    if !line.starts_with("gitdir:") {
+        return .None
+    }
+    let raw = line[7..line.len()].trim()
+    if raw.len() == 0u64 {
+        return .None
+    }
+    let candidate = if std.path.is_abs(raw) { raw.clone() } else { std.path.join(dir, raw) }
+    resolve_existing_dir(candidate)
+}
+
+pub fn discover_repo(cwd: str, git_dir_override: Option<str>, work_tree_override: Option<str>) -> Option<Repo> needs { std.sys.Fs } {
+    match git_dir_override {
+        .Some(raw) => {
+            let candidate = if std.path.is_abs(raw) { raw.clone() } else { std.path.join(cwd, raw) }
+            let git_dir = match resolve_existing_dir(candidate) {
+                .Some(found) => found.clone(),
+                .None => return .None,
+            }
+            let config_bare = repo_config_bare(git_dir)
+            let work_tree: Option<str> = match work_tree_override {
+                .Some(wt) => {
+                    let wt_candidate = if std.path.is_abs(wt) { wt.clone() } else { std.path.join(cwd, wt) }
+                    resolve_existing_dir(wt_candidate)
+                }
+                .None => {
+                    let bare_value = config_bare ?? false
+                    if bare_value {
+                        .None
+                    } else {
+                        resolve_existing_dir(cwd)
+                    }
+                }
+            }
+            let is_bare = match config_bare {
+                .Some(value) => value,
+                .None => match work_tree_override {
+                    .Some(_) => false,
+                    .None => true,
+                },
+            }
+            .Some(Repo { git_dir: git_dir.clone(), work_tree: work_tree.clone(), is_bare: is_bare })
+        }
+        .None => {
+            let dir = cwd.clone()
+            loop {
+                let dot_git = std.path.join(dir, ".git")
+                match path_kind(dot_git) {
+                    .Some(.Dir) => {
+                        let git_dir = resolve_existing_dir(dot_git) ?? dot_git
+                        let config_bare = repo_config_bare(git_dir)
+                        let is_bare = config_bare ?? false
+                        let work_tree: Option<str> = match work_tree_override {
+                            .Some(wt) => {
+                                let wt_candidate = if std.path.is_abs(wt) { wt.clone() } else { std.path.join(cwd, wt) }
+                                resolve_existing_dir(wt_candidate)
+                            }
+                            .None => resolve_existing_dir(dir),
+                        }
+                        return .Some(Repo { git_dir: git_dir.clone(), work_tree: work_tree.clone(), is_bare: is_bare })
+                    }
+                    .Some(.File) => {
+                        let git_dir = match pointer_target(dir, dot_git) {
+                            .Some(found) => found.clone(),
+                            .None => return .None,
+                        }
+                        let config_bare = repo_config_bare(git_dir)
+                        let is_bare = config_bare ?? false
+                        let work_tree: Option<str> = match work_tree_override {
+                            .Some(wt) => {
+                                let wt_candidate = if std.path.is_abs(wt) { wt.clone() } else { std.path.join(cwd, wt) }
+                                resolve_existing_dir(wt_candidate)
+                            }
+                            .None => resolve_existing_dir(dir),
+                        }
+                        return .Some(Repo { git_dir: git_dir.clone(), work_tree: work_tree.clone(), is_bare: is_bare })
+                    }
+                    _ => (),
+                }
+                let objects = std.path.join(dir, "objects")
+                let head = std.path.join(dir, "HEAD")
+                let looks_bare = path_kind(objects) is .Some(.Dir) && path_kind(head) is .Some(.File)
+                if looks_bare {
+                    let git_dir = resolve_existing_dir(dir) ?? dir.clone()
+                    let config_bare = repo_config_bare(git_dir)
+                    let is_bare = config_bare ?? true
+                    let work_tree: Option<str> = match work_tree_override {
+                        .Some(wt) => {
+                            let wt_candidate = if std.path.is_abs(wt) { wt.clone() } else { std.path.join(cwd, wt) }
+                            resolve_existing_dir(wt_candidate)
+                        }
+                        .None => if is_bare { .None } else { resolve_existing_dir(dir) },
+                    }
+                    return .Some(Repo { git_dir: git_dir.clone(), work_tree: work_tree.clone(), is_bare: is_bare })
+                }
+                let parent: Option<str> = try { .Some(std.path.parent(dir)?) } catch { std.NotFound { .. } => .None }
+                match parent {
+                    .Some(p) => {
+                        if p == "" || p == dir {
+                            return .None
+                        }
+                        dir = p
+                    }
+                    .None => return .None,
+                }
+            }
+        }
+    }
+}

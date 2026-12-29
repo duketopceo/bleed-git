@@ -51,9 +51,11 @@ def _exec_dir_bytes(git: str) -> int | None:
 
 def build_context(args: argparse.Namespace) -> Context:
     impl = args.impl
-    binary = args.binary or DEFAULT_BINARY[impl]
-    reference = args.reference_binary or STOCK_GIT
-    server = args.server_binary or (binary if impl == "stock" else reference)
+    binary = str(Path(args.binary or DEFAULT_BINARY[impl]).resolve())
+    reference = str(Path(args.reference_binary or STOCK_GIT).resolve())
+    server = str(Path(args.server_binary).resolve()) if args.server_binary else (
+        binary if impl == "stock" else reference
+    )
     for label, path in (
         ("binary", binary),
         ("server binary", server),

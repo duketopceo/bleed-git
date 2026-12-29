@@ -1,0 +1,197 @@
+namespace git_cli
+
+struct RepoInfoValue {
+    key: str,
+    value: str,
+}
+
+fn repo_info_usage() -> u8 needs { std.sys.Stdio } {
+    write_stderr("usage: git repo info [--format=(lines|nul) | -z] [--all | <key>...]\n   or: git repo info --keys [--format=(lines|nul) | -z]\n   or: git repo structure [--format=(table|lines|nul) | -z]\n\n")
+    129
+}
+
+fn repo_info_option_usage() -> u8 needs { std.sys.Stdio } {
+    write_stderr("usage: git repo info [--format=(lines|nul) | -z] [--all | <key>...]\n   or: git repo info --keys [--format=(lines|nul) | -z]\n\n    --format <format>     output format\n    -z                    synonym for --format=nul\n    --[no-]all            print all keys/values\n    --[no-]keys           show keys\n\n")
+    129
+}
+
+fn repo_relative(cwd: str, target: str) -> str {
+    let rel = relative_path(cwd, target)
+    if rel == "." {
+        return "./"
+    }
+    if rel == ".." || rel.ends_with("/..") {
+        return "${rel}/"
+    }
+    rel
+}
+
+fn repo_is_shallow(git_dir: str) -> bool needs { std.sys.Fs } {
+    let path = std.path.join(git_dir, "shallow")
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+fn repo_object_format(cfg: git_core.Config) -> str {
+    match git_core.config_get(cfg, "extensions.objectformat") {
+        .Some(value) => value.clone(),
+        .None => "sha1",
+    }
+}
+
+fn repo_refs_format(cfg: git_core.Config) -> str {
+    match git_core.config_get(cfg, "extensions.refstorage") {
+        .Some(value) => if value == "reftable" { "reftable" } else { "files" },
+        .None => "files",
+    }
+}
+
+pub fn run_repo(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = opts.command_args.clone()
+    let repo = match open_repo(opts) {
+        .Some(found) => found,
+        .None => {
+            write_stderr("fatal: not a git repository (or any of the parent directories): .git\n")
+            return 128
+        }
+    }
+    let _ = repo
+    if args.len() == 0u64 {
+        write_stderr("error: need a subcommand\n")
+        return repo_info_usage()
+    }
+    let sub = args[0].clone()
+    if sub == "structure" {
+        return run_repo_structure(repo.git_dir, args)
+    }
+    if sub != "info" {
+        write_stderr("error: unknown subcommand: `${sub}'\n")
+        return repo_info_usage()
+    }
+    let format = "lines"
+    let show_keys = false
+    let all = false
+    let requested: Vec<str> = []
+    let end_opts = false
+    let i = 1u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if end_opts {
+            requested.push(arg.clone())
+        } else if arg == "--" {
+            end_opts = true
+        } else if arg == "--all" || arg == "--no-all" {
+            all = arg == "--all"
+        } else if arg == "--keys" || arg == "--no-keys" {
+            show_keys = arg == "--keys"
+        } else if arg == "-z" {
+            format = "nul"
+        } else if arg == "--format" {
+            i = i + 1u64
+            if i >= args.len() {
+                write_stderr("error: option `format' requires a value\n")
+                return 129
+            }
+            let value = args[i].clone()
+            if value == "nul" || value == "lines" || value == "table" {
+                format = value.clone()
+            } else {
+                write_stderr("fatal: invalid format '${value}'\n")
+                return 128
+            }
+        } else if arg.starts_with("--format=") {
+            let value = arg[9..arg.len()].clone()
+            if value == "nul" || value == "lines" || value == "table" {
+                format = value.clone()
+            } else {
+                write_stderr("fatal: invalid format '${value}'\n")
+                return 128
+            }
+        } else if arg.starts_with("--") {
+            write_stderr("error: unknown option `${arg[2..arg.len()].clone()}'\n")
+            return repo_info_option_usage()
+        } else if arg.starts_with("-") && arg.len() > 1u64 {
+            write_stderr("error: unknown switch `${arg[1..2].clone()}'\n")
+            return repo_info_option_usage()
+        } else {
+            requested.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    if show_keys && (all || requested.len() > 0u64) {
+        write_stderr("fatal: --keys cannot be used with a <key> or --all\n")
+        return 128
+    }
+    if show_keys {
+        if format != "lines" && format != "nul" {
+            write_stderr("fatal: --keys can only be used with --format=lines or --format=nul\n")
+            return 128
+        }
+        let sep = if format == "nul" { "\u{0000}" } else { "\n" }
+        for key in [
+            "layout.bare",
+            "layout.shallow",
+            "object.format",
+            "path.commondir.absolute",
+            "path.commondir.relative",
+            "path.gitdir.absolute",
+            "path.gitdir.relative",
+            "references.format",
+        ] {
+            write_stdout("${key}${sep}")
+        }
+        return EXIT_OK
+    }
+    if format != "lines" && format != "nul" {
+        write_stderr("fatal: unsupported output format\n")
+        return 128
+    }
+    if all && requested.len() > 0u64 {
+        write_stderr("fatal: --all and <key> cannot be used together\n")
+        return 128
+    }
+    let cfg = try { load_local_config(repo.git_dir)? } catch { err => return abort_with_config(err) }
+    let cwd = real_cwd(opts)
+    let shallow = repo_is_shallow(repo.git_dir)
+    let values = [
+        RepoInfoValue { key: "layout.bare", value: if repo.is_bare { "true" } else { "false" } },
+        RepoInfoValue { key: "layout.shallow", value: if shallow { "true" } else { "false" } },
+        RepoInfoValue { key: "object.format", value: repo_object_format(cfg) },
+        RepoInfoValue { key: "path.commondir.absolute", value: repo.git_dir.clone() },
+        RepoInfoValue { key: "path.commondir.relative", value: repo_relative(cwd, repo.git_dir) },
+        RepoInfoValue { key: "path.gitdir.absolute", value: repo.git_dir.clone() },
+        RepoInfoValue { key: "path.gitdir.relative", value: repo_relative(cwd, repo.git_dir) },
+        RepoInfoValue { key: "references.format", value: repo_refs_format(cfg) },
+    ]
+    let format_nul = format == "nul"
+    let sep = if format_nul { "\u{0000}" } else { "\n" }
+    let kv_sep = if format_nul { "\n" } else { "=" }
+    if all {
+        for item in values {
+            write_stdout("${item.key}${kv_sep}${item.value}${sep}")
+        }
+        return EXIT_OK
+    }
+    if requested.len() == 0u64 {
+        return EXIT_OK
+    }
+    let missing = false
+    for wanted in requested {
+        let found: Option<RepoInfoValue> = .None
+        for item in values {
+            if item.key == wanted {
+                found = .Some(item.clone())
+            }
+        }
+        match found {
+            .Some(item) => write_stdout("${item.key}${kv_sep}${item.value}${sep}"),
+            .None => {
+                write_stderr("error: key '${wanted}' not found\n")
+                missing = true
+            }
+        }
+    }
+    if missing {
+        return 255
+    }
+    EXIT_OK
+}

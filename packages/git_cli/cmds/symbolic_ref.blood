@@ -1,0 +1,186 @@
+namespace git_cli
+
+struct SymbolicRefOptions {
+    quiet: bool,
+    delete: bool,
+    short: bool,
+    recurse: bool,
+    message: str,
+    args: Vec<str>,
+}
+
+fn symbolic_ref_parse(args: Vec<str>) -> SymbolicRefOptions fails { CliError } {
+    let quiet = false
+    let delete = false
+    let short = false
+    let recurse = true
+    let message = ""
+    let rest: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "-q" || arg == "--quiet" {
+            quiet = true
+        } else if arg == "-d" || arg == "--delete" {
+            delete = true
+        } else if arg == "--short" {
+            short = true
+        } else if arg == "--recurse" {
+            recurse = true
+        } else if arg == "--no-recurse" {
+            recurse = false
+        } else if arg == "-m" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `m' requires a value\n")
+            }
+            message = args[i].clone()
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `$arg'\nusage: git symbolic-ref [<options>] <name> [<ref>]\n")
+        } else {
+            rest.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    SymbolicRefOptions { quiet: quiet, delete: delete, short: short, recurse: recurse, message: message, args: rest }
+}
+
+fn symbolic_ref_short(name: str) -> str {
+    if name.starts_with("refs/heads/") {
+        return name[11..name.len()].clone()
+    }
+    if name.starts_with("refs/tags/") {
+        return name[10..name.len()].clone()
+    }
+    if name.starts_with("refs/remotes/") {
+        return name[13..name.len()].clone()
+    }
+    if name.starts_with("refs/") {
+        return name[5..name.len()].clone()
+    }
+    name.clone()
+}
+
+pub fn run_symbolic_ref(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let parsed = try { symbolic_ref_parse(opts.command_args)? } catch { err => {
+        report_error(err)
+        return exit_code(err)
+    } }
+    let repo = match open_repo(opts) {
+        .Some(found) => found,
+        .None => {
+            write_stderr("fatal: not a git repository (or any of the parent directories): .git\n")
+            return 128
+        }
+    }
+    if parsed.delete {
+        if parsed.args.len() != 1u64 {
+            report_error(.CommandUsage("usage: git symbolic-ref [<options>] <name> [<ref>]\n"))
+            return 129
+        }
+        let name = parsed.args[0].clone()
+        if name == "HEAD" {
+            write_stderr("fatal: deleting 'HEAD' is not allowed\n")
+            return 128
+        }
+        let ident = committer_ident(opts, .Some(repo.clone()))
+        let head_log_enabled = update_ref_log_enabled(opts, repo, "HEAD", false)
+        try {
+            git_core.delete_symbolic_ref(repo.git_dir, git_core.SymbolicRefDelete { name: name.clone(), ident: ident.clone(), message: parsed.message.clone(), head_log_enabled: head_log_enabled })?
+        } catch {
+            git_core.RefUpdateError.Message(text) => {
+                write_stderr("fatal: ${text}\n")
+                return 128
+            }
+            git_core.RefUpdateError.Locked(_, _, _) => {
+                write_stderr("fatal: could not delete '${name}'\n")
+                return 128
+            }
+        }
+        return EXIT_OK
+    }
+    if parsed.args.len() == 1u64 {
+        let name = parsed.args[0].clone()
+        let mut_target: Option<str> = try { git_core.read_symbolic_ref(repo.git_dir, name)? } catch { git_core.GitError.Message(_) => .None }
+        let target = mut_target
+        match target {
+            .Some(value) => {
+                let final_target = if parsed.recurse {
+                    let current = value.clone()
+                    let resolved = value.clone()
+                    let depth = 0u64
+                    let done = false
+                    while !done && depth <= 16u64 {
+                        let next: Option<str> = try { git_core.read_symbolic_ref(repo.git_dir, current)? } catch { git_core.GitError.Message(_) => .None }
+                        match next {
+                            .Some(found) => {
+                                resolved = found.clone()
+                                current = found.clone()
+                                depth = depth + 1u64
+                            }
+                            .None => {
+                                done = true
+                            }
+                        }
+                    }
+                    resolved
+                } else {
+                    value.clone()
+                }
+                if parsed.short {
+                    write_stdout("${symbolic_ref_short(final_target)}\n")
+                } else {
+                    write_stdout("${final_target}\n")
+                }
+                EXIT_OK
+            }
+            .None => {
+                if parsed.quiet {
+                    return 1
+                }
+                write_stderr("fatal: ref ${name} is not a symbolic ref\n")
+                128
+            }
+        }
+    } else if parsed.args.len() == 2u64 {
+        let name = parsed.args[0].clone()
+        let target = parsed.args[1].clone()
+        if name != "HEAD" && !git_core.is_valid_refname(name) {
+            write_stderr("error: refusing to update ref with bad name '${name}'\n")
+            return 1
+        }
+        if name == "HEAD" {
+            if !target.starts_with("refs/") {
+                write_stderr("fatal: Refusing to point HEAD outside of refs/\n")
+                return 128
+            }
+            if !git_core.is_valid_refname(target) {
+                write_stderr("fatal: Refusing to set '${name}' to invalid ref '${target}'\n")
+                return 128
+            }
+        } else if !git_core.is_valid_refname_opts(target, git_core.RefNameOptions { allow_onelevel: true, refspec_pattern: false }) {
+            write_stderr("fatal: Refusing to set '${name}' to invalid ref '${target}'\n")
+            return 128
+        }
+        let ident = committer_ident(opts, .Some(repo.clone()))
+        let log_enabled = update_ref_log_enabled(opts, repo, name, false)
+        try {
+            git_core.set_symbolic_ref(repo.git_dir, git_core.SymbolicRefUpdate { name: name.clone(), target: target.clone(), ident: ident.clone(), message: parsed.message.clone(), log_enabled: log_enabled })?
+        } catch {
+            err => match err {
+                git_core.RefUpdateError.Message(text) => {
+                    write_stderr("fatal: ${text}\n")
+                    return 128
+                }
+                git_core.RefUpdateError.Locked(_n, _t, busy) => {
+                    write_stderr("error: cannot lock ref '${name}': Unable to create '${busy}': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale\n")
+                    return 1
+                }
+            }
+        }
+        EXIT_OK
+    } else {
+        report_error(.CommandUsage("usage: git symbolic-ref [<options>] <name> [<ref>]\n"))
+        129
+    }
+}

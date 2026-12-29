@@ -1,0 +1,73 @@
+namespace git_cli
+
+fn check_ref_usage() -> u8 needs { std.sys.Stdio } {
+    write_stderr("usage: git check-ref-format [--normalize] [<options>] <refname>\n   or: git check-ref-format --branch <branchname-shorthand>\n")
+    129
+}
+
+pub fn run_check_ref_format(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
+    let args = opts.command_args.clone()
+    let branch_mode = false
+    let normalize = false
+    let allow_onelevel = false
+    let refspec_pattern = false
+    let positional: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--branch" {
+            if branch_mode || normalize || allow_onelevel || refspec_pattern {
+                return check_ref_usage()
+            }
+            branch_mode = true
+            i = i + 1u64
+            if i >= args.len() {
+                return check_ref_usage()
+            }
+            positional.push(args[i].clone())
+            i = i + 1u64
+            continue
+        } else if arg == "--normalize" {
+            if branch_mode { return check_ref_usage() }
+            normalize = true
+        } else if arg == "--allow-onelevel" {
+            if branch_mode { return check_ref_usage() }
+            allow_onelevel = true
+        } else if arg == "--refspec-pattern" {
+            if branch_mode { return check_ref_usage() }
+            refspec_pattern = true
+        } else if arg == "--" {
+            if branch_mode { return check_ref_usage() }
+            i = i + 1u64
+            while i < args.len() {
+                positional.push(args[i].clone())
+                i = i + 1u64
+            }
+            continue
+        } else if arg.starts_with("-") {
+            return check_ref_usage()
+        } else {
+            positional.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    if positional.len() != 1u64 {
+        return check_ref_usage()
+    }
+    let name = positional[0].clone()
+    if branch_mode {
+        if !git_core.is_valid_branch_name(name) {
+            write_stderr("fatal: '${name}' is not a valid branch name\n")
+            return 128
+        }
+        write_stdout("${name}\n")
+        return EXIT_OK
+    }
+    if !git_core.is_valid_refname_opts(name, git_core.RefNameOptions { allow_onelevel: allow_onelevel, refspec_pattern: refspec_pattern }) {
+        return 1
+    }
+    if normalize {
+        write_stdout("${name}\n")
+    }
+    EXIT_OK
+}

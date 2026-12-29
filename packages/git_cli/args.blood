@@ -129,7 +129,7 @@ pub fn parse_global(args: Vec<str>, initial_cwd: str) -> GlobalOptions needs { s
     }
 }
 
-priv fn config_value(opts: GlobalOptions, name: str) -> Option<str> {
+pub fn config_value(opts: GlobalOptions, name: str) -> Option<str> {
     let i = opts.config_overrides.len()
     while i > 0 {
         i = i - 1

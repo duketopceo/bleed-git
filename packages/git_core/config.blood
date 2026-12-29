@@ -1,0 +1,686 @@
+namespace git_core
+
+pub struct ConfigEntry {
+    pub key: str
+    pub value: str
+    pub display_name: str
+}
+
+pub struct Config {
+    pub entries: Vec<ConfigEntry>
+}
+
+pub enum ConfigError {
+    Message(str)
+}
+
+pub fn empty_config() -> Config {
+    Config { entries: [] }
+}
+
+pub fn parse_config(text: str) -> Config fails { ConfigError } {
+    let entries: Vec<ConfigEntry> = []
+    let section = ""
+    let subsection: Option<str> = .None
+    let lines = std.text.lines(text)
+    let i = 0u64
+    while i < lines.len() {
+        let raw = lines[i]
+        let stripped = strip_config_comment(raw)
+        let line = stripped.trim()
+        if line.len() == 0u64 {
+            i = i + 1u64
+            continue
+        }
+        if line.starts_with("[") {
+            let header = parse_config_section(line)?
+            section = header.0
+            subsection = header.1
+            i = i + 1u64
+            continue
+        }
+        if section.len() == 0u64 {
+            fail .Message("config line outside section")
+        }
+        let eq = std.text.find(line, "=") ?? 0u64
+        let has_eq = std.text.find_sub_in(line, 0u64, line.len(), "=") is .Some(_)
+        let name_raw = if has_eq { line[0..eq].trim() } else { line.clone() }
+        let value_raw = if has_eq { line[eq + 1u64..line.len()] } else { "true" }
+        let name = std.text.ascii_lower_str(name_raw.trim())
+        if name.len() == 0u64 || !is_config_name(name) {
+            fail .Message("invalid config key '$name_raw'")
+        }
+        let key = match subsection {
+            .Some(sub) => "${section}.${sub}.${name}",
+            .None => "${section}.${name}",
+        }
+        let value = parse_config_value(value_raw)?
+        entries.push(ConfigEntry { key: key, value: value, display_name: name_raw.trim().clone() })
+        i = i + 1u64
+    }
+    Config { entries: entries }
+}
+
+pub fn load_config(path: str) -> Config needs { std.sys.Fs } fails { ConfigError } {
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return empty_config()
+    }
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => fail .Message("could not read config '$path'")
+        std.Malformed { .. } => fail .Message("invalid UTF-8 in config '$path'")
+    }
+    let parsed = parse_config(text)?
+    parsed
+}
+
+pub fn canonical_config_key(raw: str) -> Option<str> {
+    let trimmed = raw.trim()
+    let first = std.text.find_sub_in(trimmed, 0u64, trimmed.len(), ".")
+    match first {
+        .None => .None,
+        .Some(dot) => {
+            let section_raw = std.text.ascii_lower_str(trimmed[0..dot].clone())
+            if section_raw.len() == 0u64 {
+                return .None
+            }
+            let rest = trimmed[dot + 1u64..trimmed.len()].clone()
+            let last = last_dot_position(rest)
+            match last {
+                .Some(pos) => {
+                    let sub = rest[0..pos]
+                    let name = std.text.ascii_lower_str(rest[pos + 1u64..rest.len()].clone())
+                    if name.len() == 0u64 {
+                        return .None
+                    }
+                    .Some("${section_raw}.${sub}.${name}")
+                }
+                .None => {
+                    let name = std.text.ascii_lower_str(rest)
+                    if name.len() == 0u64 {
+                        return .None
+                    }
+                    .Some("${section_raw}.${name}")
+                }
+            }
+        }
+    }
+}
+
+pub fn config_get_all(cfg: Config, key: str) -> Vec<str> {
+    let canonical = canonical_config_key(key) ?? key.trim()
+    let found: Vec<str> = []
+    for entry in cfg.entries {
+        if entry.key == canonical {
+            found.push(entry.value.clone())
+        }
+    }
+    found
+}
+
+pub fn config_get(cfg: Config, key: str) -> Option<str> {
+    let values = config_get_all(cfg, key)
+    if values.is_empty() {
+        return .None
+    }
+    .Some(values[values.len() - 1u64].clone())
+}
+
+priv fn config_display_name(raw_key: str) -> str {
+    let trimmed = raw_key.trim()
+    let last = 0u64
+    let i = 0u64
+    while i < trimmed.len() {
+        if trimmed.byte(i) == 46u8 {
+            last = i + 1u64
+        }
+        i = i + 1u64
+    }
+    if last >= trimmed.len() {
+        return trimmed.clone()
+    }
+    trimmed[last..trimmed.len()].clone()
+}
+
+fn option_text_equal(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => x == y,
+            .None => false,
+        },
+        .None => b is .None,
+    }
+}
+
+fn config_section_insert_index(entries: Vec<ConfigEntry>, section: str, sub: Option<str>) -> u64 {
+    let index = entries.len()
+    let i = 0u64
+    while i < entries.len() {
+        let parts = split_config_key(entries[i].key)
+        if parts.0 == section && option_text_equal(parts.1, sub) {
+            index = i + 1u64
+        }
+        i = i + 1u64
+    }
+    index
+}
+
+fn config_insert_at(cfg: Config, index: u64, item: ConfigEntry) -> Vec<ConfigEntry> {
+    let out: Vec<ConfigEntry> = []
+    let i = 0u64
+    while i < cfg.entries.len() {
+        if i == index {
+            out.push(item.clone())
+        }
+        out.push(cfg.entries[i].clone())
+        i = i + 1u64
+    }
+    if index >= cfg.entries.len() {
+        out.push(item.clone())
+    }
+    out
+}
+
+pub fn config_set(mut cfg: Config, key: str, value: str) -> bool {
+    let canonical = match canonical_config_key(key) {
+        .Some(k) => k,
+        .None => return false,
+    }
+    let parts = split_config_key(canonical)
+    let replaced: Vec<ConfigEntry> = []
+    let found = false
+    for entry in cfg.entries.clone() {
+        if entry.key == canonical {
+            if !found {
+                replaced.push(ConfigEntry { key: entry.key.clone(), value: value.clone(), display_name: entry.display_name.clone() })
+                found = true
+            }
+        } else {
+            replaced.push(entry.clone())
+        }
+    }
+    if found {
+        cfg.entries = replaced
+        return true
+    }
+    let index = config_section_insert_index(replaced, parts.0, parts.1)
+    let item = ConfigEntry { key: canonical.clone(), value: value.clone(), display_name: config_display_name(key) }
+    cfg.entries = config_insert_at(Config { entries: replaced.clone() }, index, item)
+    true
+}
+
+pub fn config_add(mut cfg: Config, key: str, value: str) -> bool {
+    let canonical = match canonical_config_key(key) {
+        .Some(k) => k,
+        .None => return false,
+    }
+    let parts = split_config_key(canonical)
+    let index = config_section_insert_index(cfg.entries, parts.0, parts.1)
+    let item = ConfigEntry { key: canonical.clone(), value: value.clone(), display_name: config_display_name(key) }
+    cfg.entries = config_insert_at(cfg, index, item)
+    true
+}
+
+pub fn config_count(cfg: Config, key: str) -> u64 {
+    let canonical = canonical_config_key(key) ?? key.trim()
+    let count = 0u64
+    for entry in cfg.entries {
+        if entry.key == canonical {
+            count = count + 1u64
+        }
+    }
+    count
+}
+
+pub fn config_unset(mut cfg: Config, key: str) -> bool {
+    let canonical = canonical_config_key(key) ?? key.trim()
+    let kept: Vec<ConfigEntry> = []
+    let removed = false
+    for entry in cfg.entries {
+        if entry.key == canonical {
+            removed = true
+        } else {
+            kept.push(entry.clone())
+        }
+    }
+    cfg.entries = kept
+    removed
+}
+
+pub fn config_unset_all(mut cfg: Config, key: str) -> bool {
+    config_unset(mut cfg, key)
+}
+
+pub fn format_config(cfg: Config) -> str {
+    let out = std.bytes.Bytes.new()
+    let current_section = ""
+    let current_sub: Option<str> = .None
+    for entry in cfg.entries {
+        let parts = split_config_key(entry.key)
+        let section = parts.0
+        let sub = parts.1
+        let name = parts.2
+        let changed = section != current_section || option_text_differs(current_sub, sub)
+        if changed {
+            if sub is .Some(label) {
+                let escaped = escape_config_subsection(label)
+                out.push_str("[${section} \"${escaped}\"]\n")
+            } else {
+                out.push_str("[${section}]\n")
+            }
+            current_section = section.clone()
+            current_sub = sub.clone()
+        }
+        let value = format_config_value(entry.value)
+        let shown = if entry.display_name.len() > 0u64 { entry.display_name.clone() } else { name.clone() }
+        out.push_str("\t${shown} = ${value}\n")
+    }
+    out.into_str() ?? ""
+}
+
+pub fn format_config_checked(cfg: Config) -> str fails { ConfigError } {
+    let out = std.bytes.Bytes.new()
+    let current_section = ""
+    let current_sub: Option<str> = .None
+    for entry in cfg.entries {
+        let parts = split_config_key(entry.key)
+        let section = parts.0
+        let sub = parts.1
+        let name = parts.2
+        let changed = section != current_section || option_text_differs(current_sub, sub)
+        if changed {
+            if sub is .Some(label) {
+                let escaped = escape_config_subsection(label)
+                out.push_str("[${section} \"${escaped}\"]\n")
+            } else {
+                out.push_str("[${section}]\n")
+            }
+            current_section = section.clone()
+            current_sub = sub.clone()
+        }
+        let value = format_config_value(entry.value)
+        let shown = if entry.display_name.len() > 0u64 { entry.display_name.clone() } else { name.clone() }
+        out.push_str("\t${shown} = ${value}\n")
+    }
+    try {
+        out.into_str()?
+    } catch {
+        std.Malformed { .. } => fail .Message("config output is not UTF-8")
+    }
+}
+
+pub fn parse_bool(value: str) -> Option<bool> {
+    let v = value.trim()
+    if v.len() == 0u64 {
+        return .Some(false)
+    }
+    let lower = std.text.ascii_lower_str(v)
+    if lower == "true" || lower == "yes" || lower == "on" {
+        return .Some(true)
+    }
+    if lower == "false" || lower == "no" || lower == "off" {
+        return .Some(false)
+    }
+    let n = parse_config_int(v)
+    match n {
+        .Some(num) => .Some(num != 0)
+        .None => .None,
+    }
+}
+
+pub fn parse_config_int(value: str) -> Option<i64> {
+    let v = value.trim()
+    if v.len() == 0u64 {
+        return .None
+    }
+    let bytes = std.bytes.of_str(v)
+    let at = 0u64
+    let negative = bytes[0] == 45u8
+    if negative || bytes[0] == 43u8 {
+        at = 1u64
+    }
+    if at >= bytes.len() {
+        return .None
+    }
+    let base = 10u64
+    if at + 1u64 < bytes.len() && bytes[at] == 48u8 {
+        let marker = std.text.ascii_lower(bytes[at + 1u64])
+        if marker == 120u8 {
+            base = 16u64
+            at = at + 2u64
+        } else if bytes[at + 1u64] >= 48u8 && bytes[at + 1u64] <= 55u8 {
+            base = 8u64
+            at = at + 1u64
+        }
+    }
+    if at >= bytes.len() {
+        return .None
+    }
+    let total = 0u64
+    while at < bytes.len() {
+        let c = bytes[at]
+        if c == 107u8 || c == 109u8 || c == 103u8 {
+            break
+        }
+        let digit = if c >= 48u8 && c <= 57u8 {
+            c - 48u8
+        } else if c >= 97u8 && c <= 102u8 {
+            c - 97u8 + 10u8
+        } else if c >= 65u8 && c <= 70u8 {
+            c - 65u8 + 10u8
+        } else {
+            return .None
+        }
+        if digit.to_u64() >= base {
+            return .None
+        }
+        total = total * base + digit.to_u64()
+        if total > 9223372036854775807u64 {
+            return .None
+        }
+        at = at + 1u64
+    }
+    let factor = 1u64
+    if at < bytes.len() {
+        let unit = std.text.ascii_lower(bytes[at])
+        if unit == 107u8 {
+            factor = 1024u64
+        } else if unit == 109u8 {
+            factor = 1048576u64
+        } else if unit == 103u8 {
+            factor = 1073741824u64
+        } else {
+            return .None
+        }
+        at = at + 1u64
+        if at != bytes.len() {
+            return .None
+        }
+        if total > 9223372036854775807u64 / factor {
+            return .None
+        }
+        total = total * factor
+    }
+    if negative {
+        .Some(-(total.to_i64()))
+    } else {
+        .Some(total.to_i64())
+    }
+}
+
+pub fn config_bool(cfg: Config, key: str) -> Option<bool> {
+    let raw = config_get(cfg, key) ?? return .None
+    parse_bool(raw)
+}
+
+fn option_text_differs(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => x != y,
+            .None => true,
+        },
+        .None => b is .Some(_),
+    }
+}
+
+fn split_config_key(key: str) -> (str, Option<str>, str) {
+    let first = std.text.find_sub_in(key, 0u64, key.len(), ".")
+    let dot = first ?? key.len()
+    let section = key[0..dot]
+    let rest = if dot < key.len() { key[dot + 1u64..key.len()] } else { "" }
+    let last = last_dot_position(rest)
+    match last {
+        .Some(pos) => (section.clone(), .Some(rest[0..pos].clone()), rest[pos + 1u64..rest.len()].clone()),
+        .None => (section.clone(), .None, rest.clone()),
+    }
+}
+
+fn last_dot_position(s: str) -> Option<u64> {
+    let at = 0u64
+    let found: Option<u64> = .None
+    loop {
+        let next = std.text.find_sub_in(s, at, s.len(), ".")
+        match next {
+            .Some(pos) => {
+                found = .Some(pos)
+                at = pos + 1u64
+            }
+            .None => break,
+        }
+    }
+    found
+}
+
+fn strip_config_comment(line: str) -> str {
+    let bytes = std.bytes.of_str(line)
+    let in_quote = false
+    let escaped = false
+    let i = 0u64
+    while i < bytes.len() {
+        let c = bytes[i]
+        if escaped {
+            escaped = false
+        } else if in_quote && c == 92u8 {
+            escaped = true
+        } else if c == 34u8 {
+            in_quote = !in_quote
+        } else if !in_quote && (c == 35u8 || c == 59u8) {
+            return line[0..i].clone()
+        }
+        i = i + 1u64
+    }
+    line.clone()
+}
+
+fn parse_config_section(line: str) -> (str, Option<str>) fails { ConfigError } {
+    if !line.ends_with("]") {
+        fail .Message("malformed config section")
+    }
+    let inside = line[1..line.len() - 1u64].trim()
+    if inside.len() == 0u64 {
+        fail .Message("empty config section")
+    }
+    let quote_pos = std.text.find_sub_in(inside, 0u64, inside.len(), "\"")
+    match quote_pos {
+        .Some(pos) => {
+            let section_token = inside[0..pos].trim()
+            let section = std.text.ascii_lower_str(section_token)
+            if !is_config_section(section) {
+                fail .Message("invalid config section")
+            }
+            let rest = inside[pos..inside.len()].trim()
+            if !rest.ends_with("\"") || rest.len() < 2u64 {
+                fail .Message("unterminated config subsection")
+            }
+            let raw_sub = rest[1..rest.len() - 1u64]
+            let sub = unescape_config_subsection(raw_sub)?
+            (section, .Some(sub))
+        }
+        .None => {
+            let dot = std.text.find_sub_in(inside, 0u64, inside.len(), ".")
+            match dot {
+                .Some(pos) => {
+                    let section = std.text.ascii_lower_str(inside[0..pos].clone())
+                    let sub = inside[pos + 1u64..inside.len()]
+                    if !is_config_section(section) || sub.len() == 0u64 {
+                        fail .Message("invalid config section")
+                    }
+                    (section, .Some(sub.clone()))
+                }
+                .None => {
+                    let section = std.text.ascii_lower_str(inside)
+                    if !is_config_section(section) {
+                        fail .Message("invalid config section")
+                    }
+                    (section, .None)
+                }
+            }
+        }
+    }
+}
+
+fn parse_config_value(raw: str) -> str fails { ConfigError } {
+    let s = raw.trim()
+    let out = std.bytes.Bytes.new()
+    let in_quote = false
+    let i = 0u64
+    let bytes = std.bytes.of_str(s)
+    while i < bytes.len() {
+        let c = bytes[i]
+        if c == 34u8 {
+            in_quote = !in_quote
+            i = i + 1u64
+            continue
+        }
+        if c == 92u8 {
+            if i + 1u64 >= bytes.len() {
+                fail .Message("trailing backslash in config value")
+            }
+            let next = bytes[i + 1u64]
+            if next == 110u8 {
+                out.push_byte(10u8)
+            } else if next == 116u8 {
+                out.push_byte(9u8)
+            } else if next == 98u8 {
+                out.push_byte(8u8)
+            } else if next == 114u8 {
+                out.push_byte(13u8)
+            } else if next == 92u8 || next == 34u8 {
+                out.push_byte(next)
+            } else {
+                fail .Message("invalid escape in config value")
+            }
+            i = i + 2u64
+            continue
+        }
+        if !in_quote && (c == 32u8 || c == 9u8) {
+            let has_more = i + 1u64 < bytes.len()
+            if has_more {
+                out.push_byte(c)
+            }
+        } else {
+            out.push_byte(c)
+        }
+        i = i + 1u64
+    }
+    if in_quote {
+        fail .Message("unterminated quote in config value")
+    }
+    out.into_str() ?? ""
+}
+
+fn escape_config_subsection(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(s)
+    for c in bytes {
+        if c == 92u8 || c == 34u8 {
+            out.push_byte(92u8)
+        }
+        out.push_byte(c)
+    }
+    out.into_str() ?? ""
+}
+
+fn unescape_config_subsection(s: str) -> str fails { ConfigError } {
+    let out = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(s)
+    let i = 0u64
+    while i < bytes.len() {
+        let c = bytes[i]
+        if c == 92u8 {
+            if i + 1u64 >= bytes.len() {
+                fail .Message("trailing escape in config subsection")
+            }
+            let next = bytes[i + 1u64]
+            if next == 110u8 {
+                out.push_byte(10u8)
+            } else if next == 116u8 {
+                out.push_byte(9u8)
+            } else if next == 98u8 {
+                out.push_byte(8u8)
+            } else if next == 114u8 {
+                out.push_byte(13u8)
+            } else if next == 92u8 || next == 34u8 {
+                out.push_byte(next)
+            } else {
+                fail .Message("invalid escape in config subsection")
+            }
+            i = i + 2u64
+        } else {
+            out.push_byte(c)
+            i = i + 1u64
+        }
+    }
+    out.into_str() ?? ""
+}
+
+fn format_config_value(value: str) -> str {
+    let bytes = std.bytes.of_str(value)
+    let needs_quote = value.len() > 0u64 && (value.starts_with(" ") || value.ends_with(" ") ||
+        value.contains("#") || value.contains(";") || value.contains("\r"))
+    let out = std.bytes.Bytes.new()
+    if needs_quote {
+        out.push_byte(34u8)
+    }
+    let i = 0u64
+    while i < bytes.len() {
+        let c = bytes[i]
+        if c == 10u8 {
+            out.push_byte(92u8)
+            out.push_byte(110u8)
+        } else if c == 9u8 {
+            out.push_byte(92u8)
+            out.push_byte(116u8)
+        } else if c == 8u8 {
+            out.push_byte(92u8)
+            out.push_byte(98u8)
+        } else if c == 13u8 {
+            out.push_byte(92u8)
+            out.push_byte(114u8)
+        } else if c == 92u8 || c == 34u8 {
+            out.push_byte(92u8)
+            out.push_byte(c)
+        } else {
+            out.push_byte(c)
+        }
+        i = i + 1u64
+    }
+    if needs_quote {
+        out.push_byte(34u8)
+    }
+    out.into_str() ?? ""
+}
+
+priv fn is_config_name(s: str) -> bool {
+    if s.len() == 0u64 {
+        return false
+    }
+    let bytes = std.bytes.of_str(s)
+    if !((bytes[0] >= 97u8 && bytes[0] <= 122u8) || (bytes[0] >= 65u8 && bytes[0] <= 90u8)) {
+        return false
+    }
+    for c in bytes {
+        let ok = (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) ||
+            (c >= 48u8 && c <= 57u8) || c == 45u8
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_config_section(s: str) -> bool {
+    if s.len() == 0u64 {
+        return false
+    }
+    let bytes = std.bytes.of_str(s)
+    for c in bytes {
+        let ok = (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 45u8 || c == 46u8
+        if !ok {
+            return false
+        }
+    }
+    true
+}

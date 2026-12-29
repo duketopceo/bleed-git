@@ -1,0 +1,78 @@
+namespace git_core
+
+pub enum LockError {
+    Busy(str)
+    Io(str)
+}
+
+pub fn lock_target_path(target: str) -> str {
+    "${target}.lock"
+}
+
+pub fn lock_create(target: str) -> std.os.Fd needs { std.sys.Fs } fails { LockError } {
+    let lock_path = lock_target_path(target)
+    let already = try { std.sys.Fs.exists(lock_path)? } catch { std.sys.IoError { .. } => false }
+    if already {
+        fail .Busy(lock_path.clone())
+    }
+    try {
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(lock_path), .ReadWriteCreateNew, 438u32)?
+    } catch {
+        std.sys.IoError { .. } => {
+            let raced = try { std.sys.Fs.exists(lock_path)? } catch { std.sys.IoError { .. } => false }
+            if raced {
+                fail .Busy(lock_path)
+            }
+            fail .Io(lock_path)
+        }
+    }
+}
+
+pub fn lock_write(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Fs } fails { LockError } {
+    try {
+        std.sys.Fs.write_all(fd, bytes)?
+        std.sys.Fs.sync(fd, .Ordered)?
+    } catch {
+        std.sys.IoError { .. } => fail .Io("lock")
+    }
+}
+
+pub fn lock_commit(lock_path: str, target: str, move fd: std.os.Fd) needs { std.sys.Fs } fails { LockError } {
+    std.sys.Fs.close_quiet(move fd)
+    try {
+        std.sys.Fs.rename(lock_path, target)?
+    } catch {
+        std.sys.IoError { .. } => {
+            let _ = try { std.sys.Fs.remove(lock_path)?; true } catch { std.sys.IoError { .. } => false }
+            fail .Io(target.clone())
+        }
+    }
+    let dir = std.path.parent(target) ?? ""
+    if dir.len() > 0u64 {
+        let _ = try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?; true } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+pub fn lock_abort(lock_path: str, move fd: std.os.Fd) needs { std.sys.Fs } {
+    std.sys.Fs.close_quiet(move fd)
+    let _ = try { std.sys.Fs.remove(lock_path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn write_locked(target: str, bytes: [u8]) needs { std.sys.Fs } fails { LockError } {
+    let lock_path = lock_target_path(target)
+    let fd = lock_create(target)?
+    try {
+        lock_write(fd, bytes)?
+    } catch {
+        LockError.Busy(p) => {
+            lock_abort(lock_path, move fd)
+            fail .Busy(p)
+        }
+        LockError.Io(p) => {
+            lock_abort(lock_path, move fd)
+            fail .Io(p)
+        }
+    }
+    let committed = lock_commit(lock_path, target, move fd)?
+    committed
+}

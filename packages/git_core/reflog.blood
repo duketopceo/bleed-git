@@ -1,0 +1,64 @@
+namespace git_core
+
+pub const ZERO_OID: str = "0000000000000000000000000000000000000000"
+
+pub fn reflog_path(git_dir: str, refname: str) -> str {
+    if refname == "HEAD" {
+        return std.path.join(std.path.join(git_dir, "logs"), "HEAD")
+    }
+    std.path.join(std.path.join(git_dir, "logs"), refname)
+}
+
+pub struct ReflogEntry {
+    pub old_oid: str,
+    pub new_oid: str,
+    pub ident: str,
+    pub message: str,
+}
+
+pub fn format_reflog_line(entry: ReflogEntry) -> str {
+    let old_oid = entry.old_oid
+    let new_oid = entry.new_oid
+    let ident = entry.ident
+    let clean = std.text.replace(std.text.replace(entry.message, "\n", " "), "\r", " ")
+    if clean.len() == 0u64 {
+        "${old_oid} ${new_oid} ${ident}\n"
+    } else {
+        "${old_oid} ${new_oid} ${ident}\t${clean}\n"
+    }
+}
+
+pub fn append_reflog(git_dir: str, refname: str, entry: ReflogEntry) needs { std.sys.Fs } fails { GitError } {
+    let path = reflog_path(git_dir, refname)
+    let parent = std.path.parent(path) ?? ""
+    if parent.len() > 0u64 {
+        fs_make_dir_all(parent)?
+    }
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    let existing = if exists {
+        try {
+            std.sys.Fs.read_text(path)?
+        } catch {
+            std.sys.IoError { .. } => fail .Message("could not read reflog '$path'")
+            std.Malformed { .. } => fail .Message("invalid UTF-8 in reflog '$path'")
+        }
+    } else {
+        ""
+    }
+    let line = format_reflog_line(entry)
+    let bytes = std.bytes.of_str("${existing}${line}")
+    try {
+        write_locked(path, bytes)?
+    } catch {
+        LockError.Busy(lock_path) => fail .Message("Unable to create '${lock_path}': File exists.")
+        LockError.Io(io_path) => fail .Message("could not write reflog '${io_path}'")
+    }
+}
+
+pub fn remove_reflog_file(git_dir: str, refname: str) needs { std.sys.Fs } {
+    let path = reflog_path(git_dir, refname)
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if exists {
+        let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}

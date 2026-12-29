@@ -1,0 +1,286 @@
+namespace git_cli
+
+priv fn repo_cli_args(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+priv fn repo_cli_hash(text: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+    std.sys.Stdio.Capture.feed_text(text)
+    let code = run_in(repo_cli_args(["-C", "/repo", "hash-object", "-w", "--stdin"]), "/work")
+    assert code == 0
+    let out = std.sys.Stdio.Capture.stdout_text()?
+    out.trim().clone()
+}
+
+test "init CLI layouts honor quiet bare branch and shared" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        assert run_in(repo_cli_args(["init", "-q", "-b", "main", "repo"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert std.sys.Fs.read_text("/work/repo/.git/HEAD")? == "ref: refs/heads/main\n"
+        assert std.sys.Fs.exists("/work/repo/.git/objects/pack")?
+        assert std.sys.Fs.exists("/work/repo/.git/refs/tags")?
+        assert std.sys.Fs.exists("/work/repo/.git/hooks")?
+        assert std.sys.Fs.exists("/work/repo/.git/info")?
+
+        assert run_in(repo_cli_args(["init", "-q", "--bare", "-b", "trunk", "bare.git"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Fs.read_text("/work/bare.git/HEAD")? == "ref: refs/heads/trunk\n"
+        assert std.sys.Fs.read_text("/work/bare.git/config")?.contains("bare = true")
+
+        assert run_in(repo_cli_args(["init", "-q", "--shared=all", "-b", "main", "shared"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        let cfg = std.sys.Fs.read_text("/work/shared/.git/config")?
+        assert cfg.contains("sharedrepository = 2")
+        assert cfg.contains("[receive]")
+        assert cfg.contains("denyNonFastforwards = true")
+
+        assert run_in(repo_cli_args(["init", "-q", "defaulted"]), "/work") == 0
+        assert std.sys.Fs.read_text("/work/defaulted/.git/HEAD")? == "ref: refs/heads/master\n"
+
+        assert run_in(repo_cli_args(["init-db", "-q", "alias"]), "/work") == 0
+        assert std.sys.Fs.read_text("/work/alias/.git/HEAD")? == "ref: refs/heads/master\n"
+    }
+}
+
+test "default branch env override and invalid name error match stock" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        assert run_in(repo_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Env.Test.set("GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME", "trunk")
+        assert run_in(repo_cli_args(["init", "-q", "/work/envdefault"]), "/work") == 0
+        assert std.sys.Fs.read_text("/work/envdefault/.git/HEAD")? == "ref: refs/heads/trunk\n"
+        assert run_in(repo_cli_args(["-C", "/repo", "var", "GIT_DEFAULT_BRANCH"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "trunk\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Env.Test.set("GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME", "bad..name")
+        assert run_in(repo_cli_args(["init", "-q", "/work/badenv"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "fatal: invalid branch name: init.defaultBranch = bad..name\n"
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_in(repo_cli_args(["-C", "/repo", "var", "GIT_DEFAULT_BRANCH"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "fatal: invalid branch name: init.defaultBranch = bad..name\n"
+    }
+}
+
+test "config CLI parses writes types paths lists and multiple-value errors" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        assert run_in(repo_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        std.sys.Env.Test.set("HOME", "/home/tester")
+
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--type=bool", "flag.one", "yes"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Fs.read_text("/repo/.git/config")?.contains("[flag]\n\tone = true")
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--type=bool", "flag.one"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "true\n"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--type=int", "size.one", "1k"]), "/work") == 0
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--int", "size.one"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "1024\n"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--type=path", "path.one", "~/x"]), "/work") == 0
+        assert std.sys.Fs.read_text("/repo/.git/config")?.contains("[path]\n\tone = ~/x")
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--type=path", "path.one"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "/home/tester/x\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "path.one"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "~/x\n"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--type=bool", "flag.one", "maybe"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "fatal: bad boolean config value 'maybe' for 'flag.one'\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--add", "multi.key", "one"]), "/work") == 0
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--add", "multi.key", "two"]), "/work") == 0
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "multi.key", "three"]), "/work") == 5
+        assert std.sys.Stdio.Capture.stderr_text()? == "warning: multi.key has multiple values\nerror: cannot overwrite multiple values with a single value\n       Use a regexp, --add or --replace-all to change multi.key.\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        let raw = std.sys.Fs.read_text("/repo/.git/config")?
+        assert raw.contains("[multi]\n\tkey = one\n\tkey = two")
+        assert !raw.contains("key = three")
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--get-all", "multi.key"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "one\ntwo\n"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--list"]), "/work") == 0
+        let listed = std.sys.Stdio.Capture.stdout_text()?
+        assert listed.contains("flag.one=true\n")
+        assert listed.contains("size.one=1024\n")
+        assert listed.contains("path.one=~/x\n")
+        assert listed.contains("multi.key=one\n")
+        assert listed.contains("multi.key=two\n")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--unset", "multi.key"]), "/work") == 5
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("multi.key has multiple values")
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--unset", "flag.one"]), "/work") == 0
+        assert !std.sys.Fs.read_text("/repo/.git/config")?.contains("[flag]\n\tone = true")
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "--local", "--unset", "missing.key"]), "/work") == 5
+    }
+}
+
+test "refs CLI creates updates symbolic reads lists and resolves revisions" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        assert run_in(repo_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "user.name", "A U Thor"]), "/work") == 0
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "user.email", "a@example.com"]), "/work") == 0
+        let oid = repo_cli_hash("one\n")?
+        assert oid.len() == 40u64
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(repo_cli_args(["-C", "/repo", "update-ref", "refs/heads/main", oid.clone()]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert std.sys.Fs.read_text("/repo/.git/refs/heads/main")? == "${oid}\n"
+        let main_log = std.sys.Fs.read_text("/repo/.git/logs/refs/heads/main")?
+        assert main_log.starts_with("0000000000000000000000000000000000000000 ${oid} ")
+        assert main_log.contains("A U Thor <a@example.com>")
+
+        assert run_in(repo_cli_args(["-C", "/repo", "symbolic-ref", "refs/heads/alias", "refs/heads/main"]), "/work") == 0
+        assert std.sys.Fs.read_text("/repo/.git/refs/heads/alias")? == "ref: refs/heads/main\n"
+        assert std.sys.Fs.exists("/repo/.git/logs/refs/heads/alias")?
+        assert run_in(repo_cli_args(["-C", "/repo", "symbolic-ref", "HEAD", "refs/heads/alias"]), "/work") == 0
+        assert std.sys.Fs.read_text("/repo/.git/HEAD")? == "ref: refs/heads/alias\n"
+
+        assert run_in(repo_cli_args(["-C", "/repo", "symbolic-ref", "HEAD"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "refs/heads/main\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(repo_cli_args(["-C", "/repo", "symbolic-ref", "--no-recurse", "HEAD"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "refs/heads/alias\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(repo_cli_args(["-C", "/repo", "symbolic-ref", "--short", "HEAD"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "main\n"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(repo_cli_args(["-C", "/repo", "show-ref"]), "/work") == 0
+        let shown = std.sys.Stdio.Capture.stdout_text()?
+        assert shown == "${oid} refs/heads/alias\n${oid} refs/heads/main\n"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(repo_cli_args(["-C", "/repo", "for-each-ref", "--format=%(refname:short) %(objectname:short)"]), "/work") == 0
+        let formatted = std.sys.Stdio.Capture.stdout_text()?
+        let short_oid = oid[0..7]
+        assert formatted == "alias ${short_oid}\nmain ${short_oid}\n"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(repo_cli_args(["-C", "/repo", "rev-parse", "--verify", "refs/heads/main"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "${oid}\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(repo_cli_args(["-C", "/repo", "rev-parse", "--short", "refs/heads/main"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "${short_oid}\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(repo_cli_args(["-C", "/repo", "rev-parse", "--abbrev-ref", "HEAD"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "alias\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(repo_cli_args(["-C", "/repo", "rev-parse", "--git-dir"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ".git\n"
+    }
+}
+
+test "refs CLI transactions duplicate prepare errors and lock busy errors" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        assert run_in(repo_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        let oid = repo_cli_hash("one\n")?
+        std.sys.Stdio.Capture.clear_stdout()
+
+        std.sys.Stdio.Capture.feed_text("start\ncreate refs/heads/batchone ${oid}\nupdate refs/heads/batchone ${oid}\nprepare\ncommit\n")
+        assert run_in(repo_cli_args(["-C", "/repo", "update-ref", "--stdin"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stdout_text()? == "start: ok\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == "fatal: prepare: multiple updates for ref 'refs/heads/batchone' not allowed\n"
+        assert !std.sys.Fs.exists("/repo/.git/refs/heads/batchone")?
+
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Stdio.Capture.feed_text("start\ncreate refs/heads/batch ${oid}\nprepare\ncommit\n")
+        assert run_in(repo_cli_args(["-C", "/repo", "update-ref", "--stdin"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "start: ok\nprepare: ok\ncommit: ok\n"
+        assert std.sys.Fs.read_text("/repo/.git/refs/heads/batch")? == "${oid}\n"
+
+        std.sys.Fs.write("/repo/.git/refs/heads/main.lock", b"held")?
+        assert run_in(repo_cli_args(["-C", "/repo", "update-ref", "refs/heads/main", oid.clone()]), "/work") == 128
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("cannot lock ref 'refs/heads/main'")
+        assert err.contains("File exists.")
+        assert err.contains("Another git process seems to be running in this repository")
+        assert std.sys.Fs.read_text("/repo/.git/refs/heads/main.lock")? == "held"
+        assert !std.sys.Fs.exists("/repo/.git/refs/heads/main")?
+    }
+}
+
+test "symbolic-ref CLI rejects invalid names and busy locks" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        assert run_in(repo_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        assert run_in(repo_cli_args(["-C", "/repo", "symbolic-ref", "HEAD", "refs/heads/../bad"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "fatal: Refusing to set 'HEAD' to invalid ref 'refs/heads/../bad'\n"
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_in(repo_cli_args(["-C", "/repo", "symbolic-ref", "HEAD", "heads/main"]), "/work") == 128
+        assert std.sys.Stdio.Capture.stderr_text()? == "fatal: Refusing to point HEAD outside of refs/\n"
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_in(repo_cli_args(["-C", "/repo", "symbolic-ref", "refs/heads/bad..name", "refs/heads/main"]), "/work") == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("refusing to update ref with bad name")
+
+        std.sys.Fs.write("/repo/.git/refs/heads/main.lock", b"held")?
+        assert run_in(repo_cli_args(["-C", "/repo", "symbolic-ref", "refs/heads/main", "refs/heads/other"]), "/work") == 1
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("cannot lock ref 'refs/heads/main'")
+        assert err.contains("Another git process seems to be running in this repository")
+    }
+}
+
+test "check-ref-format var and repo commands cover baseline behavior" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
+        assert run_in(repo_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "user.name", "A U Thor"]), "/work") == 0
+        assert run_in(repo_cli_args(["-C", "/repo", "config", "user.email", "a@example.com"]), "/work") == 0
+
+        assert run_in(repo_cli_args(["check-ref-format", "refs/heads/main"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert run_in(repo_cli_args(["check-ref-format", "--normalize", "refs/heads/main"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "refs/heads/main\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(repo_cli_args(["check-ref-format", "refs/heads/bad..name"]), "/work") == 1
+        assert run_in(repo_cli_args(["check-ref-format", "--branch", "feature/good"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "feature/good\n"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(repo_cli_args(["-C", "/repo", "var", "GIT_AUTHOR_IDENT"]), "/work") == 0
+        let author = std.sys.Stdio.Capture.stdout_text()?
+        assert author.contains("A U Thor <a@example.com>")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(repo_cli_args(["-C", "/repo", "var", "GIT_COMMITTER_IDENT"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("A U Thor <a@example.com>")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(repo_cli_args(["-C", "/repo", "var", "GIT_DEFAULT_BRANCH"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "master\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(repo_cli_args(["-C", "/repo", "var", "GIT_SHELL_PATH"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "/bin/sh\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(repo_cli_args(["-C", "/repo", "var", "-l"]), "/work") == 0
+        let vars = std.sys.Stdio.Capture.stdout_text()?
+        assert vars.contains("user.name=A U Thor\n")
+        assert vars.contains("GIT_COMMITTER_IDENT=")
+        assert vars.contains("GIT_DEFAULT_BRANCH=master\n")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_in(repo_cli_args(["-C", "/repo", "repo", "info", "layout.bare", "object.format", "path.gitdir.relative"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "layout.bare=false\nobject.format=sha1\npath.gitdir.relative=.git\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(repo_cli_args(["-C", "/repo", "repo", "info", "--keys"]), "/work") == 0
+        let keys = std.sys.Stdio.Capture.stdout_text()?
+        assert keys == "layout.bare\nlayout.shallow\nobject.format\npath.commondir.absolute\npath.commondir.relative\npath.gitdir.absolute\npath.gitdir.relative\nreferences.format\n"
+    }
+}

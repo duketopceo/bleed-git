@@ -1,0 +1,598 @@
+namespace git_cli
+
+struct RepoStructureStats {
+    branches: u64,
+    refs_tags: u64,
+    remotes: u64,
+    others: u64,
+    commits: u64,
+    trees: u64,
+    blobs: u64,
+    obj_tags: u64,
+    commits_inflated: u64,
+    trees_inflated: u64,
+    blobs_inflated: u64,
+    tags_inflated: u64,
+    commits_disk: u64,
+    trees_disk: u64,
+    blobs_disk: u64,
+    tags_disk: u64,
+    commit_max_size: u64,
+    commit_max_size_oid: str,
+    commit_max_parents: u64,
+    commit_max_parents_oid: str,
+    tree_max_size: u64,
+    tree_max_size_oid: str,
+    tree_max_entries: u64,
+    tree_max_entries_oid: str,
+    blob_max_size: u64,
+    blob_max_size_oid: str,
+    tag_max_size: u64,
+    tag_max_size_oid: str,
+}
+
+struct StructureRow {
+    name: str,
+    value: str,
+    unit: str,
+    has_entry: bool,
+    index: u64,
+}
+
+fn repo_structure_empty_stats() -> RepoStructureStats {
+    let zero = git_core.ZERO_OID
+    RepoStructureStats {
+        branches: 0u64,
+        refs_tags: 0u64,
+        remotes: 0u64,
+        others: 0u64,
+        commits: 0u64,
+        trees: 0u64,
+        blobs: 0u64,
+        obj_tags: 0u64,
+        commits_inflated: 0u64,
+        trees_inflated: 0u64,
+        blobs_inflated: 0u64,
+        tags_inflated: 0u64,
+        commits_disk: 0u64,
+        trees_disk: 0u64,
+        blobs_disk: 0u64,
+        tags_disk: 0u64,
+        commit_max_size: 0u64,
+        commit_max_size_oid: zero.clone(),
+        commit_max_parents: 0u64,
+        commit_max_parents_oid: zero.clone(),
+        tree_max_size: 0u64,
+        tree_max_size_oid: zero.clone(),
+        tree_max_entries: 0u64,
+        tree_max_entries_oid: zero.clone(),
+        blob_max_size: 0u64,
+        blob_max_size_oid: zero.clone(),
+        tag_max_size: 0u64,
+        tag_max_size_oid: zero,
+    }
+}
+
+fn repo_structure_tree_mode_is(mode: [u8], want: str) -> bool {
+    if mode.len() != want.len() {
+        return false
+    }
+    let i = 0u64
+    while i < mode.len() {
+        if mode[i] != want.byte(i) {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+fn repo_structure_tree_children(data: [u8]) -> (u64, Vec<str>) fails { CliError } {
+    let children: Vec<str> = []
+    let count = 0u64
+    let i = 0u64
+    while i < data.len() {
+        let mode_start = i
+        while i < data.len() && data[i] != 32u8 {
+            i = i + 1u64
+        }
+        if i >= data.len() || i == mode_start {
+            fail .Fatal("fatal: corrupt tree object\n")
+        }
+        let mode_end = i
+        i = i + 1u64
+        while i < data.len() && data[i] != 0u8 {
+            i = i + 1u64
+        }
+        if i >= data.len() {
+            fail .Fatal("fatal: corrupt tree object\n")
+        }
+        i = i + 1u64
+        if i + 20u64 > data.len() {
+            fail .Fatal("fatal: corrupt tree object\n")
+        }
+        let oid_end = i + 20u64
+        count = count + 1u64
+        if !repo_structure_tree_mode_is(data[mode_start..mode_end], "160000") {
+            children.push(std.enc.hex_str(data[i..oid_end]))
+        }
+        i = oid_end
+    }
+    (count, children)
+}
+
+fn repo_structure_commit_children(data: [u8]) -> (u64, Vec<str>) fails { CliError } {
+    let children: Vec<str> = []
+    let parents = 0u64
+    let text = try {
+        std.bytes.to_str(data)?
+    } catch {
+        std.Malformed { .. } => fail .Fatal("fatal: invalid commit object\n")
+    }
+    let lines = std.text.lines(text)
+    let i = 0u64
+    while i < lines.len() {
+        let line = lines[i].clone()
+        if line.len() == 0u64 {
+            break
+        }
+        if line.starts_with("tree ") {
+            children.push(line[5..line.len()].trim().clone())
+        } else if line.starts_with("parent ") {
+            children.push(line[7..line.len()].trim().clone())
+            parents = parents + 1u64
+        }
+        i = i + 1u64
+    }
+    (parents, children)
+}
+
+fn repo_structure_collect(git_dir: str) -> RepoStructureStats needs { std.sys.Fs } fails { CliError } {
+    let stats = repo_structure_empty_stats()
+    let refs = try {
+        git_core.list_refs(git_dir)?
+    } catch {
+        git_core.GitError.Message(text) => fail .Fatal("fatal: ${text}\n")
+    }
+    let stack: Vec<str> = []
+    for entry in refs {
+        if entry.name.starts_with("refs/heads/") {
+            stats.branches = stats.branches + 1u64
+        } else if entry.name.starts_with("refs/remotes/") {
+            stats.remotes = stats.remotes + 1u64
+        } else if entry.name.starts_with("refs/tags/") {
+            stats.refs_tags = stats.refs_tags + 1u64
+        } else {
+            stats.others = stats.others + 1u64
+        }
+        stack.push(entry.oid.clone())
+    }
+    let visited: Vec<str> = []
+    while stack.len() > 0u64 {
+        let oid = stack[stack.len() - 1u64].clone()
+        stack.truncate(stack.len() - 1u64)
+        if visited.contains(oid.clone()) {
+            continue
+        }
+        visited.push(oid.clone())
+        let obj = try {
+            git_core.read(git_dir, oid)?
+        } catch {
+            git_core.GitError.Message(text) => fail .Fatal("fatal: ${text}\n")
+        }
+        let inflated = obj.data.len()
+        let disk = try {
+            let st = std.sys.Fs.stat(git_core.object_path(git_dir, oid))?
+            st.len
+        } catch {
+            std.sys.IoError { .. } => 0u64
+        }
+        if obj.kind == "blob" {
+            stats.blobs = stats.blobs + 1u64
+            stats.blobs_inflated = stats.blobs_inflated + inflated
+            stats.blobs_disk = stats.blobs_disk + disk
+            if inflated > stats.blob_max_size || stats.blob_max_size_oid == git_core.ZERO_OID {
+                stats.blob_max_size = inflated
+                stats.blob_max_size_oid = oid.clone()
+            }
+        } else if obj.kind == "commit" {
+            stats.commits = stats.commits + 1u64
+            stats.commits_inflated = stats.commits_inflated + inflated
+            stats.commits_disk = stats.commits_disk + disk
+            if inflated > stats.commit_max_size || stats.commit_max_size_oid == git_core.ZERO_OID {
+                stats.commit_max_size = inflated
+                stats.commit_max_size_oid = oid.clone()
+            }
+            let parsed = repo_structure_commit_children(obj.data)?
+            if parsed.0 > stats.commit_max_parents || stats.commit_max_parents_oid == git_core.ZERO_OID {
+                stats.commit_max_parents = parsed.0
+                stats.commit_max_parents_oid = oid.clone()
+            }
+            let k = parsed.1.len()
+            let j = 0u64
+            while j < k {
+                stack.push(parsed.1[k - 1u64 - j].clone())
+                j = j + 1u64
+            }
+        } else if obj.kind == "tree" {
+            stats.trees = stats.trees + 1u64
+            stats.trees_inflated = stats.trees_inflated + inflated
+            stats.trees_disk = stats.trees_disk + disk
+            if inflated > stats.tree_max_size || stats.tree_max_size_oid == git_core.ZERO_OID {
+                stats.tree_max_size = inflated
+                stats.tree_max_size_oid = oid.clone()
+            }
+            let parsed = repo_structure_tree_children(obj.data)?
+            if parsed.0 > stats.tree_max_entries || stats.tree_max_entries_oid == git_core.ZERO_OID {
+                stats.tree_max_entries = parsed.0
+                stats.tree_max_entries_oid = oid.clone()
+            }
+            let k = parsed.1.len()
+            let j = 0u64
+            while j < k {
+                stack.push(parsed.1[k - 1u64 - j].clone())
+                j = j + 1u64
+            }
+        } else if obj.kind == "tag" {
+            stats.obj_tags = stats.obj_tags + 1u64
+            stats.tags_inflated = stats.tags_inflated + inflated
+            stats.tags_disk = stats.tags_disk + disk
+            if inflated > stats.tag_max_size || stats.tag_max_size_oid == git_core.ZERO_OID {
+                stats.tag_max_size = inflated
+                stats.tag_max_size_oid = oid.clone()
+            }
+            let target = try {
+                git_core.peel_once(git_dir, oid)?
+            } catch {
+                git_core.GitError.Message(text) => fail .Fatal("fatal: ${text}\n")
+            }
+            match target {
+                .Some(next) => stack.push(next.clone()),
+                .None => (),
+            }
+        }
+    }
+    stats
+}
+
+fn repo_structure_kv(text: str) needs { std.sys.Stdio } {
+    write_stdout(text)
+}
+
+fn repo_structure_kv_num(key: str, value: u64, key_sep: str, value_sep: str) needs { std.sys.Stdio } {
+    repo_structure_kv("${key}${key_sep}${value}${value_sep}")
+}
+
+fn repo_structure_print_kv(stats: RepoStructureStats, format_nul: bool) needs { std.sys.Stdio } {
+    let ks = if format_nul { "\n" } else { "=" }
+    let vs = if format_nul { "\u{0000}" } else { "\n" }
+    repo_structure_kv_num("references.branches.count", stats.branches, ks, vs)
+    repo_structure_kv_num("references.tags.count", stats.refs_tags, ks, vs)
+    repo_structure_kv_num("references.remotes.count", stats.remotes, ks, vs)
+    repo_structure_kv_num("references.others.count", stats.others, ks, vs)
+    repo_structure_kv_num("objects.commits.count", stats.commits, ks, vs)
+    repo_structure_kv_num("objects.trees.count", stats.trees, ks, vs)
+    repo_structure_kv_num("objects.blobs.count", stats.blobs, ks, vs)
+    repo_structure_kv_num("objects.tags.count", stats.obj_tags, ks, vs)
+    repo_structure_kv_num("objects.commits.inflated_size", stats.commits_inflated, ks, vs)
+    repo_structure_kv_num("objects.trees.inflated_size", stats.trees_inflated, ks, vs)
+    repo_structure_kv_num("objects.blobs.inflated_size", stats.blobs_inflated, ks, vs)
+    repo_structure_kv_num("objects.tags.inflated_size", stats.tags_inflated, ks, vs)
+    repo_structure_kv_num("objects.commits.disk_size", stats.commits_disk, ks, vs)
+    repo_structure_kv_num("objects.trees.disk_size", stats.trees_disk, ks, vs)
+    repo_structure_kv_num("objects.blobs.disk_size", stats.blobs_disk, ks, vs)
+    repo_structure_kv_num("objects.tags.disk_size", stats.tags_disk, ks, vs)
+    repo_structure_kv_num("objects.commits.max_size", stats.commit_max_size, ks, vs)
+    repo_structure_kv("objects.commits.max_size_oid${ks}${stats.commit_max_size_oid}${vs}")
+    repo_structure_kv_num("objects.trees.max_size", stats.tree_max_size, ks, vs)
+    repo_structure_kv("objects.trees.max_size_oid${ks}${stats.tree_max_size_oid}${vs}")
+    repo_structure_kv_num("objects.blobs.max_size", stats.blob_max_size, ks, vs)
+    repo_structure_kv("objects.blobs.max_size_oid${ks}${stats.blob_max_size_oid}${vs}")
+    repo_structure_kv_num("objects.tags.max_size", stats.tag_max_size, ks, vs)
+    repo_structure_kv("objects.tags.max_size_oid${ks}${stats.tag_max_size_oid}${vs}")
+    repo_structure_kv_num("objects.commits.max_parents", stats.commit_max_parents, ks, vs)
+    repo_structure_kv("objects.commits.max_parents_oid${ks}${stats.commit_max_parents_oid}${vs}")
+    repo_structure_kv_num("objects.trees.max_entries", stats.tree_max_entries, ks, vs)
+    repo_structure_kv("objects.trees.max_entries_oid${ks}${stats.tree_max_entries_oid}${vs}")
+}
+
+fn repo_structure_two_digits(value: u64) -> str {
+    if value < 10u64 { "0${value}" } else { "${value}" }
+}
+
+fn repo_structure_human_count(value: u64) -> (str, str) {
+    if value >= 1000000000u64 {
+        let rounded = value + 5000000u64
+        return ("${rounded / 1000000000u64}.${repo_structure_two_digits((rounded % 1000000000u64) / 10000000u64)}", "G")
+    }
+    if value >= 1000000u64 {
+        let rounded = value + 5000u64
+        return ("${rounded / 1000000u64}.${repo_structure_two_digits((rounded % 1000000u64) / 10000u64)}", "M")
+    }
+    if value >= 1000u64 {
+        let rounded = value + 5u64
+        return ("${rounded / 1000u64}.${repo_structure_two_digits((rounded % 1000u64) / 10u64)}", "k")
+    }
+    ("${value}", "")
+}
+
+fn repo_structure_human_bytes(value: u64) -> (str, str) {
+    if value > 1073741824u64 {
+        let whole = value >> 30u64
+        let frac = (value & 1073741823u64) / 10737419u64
+        return ("${whole}.${repo_structure_two_digits(frac)}", "GiB")
+    }
+    if value > 1048576u64 {
+        let rounded = value + 5243u64
+        return ("${rounded >> 20u64}.${repo_structure_two_digits(((rounded & 1048575u64) * 100u64) >> 20u64)}", "MiB")
+    }
+    if value > 1024u64 {
+        let rounded = value + 5u64
+        return ("${rounded >> 10u64}.${repo_structure_two_digits(((rounded & 1023u64) * 100u64) >> 10u64)}", "KiB")
+    }
+    ("${value}", "B")
+}
+
+fn repo_structure_pad_right(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width {
+        out = "${out} "
+    }
+    out
+}
+
+fn repo_structure_pad_left(text: str, width: u64) -> str {
+    let out = text.clone()
+    let pad = ""
+    while out.len() + pad.len() < width {
+        pad = "${pad} "
+    }
+    "${pad}${out}"
+}
+
+fn repo_structure_dashes(count: u64) -> str {
+    let out = ""
+    let i = 0u64
+    while i < count {
+        out = "${out}-"
+        i = i + 1u64
+    }
+    out
+}
+
+fn repo_structure_row(name: str, value: str, unit: str, has_entry: bool, index: u64) -> StructureRow {
+    StructureRow { name: name.clone(), value: value.clone(), unit: unit.clone(), has_entry: has_entry, index: index }
+}
+
+fn repo_structure_print_table(stats: RepoStructureStats) needs { std.sys.Stdio } {
+    let rows: Vec<StructureRow> = []
+    let annotations: Vec<str> = []
+    let ref_total = stats.branches + stats.refs_tags + stats.remotes + stats.others
+    let obj_total = stats.commits + stats.trees + stats.blobs + stats.obj_tags
+    let inflated_total = stats.commits_inflated + stats.trees_inflated + stats.blobs_inflated + stats.tags_inflated
+    let disk_total = stats.commits_disk + stats.trees_disk + stats.blobs_disk + stats.tags_disk
+
+    rows.push(repo_structure_row("* References", "", "", false, 0u64))
+    let hc = repo_structure_human_count(ref_total)
+    rows.push(repo_structure_row("  * Count", hc.0, hc.1, true, 0u64))
+    hc = repo_structure_human_count(stats.branches)
+    rows.push(repo_structure_row("    * Branches", hc.0, hc.1, true, 0u64))
+    hc = repo_structure_human_count(stats.refs_tags)
+    rows.push(repo_structure_row("    * Tags", hc.0, hc.1, true, 0u64))
+    hc = repo_structure_human_count(stats.remotes)
+    rows.push(repo_structure_row("    * Remotes", hc.0, hc.1, true, 0u64))
+    hc = repo_structure_human_count(stats.others)
+    rows.push(repo_structure_row("    * Others", hc.0, hc.1, true, 0u64))
+    rows.push(repo_structure_row("", "", "", false, 0u64))
+    rows.push(repo_structure_row("* Reachable objects", "", "", false, 0u64))
+    hc = repo_structure_human_count(obj_total)
+    rows.push(repo_structure_row("  * Count", hc.0, hc.1, true, 0u64))
+    hc = repo_structure_human_count(stats.commits)
+    rows.push(repo_structure_row("    * Commits", hc.0, hc.1, true, 0u64))
+    hc = repo_structure_human_count(stats.trees)
+    rows.push(repo_structure_row("    * Trees", hc.0, hc.1, true, 0u64))
+    hc = repo_structure_human_count(stats.blobs)
+    rows.push(repo_structure_row("    * Blobs", hc.0, hc.1, true, 0u64))
+    hc = repo_structure_human_count(stats.obj_tags)
+    rows.push(repo_structure_row("    * Tags", hc.0, hc.1, true, 0u64))
+    let hb = repo_structure_human_bytes(inflated_total)
+    rows.push(repo_structure_row("  * Inflated size", hb.0, hb.1, true, 0u64))
+    hb = repo_structure_human_bytes(stats.commits_inflated)
+    rows.push(repo_structure_row("    * Commits", hb.0, hb.1, true, 0u64))
+    hb = repo_structure_human_bytes(stats.trees_inflated)
+    rows.push(repo_structure_row("    * Trees", hb.0, hb.1, true, 0u64))
+    hb = repo_structure_human_bytes(stats.blobs_inflated)
+    rows.push(repo_structure_row("    * Blobs", hb.0, hb.1, true, 0u64))
+    hb = repo_structure_human_bytes(stats.tags_inflated)
+    rows.push(repo_structure_row("    * Tags", hb.0, hb.1, true, 0u64))
+    hb = repo_structure_human_bytes(disk_total)
+    rows.push(repo_structure_row("  * Disk size", hb.0, hb.1, true, 0u64))
+    hb = repo_structure_human_bytes(stats.commits_disk)
+    rows.push(repo_structure_row("    * Commits", hb.0, hb.1, true, 0u64))
+    hb = repo_structure_human_bytes(stats.trees_disk)
+    rows.push(repo_structure_row("    * Trees", hb.0, hb.1, true, 0u64))
+    hb = repo_structure_human_bytes(stats.blobs_disk)
+    rows.push(repo_structure_row("    * Blobs", hb.0, hb.1, true, 0u64))
+    hb = repo_structure_human_bytes(stats.tags_disk)
+    rows.push(repo_structure_row("    * Tags", hb.0, hb.1, true, 0u64))
+    rows.push(repo_structure_row("", "", "", false, 0u64))
+    rows.push(repo_structure_row("* Largest objects", "", "", false, 0u64))
+    rows.push(repo_structure_row("  * Commits", "", "", false, 0u64))
+    hb = repo_structure_human_bytes(stats.commit_max_size)
+    if stats.commits > 0u64 {
+        let idx = annotations.len() + 1u64
+        annotations.push("[${idx}] ${stats.commit_max_size_oid}")
+        rows.push(repo_structure_row("    * Maximum size", hb.0, hb.1, true, idx))
+    } else {
+        rows.push(repo_structure_row("    * Maximum size", hb.0, hb.1, true, 0u64))
+    }
+    hc = repo_structure_human_count(stats.commit_max_parents)
+    if stats.commits > 0u64 {
+        let idx = annotations.len() + 1u64
+        annotations.push("[${idx}] ${stats.commit_max_parents_oid}")
+        rows.push(repo_structure_row("    * Maximum parents", hc.0, hc.1, true, idx))
+    } else {
+        rows.push(repo_structure_row("    * Maximum parents", hc.0, hc.1, true, 0u64))
+    }
+    rows.push(repo_structure_row("  * Trees", "", "", false, 0u64))
+    hb = repo_structure_human_bytes(stats.tree_max_size)
+    if stats.trees > 0u64 {
+        let idx = annotations.len() + 1u64
+        annotations.push("[${idx}] ${stats.tree_max_size_oid}")
+        rows.push(repo_structure_row("    * Maximum size", hb.0, hb.1, true, idx))
+    } else {
+        rows.push(repo_structure_row("    * Maximum size", hb.0, hb.1, true, 0u64))
+    }
+    hc = repo_structure_human_count(stats.tree_max_entries)
+    if stats.trees > 0u64 {
+        let idx = annotations.len() + 1u64
+        annotations.push("[${idx}] ${stats.tree_max_entries_oid}")
+        rows.push(repo_structure_row("    * Maximum entries", hc.0, hc.1, true, idx))
+    } else {
+        rows.push(repo_structure_row("    * Maximum entries", hc.0, hc.1, true, 0u64))
+    }
+    rows.push(repo_structure_row("  * Blobs", "", "", false, 0u64))
+    hb = repo_structure_human_bytes(stats.blob_max_size)
+    if stats.blobs > 0u64 {
+        let idx = annotations.len() + 1u64
+        annotations.push("[${idx}] ${stats.blob_max_size_oid}")
+        rows.push(repo_structure_row("    * Maximum size", hb.0, hb.1, true, idx))
+    } else {
+        rows.push(repo_structure_row("    * Maximum size", hb.0, hb.1, true, 0u64))
+    }
+    rows.push(repo_structure_row("  * Tags", "", "", false, 0u64))
+    hb = repo_structure_human_bytes(stats.tag_max_size)
+    if stats.obj_tags > 0u64 {
+        let idx = annotations.len() + 1u64
+        annotations.push("[${idx}] ${stats.tag_max_size_oid}")
+        rows.push(repo_structure_row("    * Maximum size", hb.0, hb.1, true, idx))
+    } else {
+        rows.push(repo_structure_row("    * Maximum size", hb.0, hb.1, true, 0u64))
+    }
+
+    let name_width = 0u64
+    let value_width = 0u64
+    let unit_width = 0u64
+    for row in rows {
+        if row.name.len() > name_width {
+            name_width = row.name.len()
+        }
+        if row.has_entry {
+            if row.value.len() > value_width {
+                value_width = row.value.len()
+            }
+            if row.unit.len() > unit_width {
+                unit_width = row.unit.len()
+            }
+        }
+    }
+    let title = "Repository structure"
+    if title.len() > name_width {
+        name_width = title.len()
+    }
+    if 5u64 > value_width + unit_width + 1u64 {
+        value_width = 5u64 - unit_width
+    }
+    let first_width = name_width + 4u64
+    let value_cell_width = value_width + unit_width + 1u64
+    write_stdout("| ${repo_structure_pad_right(title, first_width)} | ${repo_structure_pad_right("Value", value_cell_width)} |\n")
+    write_stdout("| ${repo_structure_dashes(first_width)} | ${repo_structure_dashes(value_cell_width)} |\n")
+    for row in rows {
+        let label = if row.index > 0u64 {
+            "${repo_structure_pad_right(row.name, name_width)} [${row.index}]"
+        } else {
+            "${repo_structure_pad_right(row.name, name_width)}    "
+        }
+        let value = if row.has_entry {
+            "${repo_structure_pad_left(row.value, value_width)} ${repo_structure_pad_right(row.unit, unit_width)}"
+        } else {
+            "${repo_structure_pad_left("", value_width)} ${repo_structure_pad_right("", unit_width)}"
+        }
+        write_stdout("| ${label} | ${value} |\n")
+    }
+    if annotations.len() > 0u64 {
+        write_stdout("\n")
+        for item in annotations {
+            write_stdout("${item}\n")
+        }
+    }
+}
+
+fn repo_structure_option_usage() -> u8 needs { std.sys.Stdio } {
+    write_stderr("usage: git repo structure [--format=(table|lines|nul) | -z]\n\n    --format <format>     output format\n    -z                    synonym for --format=nul\n    --[no-]progress       show progress\n\n")
+    129
+}
+
+pub fn run_repo_structure(git_dir: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let format = "table"
+    let end_opts = false
+    let extra = false
+    let i = 1u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if end_opts {
+            extra = true
+        } else if arg == "--" {
+            end_opts = true
+        } else if arg == "--format" {
+            i = i + 1u64
+            if i >= args.len() {
+                write_stderr("error: option `format' requires a value\n")
+                return 129
+            }
+            let value = args[i].clone()
+            if value == "table" || value == "lines" || value == "nul" {
+                format = value.clone()
+            } else {
+                write_stderr("fatal: invalid format '${value}'\n")
+                return 128
+            }
+        } else if arg.starts_with("--format=") {
+            let value = arg[9..arg.len()].clone()
+            if value == "table" || value == "lines" || value == "nul" {
+                format = value.clone()
+            } else {
+                write_stderr("fatal: invalid format '${value}'\n")
+                return 128
+            }
+        } else if arg == "-z" {
+            format = "nul"
+        } else if arg == "--progress" || arg == "--no-progress" {
+        } else if arg.starts_with("--") {
+            write_stderr("error: unknown option `${arg[2..arg.len()].clone()}'\n")
+            return repo_structure_option_usage()
+        } else if arg.starts_with("-") && arg.len() > 1u64 {
+            write_stderr("error: unknown switch `${arg[1..2].clone()}'\n")
+            return repo_structure_option_usage()
+        } else {
+            extra = true
+        }
+        i = i + 1u64
+    }
+    if extra {
+        write_stderr("usage: too many arguments\n")
+        return 129
+    }
+    let stats = try {
+        repo_structure_collect(git_dir)?
+    } catch {
+        CliError.Fatal(text) => {
+            write_stderr(text)
+            return 128
+        }
+        CliError.Failure(text) => {
+            write_stderr(text)
+            return 1
+        }
+        CliError.Usage(text) | CliError.CommandUsage(text) | CliError.NotImplemented(text) => {
+            write_stderr(text)
+            return 129
+        }
+    }
+    if format == "table" {
+        repo_structure_print_table(stats)
+    } else {
+        repo_structure_print_kv(stats, format == "nul")
+    }
+    EXIT_OK
+}

@@ -1,0 +1,67 @@
+namespace git_core
+
+@derive(Copy)
+pub struct RefNameOptions {
+    pub allow_onelevel: bool,
+    pub refspec_pattern: bool,
+}
+
+pub fn is_valid_refname(name: str) -> bool {
+    is_valid_refname_opts(name, RefNameOptions { allow_onelevel: false, refspec_pattern: false })
+}
+
+pub fn is_valid_refname_opts(name: str, opts: RefNameOptions) -> bool {
+    let allow_onelevel = opts.allow_onelevel
+    let refspec_pattern = opts.refspec_pattern
+    let bytes = std.bytes.of_str(name)
+    let len = bytes.len()
+    if len == 0u64 || name == "@" {
+        return false
+    }
+    if bytes[0] == 47u8 || bytes[len - 1u64] == 47u8 || bytes[len - 1u64] == 46u8 {
+        return false
+    }
+    if !allow_onelevel && !name.contains("/") {
+        return false
+    }
+    if name.contains("..") || name.contains("@{") || name.contains("//") {
+        return false
+    }
+    let star_count = 0u64
+    let i = 0u64
+    while i < len {
+        let c = bytes[i]
+        if c < 32u8 || c == 127u8 || c == 32u8 {
+            return false
+        }
+        if c == 42u8 {
+            if !refspec_pattern {
+                return false
+            }
+            star_count = star_count + 1u64
+            if star_count > 1u64 {
+                return false
+            }
+        } else if c == 126u8 || c == 94u8 || c == 58u8 || c == 63u8 || c == 91u8 || c == 92u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    let parts = name.split("/")
+    for part in parts {
+        if part.len() == 0u64 || part.starts_with(".") || part.ends_with(".") {
+            return false
+        }
+        if part.ends_with(".lock") && !(refspec_pattern && part == ".lock") {
+            return false
+        }
+    }
+    true
+}
+
+pub fn is_valid_branch_name(name: str) -> bool {
+    if name.len() == 0u64 || name.starts_with("-") || name == "HEAD" || name == "@" {
+        return false
+    }
+    is_valid_refname_opts("refs/heads/${name}", RefNameOptions { allow_onelevel: false, refspec_pattern: false })
+}

@@ -1,0 +1,319 @@
+namespace git_cli
+
+@derive(Copy)
+struct RevParseState {
+    verify: bool,
+    quiet: bool,
+    short_len: Option<u64>,
+    abbrev_ref: bool,
+    symbolic: bool,
+    symbolic_full_name: bool,
+    count: u64,
+}
+
+fn rev_parse_need_repo() -> u8 needs { std.sys.Stdio } {
+    write_stderr("fatal: not a git repository (or any of the parent directories): .git\n")
+    128
+}
+
+fn rev_parse_short_ref(name: str) -> str {
+    if name.starts_with("refs/heads/") {
+        return name[11..name.len()].clone()
+    }
+    if name.starts_with("refs/tags/") {
+        return name[10..name.len()].clone()
+    }
+    if name.starts_with("refs/remotes/") {
+        return name[13..name.len()].clone()
+    }
+    if name.starts_with("refs/") {
+        return name[5..name.len()].clone()
+    }
+    name.clone()
+}
+
+fn rev_parse_parse_len(raw: str) -> Option<u64> {
+    if raw.len() == 0u64 {
+        return Option.None
+    }
+    let value = 0u64
+    let i = 0u64
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return Option.None
+        }
+        value = value * 10u64 + (b - 48u8).to_u64()
+        i = i + 1u64
+    }
+    Option.Some(value)
+}
+
+fn rev_parse_is_info_flag(arg: str) -> bool {
+    arg == "--git-dir" || arg == "--git-common-dir" || arg == "--absolute-git-dir" ||
+        arg == "--show-toplevel" || arg == "--show-prefix" || arg == "--show-cdup" ||
+        arg == "--is-inside-work-tree" || arg == "--is-inside-git-dir" ||
+        arg == "--is-bare-repository" || arg == "--is-shallow-repository" ||
+        arg == "--show-superproject-working-tree"
+}
+
+fn rev_parse_full_refname(git_dir: str, arg: str) -> Option<str> needs { std.sys.Fs } {
+    if arg == "HEAD" {
+        return try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => .None }
+    }
+    if arg.starts_with("refs/") {
+        return .Some(arg.clone())
+    }
+    let candidates = ["refs/${arg}", "refs/tags/${arg}", "refs/heads/${arg}", "refs/remotes/${arg}"]
+    for candidate in candidates {
+        let exists = try { git_core.resolve_ref(git_dir, candidate)? } catch { git_core.GitError.Message(_) => .None }
+        if exists is .Some(_) {
+            return .Some(candidate.clone())
+        }
+    }
+    Option.None
+}
+
+fn rev_parse_emit_info(opts: GlobalOptions, repo: git_core.Repo, flag: str, inside_git_dir: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let cwd = real_cwd(opts)
+    if flag == "--git-dir" {
+        let shown = if cwd == repo.git_dir {
+            "."
+        } else if cwd == repo.work_tree.clone().unwrap_or("") || repo.work_tree is .None {
+            relative_path(cwd, repo.git_dir)
+        } else {
+            repo.git_dir.clone()
+        }
+        write_stdout("${shown}\n")
+        return EXIT_OK
+    }
+    if flag == "--git-common-dir" {
+        write_stdout("${relative_path(cwd, repo.git_dir)}\n")
+        return EXIT_OK
+    }
+    if flag == "--absolute-git-dir" {
+        write_stdout("${repo.git_dir}\n")
+        return EXIT_OK
+    }
+    if flag == "--is-inside-git-dir" {
+        if inside_git_dir { write_stdout("true\n") } else { write_stdout("false\n") }
+        return EXIT_OK
+    }
+    if flag == "--is-bare-repository" {
+        if repo.is_bare { write_stdout("true\n") } else { write_stdout("false\n") }
+        return EXIT_OK
+    }
+    if flag == "--is-inside-work-tree" {
+        let inside = !inside_git_dir && !repo.is_bare && repo.work_tree is .Some(_)
+        if inside { write_stdout("true\n") } else { write_stdout("false\n") }
+        return EXIT_OK
+    }
+    if flag == "--is-shallow-repository" {
+        let shallow_path = std.path.join(repo.git_dir, "shallow")
+        let shallow = try { std.sys.Fs.exists(shallow_path)? } catch { std.sys.IoError { .. } => false }
+        if shallow { write_stdout("true\n") } else { write_stdout("false\n") }
+        return EXIT_OK
+    }
+    if flag == "--show-superproject-working-tree" {
+        return EXIT_OK
+    }
+    if flag == "--show-prefix" {
+        match repo.work_tree.clone() {
+            .Some(wt) => if !inside_git_dir && !repo.is_bare {
+                write_stdout("${show_prefix(cwd, wt)}\n")
+            } else {
+                write_stdout("\n")
+            },
+            .None => write_stdout("\n"),
+        }
+        return EXIT_OK
+    }
+    if flag == "--show-cdup" {
+        match repo.work_tree.clone() {
+            .Some(wt) => if !inside_git_dir && !repo.is_bare {
+                write_stdout("${show_cdup(cwd, wt)}\n")
+            },
+            .None => (),
+        }
+        return EXIT_OK
+    }
+    let work_tree = match repo.work_tree.clone() {
+        .Some(path) => path,
+        .None => {
+            write_stderr("fatal: this operation must be run in a work tree\n")
+            return 128
+        }
+    }
+    if inside_git_dir || repo.is_bare {
+        write_stderr("fatal: this operation must be run in a work tree\n")
+        return 128
+    }
+    if flag == "--show-toplevel" {
+        write_stdout("${work_tree}\n")
+    }
+    EXIT_OK
+}
+
+pub fn run_rev_parse(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let state = RevParseState {
+        verify: false,
+        quiet: false,
+        short_len: .None,
+        abbrev_ref: false,
+        symbolic: false,
+        symbolic_full_name: false,
+        count: 0u64,
+    }
+    let args = opts.command_args.clone()
+    let pre_i = 0u64
+    while pre_i < args.len() {
+        let arg = args[pre_i].clone()
+        if arg == "--verify" {
+            state.verify = true
+        } else if arg == "--quiet" || arg == "-q" {
+            state.quiet = true
+        } else if arg == "--" {
+            () 
+        } else if arg == "--symbolic" {
+            state.symbolic = true
+        } else if arg == "--symbolic-full-name" {
+            state.symbolic_full_name = true
+        } else if arg == "--abbrev-ref" || arg.starts_with("--abbrev-ref=") {
+            state.abbrev_ref = true
+        } else if arg == "--short" {
+            state.short_len = .Some(7u64)
+        } else if arg.starts_with("--short=") {
+            let raw = arg[8..arg.len()].clone()
+            match rev_parse_parse_len(raw) {
+                .Some(n) => state.short_len = .Some(n),
+                .None => state.short_len = .Some(7u64),
+            }
+        } else if arg.starts_with("-") {
+            () 
+        } else {
+            state.count = state.count + 1u64
+        }
+        pre_i = pre_i + 1u64
+    }
+    if state.verify && state.count != 1u64 {
+        if !state.quiet {
+            write_stderr("fatal: Needed a single revision\n")
+        }
+        return 128
+    }
+    let repo = match open_repo(opts) {
+        .Some(found) => found,
+        .None => {
+            if !state.quiet {
+                return rev_parse_need_repo()
+            }
+            return 128
+        }
+    }
+    let cwd = real_cwd(opts)
+    let inside_git_dir = cwd == repo.git_dir || cwd.starts_with("${repo.git_dir}/")
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--verify" {
+            i = i + 1u64
+            continue
+        }
+        if arg == "--quiet" || arg == "-q" {
+            i = i + 1u64
+            continue
+        }
+        if arg == "--" {
+            i = i + 1u64
+            continue
+        }
+        if arg == "--symbolic" {
+            state.symbolic = true
+            i = i + 1u64
+            continue
+        }
+        if arg == "--symbolic-full-name" {
+            state.symbolic_full_name = true
+            i = i + 1u64
+            continue
+        }
+        if arg == "--abbrev-ref" || arg.starts_with("--abbrev-ref=") {
+            state.abbrev_ref = true
+            i = i + 1u64
+            continue
+        }
+        if arg == "--short" {
+            state.short_len = .Some(7u64)
+            i = i + 1u64
+            continue
+        }
+        if arg.starts_with("--short=") {
+            let raw = arg[8..arg.len()].clone()
+            match rev_parse_parse_len(raw) {
+                .Some(n) => state.short_len = .Some(n),
+                .None => state.short_len = .Some(7u64),
+            }
+            i = i + 1u64
+            continue
+        }
+        if rev_parse_is_info_flag(arg) {
+            let code = rev_parse_emit_info(opts, repo, arg, inside_git_dir)
+            if code != EXIT_OK {
+                return code
+            }
+            i = i + 1u64
+            continue
+        }
+        if arg.starts_with("-") {
+            if !state.quiet {
+                write_stderr("fatal: unknown option '$arg'\n")
+            }
+            return 128
+        }
+        let resolved = git_core.resolve_revision(repo.git_dir, arg)
+        match resolved {
+            .None => {
+                if state.verify {
+                    if state.quiet {
+                        return 1
+                    }
+                    write_stderr("fatal: Needed a single revision\n")
+                    return 128
+                }
+                if !state.quiet {
+                    write_stderr("fatal: ambiguous argument '$arg': unknown revision or path not in the working tree.\nUse '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'\n")
+                }
+                return 128
+            }
+            .Some(oid) => {
+                if state.symbolic_full_name {
+                    match rev_parse_full_refname(repo.git_dir, arg) {
+                        .Some(name) => write_stdout("${name}\n"),
+                        .None => (),
+                    }
+                } else if state.symbolic {
+                    write_stdout("${arg}\n")
+                } else if state.abbrev_ref {
+                    if arg == "HEAD" {
+                        let head_target = try { git_core.read_symbolic_ref(repo.git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => .None }
+                        match head_target {
+                            .Some(target) => write_stdout("${rev_parse_short_ref(target)}\n"),
+                            .None => write_stdout("HEAD\n"),
+                        }
+                    } else {
+                        write_stdout("${rev_parse_short_ref(arg)}\n")
+                    }
+                } else if state.short_len is .Some(n) {
+                    let n_value = match state.short_len { .Some(v) => v, .None => 7u64 }
+                    let _ = n
+                    let short = git_core.abbreviate_oid(repo.git_dir, oid, n_value)
+                    write_stdout("${short}\n")
+                } else {
+                    write_stdout("${oid}\n")
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    EXIT_OK
+}

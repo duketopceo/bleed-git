@@ -1,11 +1,11 @@
 namespace git_cli
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let cwd = std.path.resolve(".") ?? "."
     run_in(args, cwd)
 }
 
-pub fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let parsed = try { parse_global(args, initial_cwd)? } catch { err => {
         report_error(err)
         return exit_code(err)
@@ -13,7 +13,7 @@ pub fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sy
     dispatch(parsed)
 }
 
-pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     if opts.is_help_requested {
         if !opts.command_args.is_empty() {
             return report_not_implemented_arg("help", opts.command_args[0])
@@ -30,6 +30,36 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             write_stdout(full_help())
             return 1
         }
+    }
+    if name == "init" || name == "init-db" {
+        return run_init(opts)
+    }
+    if name == "rev-parse" {
+        return run_rev_parse(opts)
+    }
+    if name == "update-ref" {
+        return run_update_ref(opts)
+    }
+    if name == "show-ref" {
+        return run_show_ref(opts)
+    }
+    if name == "for-each-ref" {
+        return run_for_each_ref(opts)
+    }
+    if name == "symbolic-ref" {
+        return run_symbolic_ref(opts)
+    }
+    if name == "config" {
+        return run_config(opts)
+    }
+    if name == "var" {
+        return run_var(opts)
+    }
+    if name == "check-ref-format" {
+        return run_check_ref_format(opts)
+    }
+    if name == "repo" {
+        return run_repo(opts)
     }
     if name == "version" {
         return run_version(opts.command_args)

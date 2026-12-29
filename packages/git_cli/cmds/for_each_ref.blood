@@ -1,0 +1,330 @@
+namespace git_cli
+
+struct ForEachRefOptions {
+    format: str,
+    has_format: bool,
+    count: Option<u64>,
+    sort_key: str,
+    sort_desc: bool,
+    patterns: Vec<str>,
+}
+
+fn for_each_ref_parse_len(raw: str) -> Option<u64> {
+    if raw.len() == 0u64 {
+        return Option.None
+    }
+    let value = 0u64
+    let i = 0u64
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return Option.None
+        }
+        value = value * 10u64 + (b - 48u8).to_u64()
+        i = i + 1u64
+    }
+    Option.Some(value)
+}
+
+fn for_each_ref_parse(args: Vec<str>) -> ForEachRefOptions fails { CliError } {
+    let format = "%(objectname) %(objecttype)\t%(refname)\n"
+    let has_format = false
+    let count: Option<u64> = .None
+    let sort_key = "refname"
+    let sort_desc = false
+    let patterns: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--format" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `format' requires a value\n")
+            }
+            format = args[i].clone()
+            has_format = true
+        } else if arg.starts_with("--format=") {
+            format = arg[9..arg.len()].clone()
+            has_format = true
+        } else if arg == "--count" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `count' requires a value\n")
+            }
+            count = for_each_ref_parse_len(args[i].clone())
+        } else if arg.starts_with("--count=") {
+            count = for_each_ref_parse_len(arg[8..arg.len()].clone())
+        } else if arg == "--sort" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `sort' requires a value\n")
+            }
+            let key = args[i].clone()
+            if key.starts_with("-") {
+                sort_desc = true
+                sort_key = key[1..key.len()].clone()
+            } else {
+                sort_desc = false
+                sort_key = key.clone()
+            }
+        } else if arg.starts_with("--sort=") {
+            let key = arg[7..arg.len()].clone()
+            if key.starts_with("-") {
+                sort_desc = true
+                sort_key = key[1..key.len()].clone()
+            } else {
+                sort_desc = false
+                sort_key = key.clone()
+            }
+        } else if arg == "--shell" || arg == "--perl" || arg == "--python" || arg == "--tcl" || arg == "--ignore-case" {
+            fail .NotImplemented("fatal: 'for-each-ref' option '$arg' is not supported in this build\n")
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `$arg'\nusage: git for-each-ref [<options>] [<pattern>]\n")
+        } else {
+            patterns.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    ForEachRefOptions {
+        format: format,
+        has_format: has_format,
+        count: count,
+        sort_key: sort_key,
+        sort_desc: sort_desc,
+        patterns: patterns,
+    }
+}
+
+fn for_each_ref_short_name(name: str) -> str {
+    if name.starts_with("refs/heads/") {
+        return name[11..name.len()].clone()
+    }
+    if name.starts_with("refs/tags/") {
+        return name[10..name.len()].clone()
+    }
+    if name.starts_with("refs/remotes/") {
+        return name[13..name.len()].clone()
+    }
+    if name.starts_with("refs/") {
+        return name[5..name.len()].clone()
+    }
+    name.clone()
+}
+
+fn for_each_ref_pattern_match(patterns: Vec<str>, name: str) -> bool {
+    if patterns.len() == 0u64 {
+        return true
+    }
+    for pattern in patterns {
+        if name == pattern {
+            return true
+        }
+        if pattern.ends_with("/") && name.starts_with(pattern) {
+            return true
+        }
+        if name.starts_with("${pattern}/") {
+            return true
+        }
+    }
+    false
+}
+
+fn for_each_ref_strip_name(name: str, count: u64) -> str {
+    let parts = name.split("/")
+    if count >= parts.len() {
+        return ""
+    }
+    let kept: Vec<str> = []
+    let i = count
+    while i < parts.len() {
+        kept.push(parts[i].clone())
+        i = i + 1u64
+    }
+    std.text.join(kept, "/")
+}
+
+fn for_each_ref_object_size(repo: git_core.Repo, entry: git_core.RefEntry) -> u64 needs { std.sys.Fs } {
+    match try { git_core.read(repo.git_dir, entry.oid)? } catch { git_core.GitError.Message(_) => return 0u64 } {
+        obj => return obj.data.len(),
+    }
+}
+
+fn for_each_ref_atom(repo: git_core.Repo, entry: git_core.RefEntry, atom: str, head_target: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    let base = atom.clone()
+    let modifier = ""
+    match std.text.find_sub_in(atom, 0u64, atom.len(), ":") {
+        .Some(pos) => {
+            base = atom[0..pos].clone()
+            modifier = atom[pos + 1u64..atom.len()].clone()
+        }
+        .None => (),
+    }
+    if base == "refname" {
+        if modifier == "short" {
+            return .Some(for_each_ref_short_name(entry.name))
+        }
+        if modifier.starts_with("strip=") {
+            let raw = modifier[6..modifier.len()].clone()
+            match for_each_ref_parse_len(raw) {
+                .Some(count) => return .Some(for_each_ref_strip_name(entry.name, count)),
+                .None => return Option.None,
+            }
+        }
+        return .Some(entry.name.clone())
+    }
+    if base == "objectname" {
+        if modifier == "short" {
+            return .Some(git_core.abbreviate_oid(repo.git_dir, entry.oid, 7u64))
+        }
+        if modifier.starts_with("short=") {
+            let raw = modifier[6..modifier.len()].clone()
+            match for_each_ref_parse_len(raw) {
+                .Some(count) => if count > 0u64 {
+                    return .Some(git_core.abbreviate_oid(repo.git_dir, entry.oid, count))
+                },
+                .None => return Option.None,
+            }
+        }
+        return .Some(entry.oid.clone())
+    }
+    if base == "objecttype" {
+        match try { git_core.read(repo.git_dir, entry.oid)? } catch { git_core.GitError.Message(_) => return Option.None } {
+            obj => return .Some(obj.kind.clone()),
+        }
+    }
+    if base == "objectsize" {
+        if modifier == "disk" {
+            let path = git_core.object_path(repo.git_dir, entry.oid)
+            let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return Option.None }
+            return .Some("${st.len}")
+        }
+        match try { git_core.read(repo.git_dir, entry.oid)? } catch { git_core.GitError.Message(_) => return Option.None } {
+            obj => return .Some("${obj.data.len()}"),
+        }
+    }
+    if base == "HEAD" {
+        match head_target {
+            .Some(target) => {
+                if entry.name == target {
+                    return .Some("*")
+                }
+                return .Some(" ")
+            }
+            .None => return .Some(" "),
+        }
+    }
+    if base == "symref" {
+        match entry.symref {
+            .Some(target) => return .Some(target.clone()),
+            .None => return .Some(""),
+        }
+    }
+    Option.None
+}
+
+fn for_each_ref_expand(repo: git_core.Repo, entry: git_core.RefEntry, format: str, head_target: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    let out = ""
+    let i = 0u64
+    while i < format.len() {
+        let ch = format.byte(i)
+        if ch == 37u8 && i + 1u64 < format.len() {
+            let next = format.byte(i + 1u64)
+            if next == 37u8 {
+                out = "${out}%"
+                i = i + 2u64
+                continue
+            }
+            if next == 40u8 {
+                let close = std.text.find_sub_in(format, i + 2u64, format.len(), ")")
+                match close {
+                    .Some(end) => {
+                        let atom = format[i + 2u64..end].clone()
+                        match for_each_ref_atom(repo, entry, atom, head_target) {
+                            .Some(value) => out = "${out}${value}",
+                            .None => return Option.None,
+                        }
+                        i = end + 1u64
+                        continue
+                    }
+                    .None => {
+                        out = "${out}%( "
+                        i = i + 2u64
+                        continue
+                    }
+                }
+            }
+            if next == 48u8 && i + 2u64 < format.len() && format.byte(i + 2u64) == 48u8 {
+                out = "${out}\u{0000}"
+                i = i + 3u64
+                continue
+            }
+        }
+        out = "${out}${format[i..i + 1u64]}"
+        i = i + 1u64
+    }
+    Option.Some(out)
+}
+
+pub fn run_for_each_ref(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let parsed = try { for_each_ref_parse(opts.command_args)? } catch { err => {
+        report_error(err)
+        return exit_code(err)
+    } }
+    let repo = match open_repo(opts) {
+        .Some(found) => found,
+        .None => {
+            write_stderr("fatal: not a git repository (or any of the parent directories): .git\n")
+            return 128
+        }
+    }
+    let _ = parsed.has_format
+    let refs = try { git_core.list_refs(repo.git_dir)? } catch { git_core.GitError.Message(text) => {
+        write_stderr("fatal: ${text}\n")
+        return 128
+    } }
+    let selected: Vec<git_core.RefEntry> = []
+    for entry in refs {
+        if for_each_ref_pattern_match(parsed.patterns, entry.name) {
+            selected.push(entry.clone())
+        }
+    }
+    if parsed.sort_key == "objectname" {
+        selected.sort_by { a, b => a.oid.cmp(b.oid) }
+        if parsed.sort_desc {
+            selected.reverse()
+        }
+    } else if parsed.sort_key == "objectsize" {
+        let desc = parsed.sort_desc
+        selected.sort_by { a, b =>
+            let av = for_each_ref_object_size(repo, a)
+            let bv = for_each_ref_object_size(repo, b)
+            let primary = if desc { bv.cmp(av) } else { av.cmp(bv) }
+            primary.then(a.name.cmp(b.name))
+        }
+    } else if parsed.sort_key != "refname" {
+        write_stderr("fatal: unknown field name: ${parsed.sort_key}\n")
+        return 128
+    } else if parsed.sort_desc {
+        selected.reverse()
+    }
+    let head_target = try { git_core.read_symbolic_ref(repo.git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => .None }
+    let emitted = 0u64
+    for entry in selected {
+        match parsed.count {
+            .Some(limit) => if emitted >= limit { break },
+            .None => (),
+        }
+        match for_each_ref_expand(repo, entry, parsed.format, head_target) {
+            .Some(line) => {
+                let record = if line.ends_with("\n") { line } else { "${line}\n" }
+                write_stdout(record)
+                emitted = emitted + 1u64
+            }
+            .None => {
+                write_stderr("fatal: unknown atom in format\n")
+                return 128
+            }
+        }
+    }
+    EXIT_OK
+}

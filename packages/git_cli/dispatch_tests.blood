@@ -9,7 +9,7 @@ fn vec_of_dispatch(items: [str]) -> Vec<str> {
 }
 
 test "--version prints required line and exits 0" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         let code = run_in(vec_of_dispatch(["--version"]), "/work")
         assert code == 0
         assert std.sys.Stdio.Capture.stdout_text()? == "git version 2.56.1 (blood 0.0.23)\n"
@@ -18,7 +18,7 @@ test "--version prints required line and exits 0" {
 }
 
 test "version subcommand matches --version" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         let code = run_in(vec_of_dispatch(["version"]), "/work")
         assert code == 0
         assert std.sys.Stdio.Capture.stdout_text()? == version_text()
@@ -27,7 +27,7 @@ test "version subcommand matches --version" {
 }
 
 test "version command rejects unimplemented options" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         let code = run_in(vec_of_dispatch(["version", "--build-options"]), "/work")
         assert code == 129
         assert std.sys.Stdio.Capture.stdout_text()? == ""
@@ -38,7 +38,7 @@ test "version command rejects unimplemented options" {
 }
 
 test "version command ignores non-options like stock" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         let code = run_in(vec_of_dispatch(["--version", "status"]), "/work")
         assert code == 0
         assert std.sys.Stdio.Capture.stdout_text()? == version_text()
@@ -47,7 +47,7 @@ test "version command ignores non-options like stock" {
 }
 
 test "version ignores lone dash and double dash like stock" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         let dash = run_in(vec_of_dispatch(["version", "-"]), "/work")
         assert dash == 0
         assert std.sys.Stdio.Capture.stdout_text()? == version_text()
@@ -60,7 +60,7 @@ test "version ignores lone dash and double dash like stock" {
 }
 
 test "version unknown option uses stock version usage and exits 129" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         let code = run_in(vec_of_dispatch(["--version", "--bogus"]), "/work")
         assert code == 129
         assert std.sys.Stdio.Capture.stdout_text()? == ""
@@ -70,7 +70,7 @@ test "version unknown option uses stock version usage and exits 129" {
 }
 
 test "help with trailing arguments is not silently accepted" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         let code = run_in(vec_of_dispatch(["--help", "--bogus"]), "/work")
         assert code == 129
         assert std.sys.Stdio.Capture.stdout_text()? == ""
@@ -81,7 +81,7 @@ test "help with trailing arguments is not silently accepted" {
 }
 
 test "unknown global option prints error and short usage on stderr" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         let code = run_in(vec_of_dispatch(["--bogus"]), "/work")
         assert code == 129
         assert std.sys.Stdio.Capture.stdout_text()? == ""
@@ -90,7 +90,7 @@ test "unknown global option prints error and short usage on stderr" {
 }
 
 test "unknown subcommand exits 1 with stock message" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         let code = run_in(vec_of_dispatch(["notacommand"]), "/work")
         assert code == 1
         assert std.sys.Stdio.Capture.stdout_text()? == ""
@@ -99,7 +99,7 @@ test "unknown subcommand exits 1 with stock message" {
 }
 
 test "known command absent from dispatch exits 129 and names command" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         let code = run_in(vec_of_dispatch(["status"]), "/work")
         assert code == 129
         assert std.sys.Stdio.Capture.stdout_text()? == ""
@@ -110,7 +110,7 @@ test "known command absent from dispatch exits 129 and names command" {
 }
 
 test "-C directory is validated before dispatch" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/work/repo")?
         let ok_code = run_in(vec_of_dispatch(["-C", "repo", "--version"]), "/work")
         assert ok_code == 0
@@ -125,7 +125,7 @@ test "-C directory is validated before dispatch" {
 }
 
 test "-c override does not disturb version output" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         let code = run_in(vec_of_dispatch(["-c", "user.name=Ada", "--version"]), "/work")
         assert code == 0
         assert std.sys.Stdio.Capture.stdout_text()? == version_text()
@@ -133,7 +133,7 @@ test "-c override does not disturb version output" {
 }
 
 test "no arguments prints full help to stdout and exits 1" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         let code = run_in(vec_of_dispatch([]), "/work")
         assert code == 1
         assert std.sys.Stdio.Capture.stdout_text()? == full_help()
@@ -142,7 +142,7 @@ test "no arguments prints full help to stdout and exits 1" {
 }
 
 test "--help and -h print full help and exit 0" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test } {
         let long_code = run_in(vec_of_dispatch(["--help"]), "/work")
         assert long_code == 0
         assert std.sys.Stdio.Capture.stdout_text()? == full_help()

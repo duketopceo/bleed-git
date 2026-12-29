@@ -1,0 +1,267 @@
+namespace git_core
+
+priv fn repo_test_vec(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+priv fn repo_test_some_str(value: Option<str>, expected: str) -> bool {
+    match value {
+        .Some(actual) => actual == expected,
+        .None => false,
+    }
+}
+
+test "config parser handles subsections quoting escapes comments and implicit bool" {
+    let text = "[core]\n\teditor = \"vim -f\" # comment\n\tsize = 5\n[remote \"origin\"]\n\turl = https://example.com/a\\tb\n\tflag\n\tquote = \"a\\\"b\\\\c\"\n"
+    let cfg = parse_config(text)?
+    match config_get(cfg, "core.editor") {
+        .Some(value) => assert value == "vim -f",
+        .None => assert false,
+    }
+    match config_get(cfg, "core.size") {
+        .Some(value) => assert value == "5",
+        .None => assert false,
+    }
+    match config_get(cfg, "remote.origin.url") {
+        .Some(value) => assert value == "https://example.com/a\tb",
+        .None => assert false,
+    }
+    match config_get(cfg, "remote.origin.quote") {
+        .Some(value) => assert value == "a\"b\\c",
+        .None => assert false,
+    }
+    match config_get(cfg, "remote.origin.flag") {
+        .Some(value) => assert value == "true",
+        .None => assert false,
+    }
+}
+
+test "config bool and integer parsing match stock value sets" {
+    assert parse_bool("true") is .Some(true)
+    assert parse_bool("YES") is .Some(true)
+    assert parse_bool("on") is .Some(true)
+    assert parse_bool("1") is .Some(true)
+    assert parse_bool("false") is .Some(false)
+    assert parse_bool("no") is .Some(false)
+    assert parse_bool("off") is .Some(false)
+    assert parse_bool("0") is .Some(false)
+    assert parse_bool("") is .Some(false)
+    assert parse_bool("maybe") is .None
+    assert parse_config_int("16") is .Some(16i64)
+    assert parse_config_int("0x10") is .Some(16i64)
+    assert parse_config_int("-3") == .Some(-3i64)
+    assert parse_config_int("1k") is .Some(1024i64)
+    assert parse_config_int("bogus") is .None
+}
+
+test "config set and add preserve stock section ordering" {
+    let cfg = parse_config("[core]\n\tbare = false\n[user]\n\tname = A\n")?
+    assert config_set(mut cfg, "core.editor", "vim")
+    let one = format_config(cfg)
+    assert one == "[core]\n\tbare = false\n\teditor = vim\n[user]\n\tname = A\n"
+    assert config_add(mut cfg, "core.autocrlf", "input")
+    let two = format_config(cfg)
+    assert two == "[core]\n\tbare = false\n\teditor = vim\n\tautocrlf = input\n[user]\n\tname = A\n"
+    assert config_add(mut cfg, "gc.auto", "0")
+    let three = format_config(cfg)
+    assert three == "[core]\n\tbare = false\n\teditor = vim\n\tautocrlf = input\n[user]\n\tname = A\n[gc]\n\tauto = 0\n"
+    assert config_unset(mut cfg, "core.editor")
+    assert config_get(cfg, "core.editor") is .None
+}
+
+test "config formatter quotes only stock triggers and escapes controls" {
+    let entries: Vec<ConfigEntry> = []
+    entries.push(ConfigEntry { key: "t.plain", value: "value", display_name: "plain" })
+    entries.push(ConfigEntry { key: "t.empty", value: "", display_name: "empty" })
+    entries.push(ConfigEntry { key: "t.lead", value: " x", display_name: "lead" })
+    entries.push(ConfigEntry { key: "t.hash", value: "a#b", display_name: "hash" })
+    entries.push(ConfigEntry { key: "t.semi", value: "a;b", display_name: "semi" })
+    entries.push(ConfigEntry { key: "t.esc", value: "a\nb\tc\\d\"e", display_name: "esc" })
+    let rendered = format_config(Config { entries: entries })
+    let expected = "[t]\n\tplain = value\n\tempty = \n\tlead = \" x\"\n\thash = \"a#b\"\n\tsemi = \"a;b\"\n\tesc = a\\nb\\tc\\\\d\\\"e\n"
+    assert rendered == expected
+}
+
+test "refnames accept normal refs and reject stock invalid patterns" {
+    assert is_valid_refname("refs/heads/main")
+    assert is_valid_refname("refs/tags/v1.0")
+    assert !is_valid_refname("HEAD")
+    assert is_valid_refname("refs/heads/HEAD")
+    assert !is_valid_refname("refs/heads/a..b")
+    assert !is_valid_refname("refs/heads/a b")
+    assert !is_valid_refname("refs/heads/a~1")
+    assert !is_valid_refname("refs/heads/a:b")
+    assert !is_valid_refname("refs/heads/.hidden")
+    assert !is_valid_refname("refs/heads/trailing.")
+    assert !is_valid_branch_name("bad..branch")
+    assert is_valid_branch_name("feature/good")
+}
+
+test "init repository layout and discovery work for normal bare and shared" {
+    provide { std.sys.MemFs } {
+        let normal = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        assert normal.git_dir == "/repo/.git"
+        assert !normal.reinitialized
+        assert std.sys.Fs.read_text("/repo/.git/HEAD")? == "ref: refs/heads/main\n"
+        let cfg = std.sys.Fs.read_text("/repo/.git/config")?
+        assert cfg.contains("bare = false")
+        assert cfg.contains("logallrefupdates = true")
+        assert std.sys.Fs.exists("/repo/.git/objects/info")?
+        assert std.sys.Fs.exists("/repo/.git/objects/pack")?
+        assert std.sys.Fs.exists("/repo/.git/refs/heads")?
+        assert std.sys.Fs.exists("/repo/.git/refs/tags")?
+        assert std.sys.Fs.exists("/repo/.git/hooks")?
+        assert std.sys.Fs.exists("/repo/.git/info")?
+        assert !std.sys.Fs.exists("/repo/.git/hooks/pre-commit")?
+
+        std.sys.Fs.make_dir_all("/repo/sub/deep")?
+        match discover_repo("/repo/sub/deep", .None, .None) {
+            .Some(found) => {
+                assert found.git_dir == "/repo/.git"
+                assert found.work_tree is .Some("/repo")
+                assert !found.is_bare
+            }
+            .None => assert false,
+        }
+
+        let bare = init_repository(InitRequest { work_dir: "/bare.git", bare: true, branch: "trunk", shared: 0i64, quiet: true })?
+        assert bare.git_dir == "/bare.git"
+        assert std.sys.Fs.read_text("/bare.git/HEAD")? == "ref: refs/heads/trunk\n"
+        assert std.sys.Fs.read_text("/bare.git/config")?.contains("bare = true")
+
+        let shared = init_repository(InitRequest { work_dir: "/shared", bare: false, branch: "main", shared: 1i64, quiet: true })?
+        assert shared.shared
+        assert std.sys.Fs.read_text("/shared/.git/config")?.contains("sharedrepository = 1")
+
+        let again = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        assert again.reinitialized
+        assert std.sys.Fs.read_text("/repo/.git/HEAD")? == "ref: refs/heads/main\n"
+    }
+}
+
+test "packed refs round trip preserves peeled tags and sorting" {
+    let oid = "ce013625030ba8dba906f756967f9e9ca394464a"
+    let other = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    let refs: Vec<PackedRef> = []
+    refs.push(PackedRef { name: "refs/tags/ann", oid: other.clone(), peeled: .Some(oid.clone()) })
+    refs.push(PackedRef { name: "refs/heads/main", oid: oid.clone(), peeled: .None })
+    let formatted = format_packed_refs(refs)
+    let expected = "# pack-refs with: peeled fully-peeled sorted\n${oid} refs/heads/main\n${other} refs/tags/ann\n^${oid}\n"
+    assert formatted == expected
+    let parsed = parse_packed_refs(formatted)?
+    assert parsed.len() == 2u64
+    assert parsed[0].name == "refs/heads/main"
+    assert parsed[0].peeled is .None
+    assert parsed[1].name == "refs/tags/ann"
+    match parsed[1].peeled {
+        .Some(value) => assert value == oid,
+        .None => assert false,
+    }
+}
+
+test "packed refs reject malformed peeled and ref lines" {
+    let no_ref = try { let _ = parse_packed_refs("^ce013625030ba8dba906f756967f9e9ca394464a\n")?; false } catch { GitError.Message(text) => text.contains("peeled") }
+    assert no_ref
+    let bad_oid = try { let _ = parse_packed_refs("zzzz refs/heads/main\n")?; false } catch { GitError.Message(text) => text.contains("malformed") }
+    assert bad_oid
+    let bad_name = try { let _ = parse_packed_refs("ce013625030ba8dba906f756967f9e9ca394464a refs/heads/a..b\n")?; false } catch { GitError.Message(text) => text.contains("malformed") }
+    assert bad_name
+}
+
+test "loose and symbolic refs update resolve list and write reflogs" {
+    provide { std.sys.MemFs } {
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let git_dir = "/repo/.git"
+        let oid = write(git_dir, "blob", b"hello\n")?
+        let first_logs = repo_test_vec(["refs/heads/main"])
+        update_ref(git_dir, RefUpdate {
+            name: "refs/heads/main",
+            new_oid: .Some(oid.clone()),
+            old_oid: .None,
+            no_deref: false,
+            message: "create main",
+            ident: "A U Thor <a@example.com> 1700000000 +0000",
+            log_refs: first_logs,
+        })?
+        match read_ref_value(git_dir, "refs/heads/main")? {
+            .Some(RefValue.Direct(value)) => assert value == oid,
+            _ => assert false,
+        }
+        let log = std.sys.Fs.read_text(reflog_path(git_dir, "refs/heads/main"))?
+        assert log == "${ZERO_OID} ${oid} A U Thor <a@example.com> 1700000000 +0000\tcreate main\n"
+
+        set_symbolic_ref(git_dir, SymbolicRefUpdate { name: "refs/heads/alias", target: "refs/heads/main", ident: "A U Thor <a@example.com> 1700000001 +0000", message: "alias", log_enabled: true })?
+        assert std.sys.Fs.read_text("/repo/.git/refs/heads/alias")? == "ref: refs/heads/main\n"
+        assert repo_test_some_str(resolve_ref(git_dir, "refs/heads/alias")?, oid)
+        assert repo_test_some_str(read_symbolic_ref(git_dir, "refs/heads/alias")?, "refs/heads/main")
+
+        set_symbolic_ref(git_dir, SymbolicRefUpdate { name: "HEAD", target: "refs/heads/alias", ident: "A U Thor <a@example.com> 1700000002 +0000", message: "head", log_enabled: true })?
+        assert repo_test_some_str(read_symbolic_ref(git_dir, "HEAD")?, "refs/heads/alias")
+        assert repo_test_some_str(resolve_ref(git_dir, "HEAD")?, oid)
+        let head_log = std.sys.Fs.read_text("/repo/.git/logs/HEAD")?
+        assert head_log.contains("${oid} ${oid} A U Thor <a@example.com> 1700000002 +0000\thead\n")
+
+        let listed = list_refs(git_dir)?
+        let names = repo_test_vec([])
+        for entry in listed {
+            names.push(entry.name.clone())
+        }
+        let joined = std.text.join(names, ",")
+        assert joined.contains("refs/heads/main")
+        assert joined.contains("refs/heads/alias")
+    }
+}
+
+test "deleting ref removes its reflog and appends zero to related logs" {
+    provide { std.sys.MemFs } {
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let git_dir = "/repo/.git"
+        let oid = write(git_dir, "blob", b"hello\n")?
+        let logs = repo_test_vec(["refs/heads/main", "refs/heads/alias", "HEAD"])
+        update_ref(git_dir, RefUpdate {
+            name: "refs/heads/main",
+            new_oid: .Some(oid.clone()),
+            old_oid: .None,
+            no_deref: false,
+            message: "create",
+            ident: "A U Thor <a@example.com> 1700000000 +0000",
+            log_refs: logs,
+        })?
+        assert std.sys.Fs.exists(reflog_path(git_dir, "refs/heads/main"))?
+        let delete_logs = repo_test_vec(["refs/heads/main", "refs/heads/alias", "HEAD"])
+        update_ref(git_dir, RefUpdate {
+            name: "refs/heads/main",
+            new_oid: .None,
+            old_oid: .Some(oid.clone()),
+            no_deref: false,
+            message: "delete",
+            ident: "A U Thor <a@example.com> 1700000003 +0000",
+            log_refs: delete_logs,
+        })?
+        assert read_ref_value(git_dir, "refs/heads/main")? is .None
+        assert !std.sys.Fs.exists(reflog_path(git_dir, "refs/heads/main"))?
+        let head = std.sys.Fs.read_text(reflog_path(git_dir, "HEAD"))?
+        assert head.ends_with("${oid} ${ZERO_OID} A U Thor <a@example.com> 1700000003 +0000\tdelete\n")
+    }
+}
+
+test "lock create busy keeps lock file and does not touch target" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Fs.write("/repo/.git/index.lock", b"held")?
+        let busy = try {
+            write_locked("/repo/.git/index", b"data")?
+            false
+        } catch {
+            LockError.Busy(path) => path == "/repo/.git/index.lock",
+            LockError.Io(_) => false,
+        }
+        assert busy
+        assert std.sys.Fs.read_text("/repo/.git/index.lock")? == "held"
+        assert !std.sys.Fs.exists("/repo/.git/index")?
+    }
+}

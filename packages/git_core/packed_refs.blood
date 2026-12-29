@@ -1,0 +1,107 @@
+namespace git_core
+
+pub struct PackedRef {
+    pub name: str
+    pub oid: str
+    pub peeled: Option<str>
+}
+
+pub fn parse_packed_refs(text: str) -> Vec<PackedRef> fails { GitError } {
+    let refs: Vec<PackedRef> = []
+    let lines = std.text.lines(text)
+    for raw in lines {
+        let line = raw.trim()
+        if line.len() == 0u64 || line.starts_with("#") {
+            continue
+        }
+        if line.starts_with("^") {
+            if refs.len() == 0u64 {
+                fail .Message("packed-refs: peeled line without ref")
+            }
+            let peeled = line[1..line.len()].trim()
+            if !is_hex_oid(peeled) {
+                fail .Message("packed-refs: invalid peeled oid")
+            }
+            let last = refs.len() - 1u64
+            let existing = refs[last]
+            if existing.peeled is .Some(_) {
+                fail .Message("packed-refs: duplicate peeled line")
+            }
+            refs[last] = PackedRef {
+                name: existing.name.clone(),
+                oid: existing.oid.clone(),
+                peeled: .Some(peeled.clone()),
+            }
+            continue
+        }
+        let space = std.text.find_sub_in(line, 0u64, line.len(), " ")
+        match space {
+            .None => fail .Message("packed-refs: malformed line"),
+            .Some(pos) => {
+                let oid = line[0..pos]
+                let name = line[pos + 1u64..line.len()].trim()
+                if !is_hex_oid(oid) || !is_valid_refname(name) {
+                    fail .Message("packed-refs: malformed line")
+                }
+                refs.push(PackedRef {
+                    name: name.clone(),
+                    oid: oid.clone(),
+                    peeled: .None,
+                })
+            }
+        }
+    }
+    refs
+}
+
+pub fn format_packed_refs(refs: Vec<PackedRef>) -> str {
+    let sorted = refs.clone()
+    sorted.sort_by { a, b => a.name.cmp(b.name) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("# pack-refs with: peeled fully-peeled sorted\n")
+    for entry in sorted {
+        out.push_str(entry.oid)
+        out.push_byte(32u8)
+        out.push_str(entry.name)
+        out.push_byte(10u8)
+        if entry.peeled is .Some(peeled) {
+            out.push_byte(94u8)
+            out.push_str(peeled)
+            out.push_byte(10u8)
+        }
+    }
+    out.into_str() ?? ""
+}
+
+pub fn load_packed_refs(git_dir: str) -> Vec<PackedRef> needs { std.sys.Fs } fails { GitError } {
+    let path = std.path.join(git_dir, "packed-refs")
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return []
+    }
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => fail .Message("could not read packed-refs")
+        std.Malformed { .. } => fail .Message("invalid UTF-8 in packed-refs")
+    }
+    let parsed = parse_packed_refs(text)?
+    parsed
+}
+
+pub fn save_packed_refs_locked(git_dir: str, refs: Vec<PackedRef>) -> () needs { std.sys.Fs } fails { LockError } {
+    let path = std.path.join(git_dir, "packed-refs")
+    let text = format_packed_refs(refs)
+    let bytes = std.bytes.of_str(text)
+    let saved = write_locked(path, bytes)?
+    saved
+}
+
+pub fn packed_ref_by_name(refs: Vec<PackedRef>, name: str) -> Option<PackedRef> {
+    for entry in refs {
+        if entry.name == name {
+            return .Some(entry.clone())
+        }
+    }
+    .None
+}

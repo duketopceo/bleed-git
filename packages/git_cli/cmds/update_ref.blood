@@ -1,0 +1,444 @@
+namespace git_cli
+
+struct UpdateRefOptions {
+    message: str,
+    delete: bool,
+    no_deref: bool,
+    create_reflog: bool,
+    from_stdin: bool,
+    stdout_mode: bool,
+    args: Vec<str>,
+}
+
+struct UpdateRefTxnOp {
+    kind: str,
+    name: str,
+    new_raw: Option<str>,
+    old_raw: Option<str>,
+}
+
+fn update_ref_parse(args: Vec<str>) -> UpdateRefOptions fails { CliError } {
+    let message = ""
+    let delete = false
+    let no_deref = false
+    let create_reflog = false
+    let from_stdin = false
+    let stdout_mode = false
+    let rest: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "-d" {
+            delete = true
+        } else if arg == "-m" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `m' requires a value\n")
+            }
+            message = args[i].clone()
+        } else if arg.starts_with("-m") && arg.len() > 2u64 {
+            message = arg[2..arg.len()].clone()
+        } else if arg == "--no-deref" {
+            no_deref = true
+        } else if arg == "--create-reflog" {
+            create_reflog = true
+        } else if arg == "--stdin" {
+            from_stdin = true
+        } else if arg == "-z" {
+            stdout_mode = true
+        } else if arg == "--batch-updates" {
+            from_stdin = true
+        } else if arg == "--" {
+            () 
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `$arg'\nusage: git update-ref [<options>] -d <ref> [<old-oid>]\n   or: git update-ref [<options>]    <ref> <new-oid> [<old-oid>]\n")
+        } else {
+            rest.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    UpdateRefOptions {
+        message: message,
+        delete: delete,
+        no_deref: no_deref,
+        create_reflog: create_reflog,
+        from_stdin: from_stdin,
+        stdout_mode: stdout_mode,
+        args: rest,
+    }
+}
+
+fn update_ref_read_stdin() -> str needs { std.sys.Stdio } fails { CliError } {
+    let buf = std.bytes.Bytes.new()
+    let n = 1u64
+    while n > 0u64 {
+        n = try { std.sys.Stdio.read_in(mut buf)? } catch { std.sys.IoError { .. } => fail .Failure("error: could not read stdin\n") }
+    }
+    let text = try { buf.into_str()? } catch { std.Malformed { .. } => fail .Fatal("fatal: stdin is not valid UTF-8\n") }
+    text
+}
+
+pub fn update_ref_log_enabled(opts: GlobalOptions, repo: git_core.Repo, target: str, explicit_create: bool) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if explicit_create {
+        return true
+    }
+    let cfg = try { load_effective_config(opts, .Some(repo.clone()))? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
+    let log_raw = config_lookup(opts, cfg, "core.logallrefupdates")
+    let enabled_default = !repo.is_bare
+    let enabled = match log_raw {
+        .Some(raw) => {
+            if raw.trim() == "always" {
+                true
+            } else {
+                git_core.parse_bool(raw) ?? enabled_default
+            }
+        }
+        .None => enabled_default,
+    }
+    let existing_log = std.path.join(std.path.join(repo.git_dir, "logs"), target)
+    let has_existing = try { std.sys.Fs.exists(existing_log)? } catch { std.sys.IoError { .. } => false }
+    if has_existing {
+        return true
+    }
+    if !enabled {
+        return false
+    }
+    if log_raw is .Some(_) && log_raw == .Some("always") {
+        return true
+    }
+    target == "HEAD" || target.starts_with("refs/heads/") || target.starts_with("refs/remotes/") || target.starts_with("refs/notes/")
+}
+
+fn update_ref_symbolic_final(git_dir: str, start: str) -> str needs { std.sys.Fs } {
+    let current = start.clone()
+    let depth = 0u64
+    while depth <= 16u64 {
+        let next: Option<str> = try { git_core.read_symbolic_ref(git_dir, current)? } catch { git_core.GitError.Message(_) => .None }
+        match next {
+            .Some(value) => {
+                current = value
+                depth = depth + 1u64
+            }
+            .None => return current.clone(),
+        }
+    }
+    current.clone()
+}
+
+priv fn update_ref_log_refs(opts: GlobalOptions, repo: git_core.Repo, name: str, no_deref: bool, create_reflog: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let names: Vec<str> = []
+    let current = name.clone()
+    names.push(current.clone())
+    let target = if no_deref {
+        name.clone()
+    } else {
+        let mut_target = update_ref_symbolic_final(repo.git_dir, current)
+        let depth = 0u64
+        let cur = current.clone()
+        let done = false
+        while !done && depth <= 16u64 {
+            let next: Option<str> = try { git_core.read_symbolic_ref(repo.git_dir, cur)? } catch { git_core.GitError.Message(_) => .None }
+            match next {
+                .Some(value) => {
+                    if !names.contains(value.clone()) {
+                        names.push(value.clone())
+                    }
+                    cur = value
+                    depth = depth + 1u64
+                }
+                .None => {
+                    done = true
+                }
+            }
+        }
+        let _ = cur
+        mut_target
+    }
+    let related: Vec<str> = []
+    related.push("HEAD")
+    let entries = try { git_core.list_refs(repo.git_dir)? } catch { git_core.GitError.Message(_) => [] }
+    for entry in entries {
+        match entry.symref {
+            .Some(_) => related.push(entry.name.clone()),
+            .None => (),
+        }
+    }
+    for candidate in related {
+        if names.contains(candidate.clone()) {
+            continue
+        }
+        let final_target = update_ref_symbolic_final(repo.git_dir, candidate)
+        if final_target == target {
+            names.push(candidate.clone())
+        }
+    }
+    let enabled: Vec<str> = []
+    for refname in names {
+        if update_ref_log_enabled(opts, repo, refname, create_reflog) {
+            enabled.push(refname.clone())
+        }
+    }
+    enabled
+}
+
+fn update_ref_txn_duplicate(ops: Vec<UpdateRefTxnOp>) -> Option<str> {
+    let seen: Vec<str> = []
+    for op in ops {
+        if seen.contains(op.name.clone()) {
+            return Option.Some(op.name.clone())
+        }
+        seen.push(op.name.clone())
+    }
+    Option.None
+}
+
+fn update_ref_resolve_oid(git_dir: str, raw: str) -> Option<str> needs { std.sys.Fs } {
+    if raw.len() == 0u64 {
+        return .Some(git_core.ZERO_OID.clone())
+    }
+    if raw == git_core.ZERO_OID {
+        return .Some(git_core.ZERO_OID.clone())
+    }
+    if raw.len() == 40u64 {
+        let all_hex = git_core.resolve_revision(git_dir, raw)
+        return all_hex
+    }
+    git_core.resolve_revision(git_dir, raw)
+}
+
+fn update_ref_report_error(err: git_core.RefUpdateError, refname: str) -> u8 needs { std.sys.Stdio } {
+    match err {
+        git_core.RefUpdateError.Locked(_name, target, busy_path) => {
+            write_stderr("fatal: update_ref failed for ref '${refname}': cannot lock ref '${target}': Unable to create '${busy_path}': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale\n")
+            128
+        }
+        git_core.RefUpdateError.Message(text) => {
+            write_stderr("fatal: update_ref failed for ref '${refname}': ${text}\n")
+            128
+        }
+    }
+}
+
+priv fn update_ref_apply(opts: GlobalOptions, repo: git_core.Repo, name: str, new_raw: Option<str>, old_raw: Option<str>, message: str, no_deref: bool, create_reflog: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let new_oid: Option<str> = match new_raw {
+        .Some(raw) => match update_ref_resolve_oid(repo.git_dir, raw) {
+            .Some(oid) => .Some(oid),
+            .None => {
+                write_stderr("fatal: update_ref failed for ref '${name}': trying to write ref '${name}' with nonexistent object ${raw}\n")
+                return 128
+            }
+        },
+        .None => .None,
+    }
+    let old_oid: Option<str> = match old_raw {
+        .Some(raw) => match update_ref_resolve_oid(repo.git_dir, raw) {
+            .Some(oid) => .Some(oid),
+            .None => {
+                write_stderr("fatal: update_ref failed for ref '${name}': cannot lock ref '${name}': unable to resolve reference '${raw}'\n")
+                return 128
+            }
+        },
+        .None => .None,
+    }
+    let ident = committer_ident(opts, .Some(repo.clone()))
+    let log_refs = update_ref_log_refs(opts, repo, name, no_deref, create_reflog)
+    let update = git_core.RefUpdate {
+        name: name.clone(),
+        new_oid: new_oid,
+        old_oid: old_oid,
+        no_deref: no_deref,
+        message: message.clone(),
+        ident: ident,
+        log_refs: log_refs,
+    }
+    try {
+        git_core.update_ref(repo.git_dir, update)?
+    } catch {
+        err => return update_ref_report_error(err, name)
+    }
+    EXIT_OK
+}
+
+priv fn update_ref_apply_txn(opts: GlobalOptions, repo: git_core.Repo, op: UpdateRefTxnOp, message: str, no_deref: bool, create_reflog: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    if op.kind == "update" || op.kind == "create" || op.kind == "delete" {
+        return update_ref_apply(opts, repo, op.name, op.new_raw, op.old_raw, message, no_deref, create_reflog)
+    }
+    let name = op.name.clone()
+    let old_value = op.old_raw.clone()
+    let current = try { git_core.resolve_ref(repo.git_dir, name)? } catch { git_core.GitError.Message(_) => .None }
+    match old_value {
+        .Some(expected_raw) => match update_ref_resolve_oid(repo.git_dir, expected_raw) {
+            .Some(expected) => match current {
+                .Some(actual) => if actual != expected {
+                    write_stderr("fatal: verify failed for ref '${name}': is at ${actual} but expected ${expected}\n")
+                    return 128
+                },
+                .None => {
+                    write_stderr("fatal: verify failed for ref '${name}': reference missing\n")
+                    return 128
+                }
+            },
+            .None => {
+                write_stderr("fatal: verify failed for ref '${name}': unable to resolve '${expected_raw}'\n")
+                return 128
+            }
+        },
+        .None => if current is .None {
+            write_stderr("fatal: verify failed for ref '${name}': reference missing\n")
+            return 128
+        },
+    }
+    EXIT_OK
+}
+
+pub fn run_update_ref(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let parsed = try { update_ref_parse(opts.command_args)? } catch { err => {
+        report_error(err)
+        return exit_code(err)
+    } }
+    let repo = match open_repo(opts) {
+        .Some(found) => found,
+        .None => {
+            write_stderr("fatal: not a git repository (or any of the parent directories): .git\n")
+            return 128
+        }
+    }
+    if parsed.from_stdin {
+        let input = try { update_ref_read_stdin()? } catch { err => {
+            report_error(err)
+            return exit_code(err)
+        } }
+        let lines = std.text.lines(input)
+        let txn_active = false
+        let txn_prepared = false
+        let txn_no_deref = parsed.no_deref
+        let txn_ops: Vec<UpdateRefTxnOp> = []
+        for line in lines {
+            let trimmed = line.trim()
+            if trimmed.len() == 0u64 || trimmed.starts_with("#") {
+                continue
+            }
+            let tokens = trimmed.split_whitespace()
+            let command = tokens[0].clone()
+            if command == "start" {
+                txn_active = true
+                txn_prepared = false
+                txn_ops = []
+                write_stdout("start: ok\n")
+                continue
+            }
+            if command == "prepare" {
+                match update_ref_txn_duplicate(txn_ops) {
+                    .Some(dup) => {
+                        write_stderr("fatal: prepare: multiple updates for ref '${dup}' not allowed\n")
+                        return 128
+                    }
+                    .None => (),
+                }
+                txn_prepared = true
+                write_stdout("prepare: ok\n")
+                continue
+            }
+            if command == "abort" {
+                txn_active = false
+                txn_prepared = false
+                txn_ops = []
+                write_stdout("abort: ok\n")
+                continue
+            }
+            if command == "commit" {
+                match update_ref_txn_duplicate(txn_ops) {
+                    .Some(dup) => {
+                        write_stderr("fatal: commit: multiple updates for ref '${dup}' not allowed\n")
+                        return 128
+                    }
+                    .None => (),
+                }
+                for op in txn_ops.clone() {
+                    let code = update_ref_apply_txn(opts, repo, op, parsed.message, txn_no_deref, parsed.create_reflog)
+                    if code != EXIT_OK {
+                        return code
+                    }
+                }
+                txn_active = false
+                txn_prepared = false
+                txn_ops = []
+                write_stdout("commit: ok\n")
+                continue
+            }
+            if command == "option" {
+                if tokens.len() >= 2u64 && tokens[1] == "no-deref" {
+                    txn_no_deref = true
+                } else if tokens.len() >= 2u64 {
+                    write_stderr("fatal: unknown option: ${tokens[1]}\n")
+                    return 128
+                }
+                continue
+            }
+            if command == "update" && tokens.len() >= 3u64 {
+                let old_value: Option<str> = if tokens.len() >= 4u64 { .Some(tokens[3].clone()) } else { .None }
+                let op = UpdateRefTxnOp { kind: "update", name: tokens[1].clone(), new_raw: .Some(tokens[2].clone()), old_raw: old_value }
+                if txn_active {
+                    txn_ops.push(op.clone())
+                } else {
+                    let code = update_ref_apply(opts, repo, op.name, op.new_raw, op.old_raw, parsed.message, parsed.no_deref, parsed.create_reflog)
+                    if code != EXIT_OK {
+                        return code
+                    }
+                }
+            } else if command == "create" && tokens.len() >= 3u64 {
+                let op = UpdateRefTxnOp { kind: "create", name: tokens[1].clone(), new_raw: .Some(tokens[2].clone()), old_raw: .Some(git_core.ZERO_OID.clone()) }
+                if txn_active {
+                    txn_ops.push(op.clone())
+                } else {
+                    let code = update_ref_apply(opts, repo, op.name, op.new_raw, op.old_raw, parsed.message, parsed.no_deref, parsed.create_reflog)
+                    if code != EXIT_OK {
+                        return code
+                    }
+                }
+            } else if command == "delete" && tokens.len() >= 2u64 {
+                let old_value: Option<str> = if tokens.len() >= 3u64 { .Some(tokens[2].clone()) } else { .None }
+                let op = UpdateRefTxnOp { kind: "delete", name: tokens[1].clone(), new_raw: .None, old_raw: old_value }
+                if txn_active {
+                    txn_ops.push(op.clone())
+                } else {
+                    let code = update_ref_apply(opts, repo, op.name, op.new_raw, op.old_raw, parsed.message, parsed.no_deref, parsed.create_reflog)
+                    if code != EXIT_OK {
+                        return code
+                    }
+                }
+            } else if command == "verify" && tokens.len() >= 2u64 {
+                let old_value: Option<str> = if tokens.len() >= 3u64 { .Some(tokens[2].clone()) } else { .None }
+                let op = UpdateRefTxnOp { kind: "verify", name: tokens[1].clone(), new_raw: .None, old_raw: old_value }
+                if txn_active {
+                    txn_ops.push(op.clone())
+                } else {
+                    let code = update_ref_apply_txn(opts, repo, op, parsed.message, parsed.no_deref, parsed.create_reflog)
+                    if code != EXIT_OK {
+                        return code
+                    }
+                }
+            } else {
+                write_stderr("fatal: unknown command: ${trimmed}\n")
+                return 128
+            }
+        }
+        let _ = txn_prepared
+        return EXIT_OK
+    }
+    if parsed.args.is_empty() {
+        report_error(.CommandUsage("usage: git update-ref [<options>] -d <ref> [<old-oid>]\n   or: git update-ref [<options>]    <ref> <new-oid> [<old-oid>]\n"))
+        return 129
+    }
+    let name = parsed.args[0].clone()
+    if parsed.delete {
+        let old_raw: Option<str> = if parsed.args.len() >= 2u64 { .Some(parsed.args[1].clone()) } else { .None }
+        return update_ref_apply(opts, repo, name, .None, old_raw, parsed.message, parsed.no_deref, parsed.create_reflog)
+    }
+    if parsed.args.len() < 2u64 {
+        report_error(.CommandUsage("usage: git update-ref [<options>] -d <ref> [<old-oid>]\n   or: git update-ref [<options>]    <ref> <new-oid> [<old-oid>]\n"))
+        return 129
+    }
+    let old_raw: Option<str> = if parsed.args.len() >= 3u64 { .Some(parsed.args[2].clone()) } else { .None }
+    update_ref_apply(opts, repo, name, .Some(parsed.args[1].clone()), old_raw, parsed.message, parsed.no_deref, parsed.create_reflog)
+}

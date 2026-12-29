@@ -1,0 +1,264 @@
+namespace git_cli
+
+struct ShowRefOptions {
+    heads: bool,
+    tags: bool,
+    dereference: bool,
+    verify: bool,
+    quiet: bool,
+    exists_mode: bool,
+    head_include: bool,
+    hash_only: bool,
+    hash_len: Option<u64>,
+    abbrev_set: bool,
+    abbrev_len: Option<u64>,
+    patterns: Vec<str>,
+}
+
+fn show_ref_parse_len(raw: str) -> Option<u64> {
+    if raw.len() == 0u64 {
+        return Option.None
+    }
+    let value = 0u64
+    let i = 0u64
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return Option.None
+        }
+        value = value * 10u64 + (b - 48u8).to_u64()
+        i = i + 1u64
+    }
+    Option.Some(value)
+}
+
+fn show_ref_parse(args: Vec<str>) -> ShowRefOptions fails { CliError } {
+    let heads = false
+    let tags = false
+    let dereference = false
+    let verify = false
+    let quiet = false
+    let exists_mode = false
+    let head_include = false
+    let hash_only = false
+    let hash_len: Option<u64> = .None
+    let abbrev_set = false
+    let abbrev_len: Option<u64> = .None
+    let patterns: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--heads" || arg == "--branches" {
+            heads = true
+        } else if arg == "--tags" {
+            tags = true
+        } else if arg == "-d" || arg == "--dereference" {
+            dereference = true
+        } else if arg == "--verify" {
+            verify = true
+        } else if arg == "-q" || arg == "--quiet" {
+            quiet = true
+        } else if arg == "--exists" {
+            exists_mode = true
+        } else if arg == "--head" {
+            head_include = true
+        } else if arg == "-s" || arg == "--hash" {
+            hash_only = true
+        } else if arg.starts_with("--hash=") {
+            hash_only = true
+            hash_len = show_ref_parse_len(arg[7..arg.len()].clone())
+        } else if arg == "--abbrev" {
+            abbrev_set = true
+        } else if arg.starts_with("--abbrev=") {
+            abbrev_set = true
+            abbrev_len = show_ref_parse_len(arg[9..arg.len()].clone())
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `$arg'\nusage: git show-ref [--head] [-d | --dereference]\n     [-s | --hash[=<n>]] [--abbrev[=<n>]] [--tags]\n     [--heads] [--] [<pattern>...]\n")
+        } else {
+            patterns.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    ShowRefOptions {
+        heads: heads,
+        tags: tags,
+        dereference: dereference,
+        verify: verify,
+        quiet: quiet,
+        exists_mode: exists_mode,
+        head_include: head_include,
+        hash_only: hash_only,
+        hash_len: hash_len,
+        abbrev_set: abbrev_set,
+        abbrev_len: abbrev_len,
+        patterns: patterns,
+    }
+}
+
+fn show_ref_peel_all(git_dir: str, oid: str) -> Option<str> needs { std.sys.Fs } {
+    let current = oid.clone()
+    let peeled: Option<str> = .None
+    let depth = 0u64
+    while depth < 16u64 {
+        let next = try { git_core.peel_once(git_dir, current)? } catch { git_core.GitError.Message(_) => .None }
+        match next {
+            .Some(value) => {
+                peeled = .Some(value.clone())
+                current = value
+            }
+            .None => break,
+        }
+        depth = depth + 1u64
+    }
+    peeled
+}
+
+fn show_ref_name_selected(opt: ShowRefOptions, name: str) -> bool {
+    if opt.heads || opt.tags {
+        if opt.heads && name.starts_with("refs/heads/") {
+            return true
+        }
+        if opt.tags && name.starts_with("refs/tags/") {
+            return true
+        }
+        return false
+    }
+    true
+}
+
+fn show_ref_pattern_match(patterns: Vec<str>, name: str) -> bool {
+    if patterns.len() == 0u64 {
+        return true
+    }
+    for pattern in patterns {
+        if name == pattern || name.ends_with("/${pattern}") {
+            return true
+        }
+    }
+    false
+}
+
+fn show_ref_effective_len(parsed: ShowRefOptions) -> Option<u64> {
+    match parsed.abbrev_len {
+        .Some(n) => if n > 0u64 { return .Some(n) },
+        .None => (),
+    }
+    match parsed.hash_len {
+        .Some(n) => if n > 0u64 { return .Some(n) },
+        .None => (),
+    }
+    if parsed.abbrev_set && parsed.abbrev_len is .None {
+        return .Some(7u64)
+    }
+    Option.None
+}
+
+fn show_ref_format_oid(git_dir: str, oid: str, parsed: ShowRefOptions) -> str needs { std.sys.Fs } {
+    match show_ref_effective_len(parsed) {
+        .Some(n) => git_core.abbreviate_oid(git_dir, oid, n),
+        .None => oid.clone(),
+    }
+}
+
+fn show_ref_write_ref(git_dir: str, oid: str, name: str, parsed: ShowRefOptions) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    if parsed.quiet {
+        return ()
+    }
+    let rendered = show_ref_format_oid(git_dir, oid, parsed)
+    if parsed.hash_only {
+        write_stdout("${rendered}\n")
+    } else {
+        write_stdout("${rendered} ${name}\n")
+    }
+}
+
+pub fn run_show_ref(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let parsed = try { show_ref_parse(opts.command_args)? } catch { err => {
+        report_error(err)
+        return exit_code(err)
+    } }
+    let repo = match open_repo(opts) {
+        .Some(found) => found,
+        .None => {
+            write_stderr("fatal: not a git repository (or any of the parent directories): .git\n")
+            return 128
+        }
+    }
+    if parsed.verify || parsed.exists_mode {
+        if parsed.patterns.is_empty() {
+            return 1
+        }
+        for pattern in parsed.patterns {
+            let oid: Option<str> = if pattern == "HEAD" {
+                try { git_core.resolve_ref(repo.git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => .None }
+            } else if git_core.is_valid_refname(pattern) {
+                try { git_core.resolve_ref(repo.git_dir, pattern)? } catch { git_core.GitError.Message(_) => .None }
+            } else {
+                .None
+            }
+            match oid {
+                .Some(found) => {
+                    if parsed.exists_mode {
+                        return EXIT_OK
+                    }
+                    show_ref_write_ref(repo.git_dir, found, pattern, parsed)
+                }
+                .None => {
+                    if parsed.exists_mode {
+                        return 1
+                    }
+                    if parsed.quiet {
+                        return 1
+                    }
+                    write_stderr("fatal: '${pattern}' - not a valid ref\n")
+                    return 128
+                }
+            }
+        }
+        return EXIT_OK
+    }
+    let refs = try { git_core.list_refs(repo.git_dir)? } catch { git_core.GitError.Message(text) => {
+        write_stderr("fatal: ${text}\n")
+        return 128
+    } }
+    let found_any = false
+    if parsed.head_include {
+        let head_oid: Option<str> = try { git_core.resolve_ref(repo.git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => .None }
+        match head_oid {
+            .Some(oid) => {
+                found_any = true
+                show_ref_write_ref(repo.git_dir, oid, "HEAD", parsed)
+            }
+            .None => (),
+        }
+    }
+    for entry in refs {
+        if !show_ref_name_selected(parsed, entry.name) {
+            continue
+        }
+        if !show_ref_pattern_match(parsed.patterns, entry.name) {
+            continue
+        }
+        found_any = true
+        show_ref_write_ref(repo.git_dir, entry.oid, entry.name, parsed)
+        if parsed.dereference {
+            let peeled: Option<str> = match entry.peeled.clone() {
+                .Some(value) => .Some(value),
+                .None => show_ref_peel_all(repo.git_dir, entry.oid),
+            }
+            match peeled {
+                .Some(value) => {
+                    if !parsed.quiet {
+                        let rendered = show_ref_format_oid(repo.git_dir, value, parsed)
+                        write_stdout("${rendered} ${entry.name}^{}\n")
+                    }
+                }
+                .None => (),
+            }
+        }
+    }
+    if parsed.patterns.len() > 0u64 && !found_any {
+        return 1
+    }
+    EXIT_OK
+}

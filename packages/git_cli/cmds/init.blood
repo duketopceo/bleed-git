@@ -1,0 +1,125 @@
+namespace git_cli
+
+struct InitCliOptions {
+    dir: str,
+    branch: Option<str>,
+    bare: bool,
+    quiet: bool,
+    shared: i64,
+}
+
+fn init_parse(args: Vec<str>) -> InitCliOptions fails { CliError } {
+    let dir = "."
+    let branch: Option<str> = .None
+    let bare = false
+    let quiet = false
+    let shared = 0i64
+    let positional = 0u64
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "-b" || arg == "--initial-branch" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `${arg}' requires a value\n")
+            }
+            branch = .Some(args[i].clone())
+        } else if arg.starts_with("--initial-branch=") {
+            branch = .Some(arg[17..arg.len()].clone())
+        } else if arg == "--bare" {
+            bare = true
+        } else if arg == "-q" || arg == "--quiet" {
+            quiet = true
+        } else if arg == "--shared" {
+            shared = 1i64
+        } else if arg.starts_with("--shared=") {
+            let value = arg[9..arg.len()].clone()
+            if value == "false" || value == "0" {
+                shared = 0i64
+            } else if value == "group" || value == "true" || value == "1" || value == "umask" {
+                shared = 1i64
+            } else if value == "all" || value == "world" || value == "everybody" || value == "2" {
+                shared = 2i64
+            } else {
+                fail .Fatal("fatal: option '--shared' expects a value of 'true', 'false', 'umask', 'group', 'all', 'world', or 'everybody'\n")
+            }
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `$arg'\nusage: git init [-q | --quiet] [--bare] [--template=<template-directory>] [--separate-git-dir=<git-dir>] [-b <branch-name> | --initial-branch=<branch-name>] [--shared[=(false|true|umask|group|all|world|everybody)]] [<directory>]\n")
+        } else {
+            positional = positional + 1u64
+            if positional > 1u64 {
+                fail .CommandUsage("usage: git init [-q | --quiet] [--bare] [--template=<template-directory>] [--separate-git-dir=<git-dir>] [-b <branch-name> | --initial-branch=<branch-name>] [--shared[=(false|true|umask|group|all|world|everybody)]] [<directory>]\n")
+            }
+            dir = arg.clone()
+        }
+        i = i + 1u64
+    }
+    InitCliOptions { dir: dir, branch: branch, bare: bare, quiet: quiet, shared: shared }
+}
+
+fn init_default_branch() -> str needs { std.sys.Fs, std.sys.Env } {
+    match std.sys.Env.var("GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME") {
+        .Some(value) => {
+            if value.len() > 0u64 {
+                return value.clone()
+            }
+        }
+        .None => (),
+    }
+    let cfg = try { load_global_config()? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
+    match git_core.config_get(cfg, "init.defaultbranch") {
+        .Some(value) => value.clone(),
+        .None => "master",
+    }
+}
+
+pub fn run_init(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let parsed = try { init_parse(opts.command_args)? } catch { err => {
+        report_error(err)
+        return exit_code(err)
+    } }
+    let explicit_branch = match parsed.branch {
+        .Some(value) => true,
+        .None => false,
+    }
+    let branch = match parsed.branch {
+        .Some(value) => value.clone(),
+        .None => init_default_branch(),
+    }
+    if !git_core.is_valid_branch_name(branch) {
+        if explicit_branch {
+            write_stderr("fatal: invalid branch name: '$branch'\n")
+        } else {
+            write_stderr("fatal: invalid branch name: init.defaultBranch = $branch\n")
+        }
+        return 128
+    }
+    let work_dir = if std.path.is_abs(parsed.dir) {
+        parsed.dir.clone()
+    } else {
+        std.path.join(opts.cwd, parsed.dir)
+    }
+    let normalized = std.path.normalize(work_dir)
+    let req = git_core.InitRequest {
+        work_dir: normalized,
+        bare: parsed.bare,
+        branch: branch,
+        shared: parsed.shared,
+        quiet: parsed.quiet,
+    }
+    let result = try {
+        git_core.init_repository(req)?
+    } catch {
+        git_core.GitError.Message(text) => {
+            write_stderr("fatal: $text\n")
+            return 128
+        }
+    }
+    let _ = result.reinitialized
+    if !parsed.quiet {
+        let kind_text = if result.shared { "shared Git" } else { "Git" }
+        let verb = if result.reinitialized { "Reinitialized existing" } else { "Initialized empty" }
+        write_stdout("${verb} ${kind_text} repository in ${result.git_dir}/\n")
+    }
+    EXIT_OK
+}

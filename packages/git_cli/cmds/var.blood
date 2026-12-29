@@ -1,0 +1,295 @@
+namespace git_cli
+
+fn var_author_ident(opts: GlobalOptions, repo: Option<git_core.Repo>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let cfg = try { load_effective_config(opts, repo)? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
+    let name = match std.sys.Env.var("GIT_AUTHOR_NAME") {
+        .Some(value) => if value.len() > 0u64 { value.clone() } else { "unknown" },
+        .None => match config_lookup(opts, cfg, "user.name") {
+            .Some(value) => if value.trim().len() > 0u64 { value.trim().clone() } else { "unknown" },
+            .None => match std.sys.Env.var("USER") {
+                .Some(value) => if value.len() > 0u64 { value.clone() } else { "unknown" },
+                .None => "unknown",
+            },
+        },
+    }
+    let email = match std.sys.Env.var("GIT_AUTHOR_EMAIL") {
+        .Some(value) => if value.len() > 0u64 { value.clone() } else { "unknown" },
+        .None => match config_lookup(opts, cfg, "user.email") {
+            .Some(value) => if value.trim().len() > 0u64 { value.trim().clone() } else { "unknown" },
+            .None => "unknown",
+        },
+    }
+    let seconds: i64 = 0i64
+    let zone = "+0000"
+    match std.sys.Env.var("GIT_AUTHOR_DATE") {
+        .Some(raw) => {
+            let parts = raw.trim().split_whitespace()
+            if parts.len() >= 2u64 {
+                let parsed: Option<i64> = try {
+                    .Some(std.num.parse_i64(parts[0].clone())?)
+                } catch {
+                    std.Malformed { .. } => .None
+                    std.Overflow { .. } => .None
+                }
+                match parsed {
+                    .Some(value) => {
+                        seconds = value
+                        zone = parts[1].clone()
+                    }
+                    .None => (),
+                }
+            }
+        }
+        .None => {
+            let now = std.sys.Clock.wall()
+            seconds = now.ns / 1000000000i64
+            let offset: i64 = try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => 0i64 }
+            zone = format_zone_offset(offset)
+        },
+    }
+    "${name} <${email}> ${seconds} ${zone}"
+}
+
+fn var_default_branch(opts: GlobalOptions, cfg: git_core.Config) -> str needs { std.sys.Env } {
+    match std.sys.Env.var("GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME") {
+        .Some(value) => {
+            if value.len() > 0u64 {
+                return value.clone()
+            }
+        }
+        .None => (),
+    }
+    match config_lookup(opts, cfg, "init.defaultbranch") {
+        .Some(raw) => raw.clone(),
+        .None => "master",
+    }
+}
+
+fn var_env_is_true(name: str) -> bool needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(raw) => {
+            let trimmed = raw.trim()
+            if trimmed.len() == 0u64 {
+                return false
+            }
+            let lower = std.text.ascii_lower_str(trimmed)
+            if lower == "0" || lower == "false" || lower == "no" || lower == "off" {
+                return false
+            }
+            true
+        }
+        .None => false,
+    }
+}
+
+fn var_terminal_is_dumb() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("TERM") {
+        .Some(value) => if value == "dumb" { true } else { false },
+        .None => true,
+    }
+}
+
+fn var_editor(opts: GlobalOptions, cfg: git_core.Config) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var("GIT_EDITOR") {
+        .Some(value) => return .Some(value.clone()),
+        .None => (),
+    }
+    match config_lookup(opts, cfg, "core.editor") {
+        .Some(value) => return .Some(value.clone()),
+        .None => (),
+    }
+    let dumb = var_terminal_is_dumb()
+    if !dumb {
+        match std.sys.Env.var("VISUAL") {
+            .Some(value) => return .Some(value.clone()),
+            .None => (),
+        }
+    }
+    match std.sys.Env.var("EDITOR") {
+        .Some(value) => return .Some(value.clone()),
+        .None => (),
+    }
+    if dumb {
+        return Option.None
+    }
+    .Some("vi")
+}
+
+fn var_sequence_editor(opts: GlobalOptions, cfg: git_core.Config) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var("GIT_SEQUENCE_EDITOR") {
+        .Some(value) => return .Some(value.clone()),
+        .None => (),
+    }
+    match config_lookup(opts, cfg, "sequence.editor") {
+        .Some(value) => return .Some(value.clone()),
+        .None => (),
+    }
+    var_editor(opts, cfg)
+}
+
+fn var_pager(opts: GlobalOptions, cfg: git_core.Config) -> str needs { std.sys.Env } {
+    match std.sys.Env.var("GIT_PAGER") {
+        .Some(value) => if value.len() > 0u64 { return value.clone() },
+        .None => (),
+    }
+    match config_lookup(opts, cfg, "core.pager") {
+        .Some(value) => if value.len() > 0u64 { return value.clone() },
+        .None => (),
+    }
+    match std.sys.Env.var("PAGER") {
+        .Some(value) => if value.len() > 0u64 { return value.clone() },
+        .None => (),
+    }
+    "less"
+}
+
+fn var_attr_global() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("GIT_ATTR_GLOBAL") {
+        .Some(value) => if value.len() > 0u64 { return value.clone() },
+        .None => (),
+    }
+    match std.sys.Env.var("XDG_CONFIG_HOME") {
+        .Some(xdg) => if xdg.len() > 0u64 {
+            return std.path.join(std.path.join(xdg, "git"), "attributes")
+        },
+        .None => (),
+    }
+    match home_dir() {
+        .Some(home) => std.path.join(std.path.join(std.path.join(home, ".config"), "git"), "attributes"),
+        .None => "",
+    }
+}
+
+fn var_config_system() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if var_env_is_true("GIT_CONFIG_NOSYSTEM") {
+        return Option.None
+    }
+    match std.sys.Env.var("GIT_CONFIG_SYSTEM") {
+        .Some(value) => if value.len() > 0u64 { return .Some(value.clone()) },
+        .None => (),
+    }
+    let candidate = "/opt/homebrew/etc/gitconfig"
+    let exists = try { std.sys.Fs.exists(candidate)? } catch { std.sys.IoError { .. } => false }
+    if exists { .Some(candidate) } else { .None }
+}
+
+fn var_attr_system() -> Option<str> needs { std.sys.Env } {
+    if var_env_is_true("GIT_ATTR_NOSYSTEM") {
+        return Option.None
+    }
+    .Some("/opt/homebrew/etc/gitattributes")
+}
+
+fn var_config_global_lines() -> str needs { std.sys.Env } {
+    let out = ""
+    for path in global_config_paths() {
+        if out.len() > 0u64 {
+            out = "${out}\n"
+        }
+        out = "${out}${path}"
+    }
+    out
+}
+
+pub fn run_var(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = opts.command_args.clone()
+    if args.len() != 1u64 {
+        write_stderr("usage: git var (-l | <variable>)\n")
+        return 129
+    }
+    let name = args[0].clone()
+    let repo = open_repo(opts)
+    if name == "-l" {
+        let cfg = try { load_effective_config(opts, repo)? } catch { err => return abort_with_config(err) }
+        let default_branch = var_default_branch(opts, cfg)
+        if !git_core.is_valid_branch_name(default_branch) {
+            write_stderr("fatal: invalid branch name: init.defaultBranch = ${default_branch}\n")
+            return 128
+        }
+        for entry in cfg.entries {
+            write_stdout("${entry.key}=${entry.value}\n")
+        }
+        write_stdout("GIT_COMMITTER_IDENT=${committer_ident(opts, repo)}\n")
+        write_stdout("GIT_AUTHOR_IDENT=${var_author_ident(opts, repo)}\n")
+        match var_editor(opts, cfg) {
+            .Some(editor) => write_stdout("GIT_EDITOR=${editor}\n"),
+            .None => (),
+        }
+        match var_sequence_editor(opts, cfg) {
+            .Some(seq_editor) => write_stdout("GIT_SEQUENCE_EDITOR=${seq_editor}\n"),
+            .None => (),
+        }
+        write_stdout("GIT_PAGER=${var_pager(opts, cfg)}\n")
+        write_stdout("GIT_DEFAULT_BRANCH=${default_branch}\n")
+        write_stdout("GIT_SHELL_PATH=/bin/sh\n")
+        match var_attr_system() {
+            .Some(path) => write_stdout("GIT_ATTR_SYSTEM=${path}\n"),
+            .None => (),
+        }
+        write_stdout("GIT_ATTR_GLOBAL=${var_attr_global()}\n")
+        match var_config_system() {
+            .Some(path) => write_stdout("GIT_CONFIG_SYSTEM=${path}\n"),
+            .None => (),
+        }
+        let glines = var_config_global_lines()
+        if glines.len() > 0u64 {
+            for line in glines.split("\n") {
+                write_stdout("GIT_CONFIG_GLOBAL=${line}\n")
+            }
+        }
+        return EXIT_OK
+    }
+    let cfg = if name == "GIT_COMMITTER_IDENT" || name == "GIT_AUTHOR_IDENT" || name == "GIT_EDITOR" || name == "GIT_SEQUENCE_EDITOR" || name == "GIT_PAGER" || name == "GIT_DEFAULT_BRANCH" {
+        try { load_effective_config(opts, repo)? } catch { err => return abort_with_config(err) }
+    } else {
+        git_core.empty_config()
+    }
+    if name == "GIT_COMMITTER_IDENT" {
+        write_stdout("${committer_ident(opts, repo)}\n")
+    } else if name == "GIT_AUTHOR_IDENT" {
+        write_stdout("${var_author_ident(opts, repo)}\n")
+    } else if name == "GIT_EDITOR" {
+        match var_editor(opts, cfg) {
+            .Some(editor) => write_stdout("${editor}\n"),
+            .None => return 1,
+        }
+    } else if name == "GIT_SEQUENCE_EDITOR" {
+        match var_sequence_editor(opts, cfg) {
+            .Some(seq_editor) => write_stdout("${seq_editor}\n"),
+            .None => return 1,
+        }
+    } else if name == "GIT_PAGER" {
+        write_stdout("${var_pager(opts, cfg)}\n")
+    } else if name == "GIT_DEFAULT_BRANCH" {
+        let default_branch = var_default_branch(opts, cfg)
+        if !git_core.is_valid_branch_name(default_branch) {
+            write_stderr("fatal: invalid branch name: init.defaultBranch = ${default_branch}\n")
+            return 128
+        }
+        write_stdout("${default_branch}\n")
+    } else if name == "GIT_SHELL_PATH" {
+        write_stdout("/bin/sh\n")
+    } else if name == "GIT_ATTR_SYSTEM" {
+        match var_attr_system() {
+            .Some(path) => write_stdout("${path}\n"),
+            .None => return 1,
+        }
+    } else if name == "GIT_ATTR_GLOBAL" {
+        write_stdout("${var_attr_global()}\n")
+    } else if name == "GIT_CONFIG_SYSTEM" {
+        match var_config_system() {
+            .Some(path) => write_stdout("${path}\n"),
+            .None => return 1,
+        }
+    } else if name == "GIT_CONFIG_GLOBAL" {
+        let lines = var_config_global_lines()
+        if lines.len() == 0u64 { return 1 }
+        for line in lines.split("\n") {
+            write_stdout("GIT_CONFIG_GLOBAL=${line}\n")
+        }
+    } else {
+        write_stderr("usage: git var (-l | <variable>)\n")
+        return 129
+    }
+    EXIT_OK
+}

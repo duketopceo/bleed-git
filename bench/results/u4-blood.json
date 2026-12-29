@@ -1,0 +1,47 @@
+{
+  "facts": {
+    "impl": "blood",
+    "git_version": "git version 2.56.1 (blood 0.0.23)",
+    "git_binary_bytes": 1015168,
+    "git_exec_dir_bytes": null,
+    "host": "macOS-27.0-arm64-arm-64bit-Mach-O",
+    "cpu": "Apple M1 Max",
+    "runs": 5,
+    "warmup": 1,
+    "reference_git_version": "git version 2.56.1",
+    "server_binary": "/opt/homebrew/Cellar/git/2.56.1/bin/git",
+    "medium_source_files": 2000,
+    "medium_source_bytes": 16384000,
+    "medium_objects": 2280,
+    "medium_raw_object_bytes": 18282131,
+    "medium_pack_bytes": 9348011
+  },
+  "cases": {
+    "config_read_medium": {
+      "median_ms": 8.23,
+      "min_ms": 8.08,
+      "max_ms": 8.3,
+      "runs_ms": [
+        8.08,
+        8.21,
+        8.23,
+        8.29,
+        8.3
+      ],
+      "peak_rss_mib": 2.7
+    },
+    "refs_read_medium": {
+      "median_ms": 27.7,
+      "min_ms": 27.41,
+      "max_ms": 27.82,
+      "runs_ms": [
+        27.41,
+        27.5,
+        27.7,
+        27.8,
+        27.82
+      ],
+      "peak_rss_mib": 3.0
+    }
+  }
+}
