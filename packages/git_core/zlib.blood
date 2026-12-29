@@ -25,6 +25,31 @@ pub fn decompress(input: [u8]) -> Vec<u8> fails { GitError } {
     }
 }
 
+pub struct InflateResult {
+    pub data: Vec<u8>,
+    pub consumed: u64,
+    pub complete: bool,
+}
+
+pub fn inflate_prefix_info(input: [u8], max_out: u64) -> InflateResult fails { GitError } {
+    let out: Vec<u8> = []
+    let prefix = try {
+        std.compress.deflate.inflate_zlib_prefix_into(input, zlib_options(max_out), mut out)?
+    } catch {
+        std.compress.deflate.Error.Malformed => fail .Message("corrupt zlib stream")
+        std.compress.deflate.Error.Truncated => fail .Message("truncated zlib stream")
+        std.compress.deflate.Error.OutputTooLarge => fail .Message("object is too large")
+        std.compress.deflate.Error.ChecksumMismatch => fail .Message("corrupt zlib stream")
+        std.compress.deflate.Error.BlockLimit => fail .Message("corrupt zlib stream")
+        std.compress.deflate.Error.UnsupportedDictionary => fail .Message("corrupt zlib stream")
+    }
+    match prefix {
+        .Complete { written, consumed } => InflateResult { data: out, consumed: consumed, complete: written == out.len() },
+        .PrefixReached { written: _w, consumed } => InflateResult { data: out, consumed: consumed, complete: false },
+        .NeedInput { written: _w, consumed } => InflateResult { data: out, consumed: consumed, complete: false },
+    }
+}
+
 pub fn decompress_prefix(input: [u8], max_out: u64) -> Vec<u8> fails { GitError } {
     let out: Vec<u8> = []
     let _prefix = try {

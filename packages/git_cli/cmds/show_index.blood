@@ -1,0 +1,38 @@
+namespace git_cli
+
+pub fn run_show_index(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
+    for arg in opts.command_args.clone() {
+        if arg == "--object-format=sha1" {
+            continue
+        } else if arg == "-h" || arg == "--help" {
+            let err = CliError.CommandUsage("usage: git show-index [--object-format=<hash-algorithm>]\n")
+            report_error(err)
+            return exit_code(err)
+        } else if arg.starts_with("-") {
+            let err = CliError.CommandUsage("error: unknown option `$arg'\nusage: git show-index [--object-format=<hash-algorithm>]\n")
+            report_error(err)
+            return exit_code(err)
+        } else {
+            let err = CliError.CommandUsage("error: too many arguments\nusage: git show-index [--object-format=<hash-algorithm>]\n")
+            report_error(err)
+            return exit_code(err)
+        }
+    }
+    let raw = try {
+        read_stdin_bytes()?
+    } catch { err => { report_error(err); return exit_code(err) } }
+    let index = try {
+        git_core.pack_parse_index(raw)?
+    } catch {
+        git_core.GitError.Message(text) => {
+            let err = pack_fatal_text(text)
+            report_error(err)
+            return exit_code(err)
+        }
+    }
+    for entry in index.entries {
+        let crc = pack_hex_u32_padded(entry.crc)
+        write_stdout("${pack_u64_text(entry.offset)} ${entry.oid} (${crc})\n")
+    }
+    0u8
+}

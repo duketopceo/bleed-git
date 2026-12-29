@@ -1,0 +1,108 @@
+namespace git_core
+
+fn delta_varint(raw: [u8], pos: u64) -> (u64, u64) fails { GitError } {
+    let value = 0u64
+    let shift = 0u64
+    let i = pos
+    while i < raw.len() {
+        let b = raw[i]
+        value = value | ((b & 127u8).to_u64() << shift)
+        i = i + 1u64
+        if (b & 128u8) == 0u8 {
+            return (value, i)
+        }
+        shift = shift + 7u64
+        if shift > 63u64 {
+            fail .Message("corrupt delta header")
+        }
+    }
+    fail .Message("truncated delta header")
+}
+
+fn delta_add_byte(current: u64, byte: u8, shift: u64) -> u64 {
+    current | (byte.to_u64() << shift)
+}
+
+pub fn apply_delta(base: [u8], delta: [u8]) -> Vec<u8> fails { GitError } {
+    let first = delta_varint(delta, 0u64)?
+    let source_size = first.0
+    let second = delta_varint(delta, first.1)?
+    let target_size = second.0
+    if source_size != base.len() {
+        fail .Message("delta source size mismatch")
+    }
+    if target_size > 268_435_456u64 {
+        fail .Message("object is too large")
+    }
+    let out = std.bytes.Bytes.with_capacity(target_size)
+    let pos = second.1
+    while pos < delta.len() {
+        let opcode = delta[pos]
+        pos = pos + 1u64
+        if (opcode & 128u8) != 0u8 {
+            let copy_offset = 0u64
+            let copy_size = 0u64
+            if (opcode & 1u8) != 0u8 {
+                if pos >= delta.len() { fail .Message("truncated delta copy") }
+                copy_offset = delta_add_byte(copy_offset, delta[pos], 0u64)
+                pos = pos + 1u64
+            }
+            if (opcode & 2u8) != 0u8 {
+                if pos >= delta.len() { fail .Message("truncated delta copy") }
+                copy_offset = delta_add_byte(copy_offset, delta[pos], 8u64)
+                pos = pos + 1u64
+            }
+            if (opcode & 4u8) != 0u8 {
+                if pos >= delta.len() { fail .Message("truncated delta copy") }
+                copy_offset = delta_add_byte(copy_offset, delta[pos], 16u64)
+                pos = pos + 1u64
+            }
+            if (opcode & 8u8) != 0u8 {
+                if pos >= delta.len() { fail .Message("truncated delta copy") }
+                copy_offset = delta_add_byte(copy_offset, delta[pos], 24u64)
+                pos = pos + 1u64
+            }
+            if (opcode & 16u8) != 0u8 {
+                if pos >= delta.len() { fail .Message("truncated delta copy") }
+                copy_size = delta_add_byte(copy_size, delta[pos], 0u64)
+                pos = pos + 1u64
+            }
+            if (opcode & 32u8) != 0u8 {
+                if pos >= delta.len() { fail .Message("truncated delta copy") }
+                copy_size = delta_add_byte(copy_size, delta[pos], 8u64)
+                pos = pos + 1u64
+            }
+            if (opcode & 64u8) != 0u8 {
+                if pos >= delta.len() { fail .Message("truncated delta copy") }
+                copy_size = delta_add_byte(copy_size, delta[pos], 16u64)
+                pos = pos + 1u64
+            }
+            if copy_size == 0u64 {
+                copy_size = 65536u64
+            }
+            if copy_offset > base.len() || copy_size > base.len() - copy_offset {
+                fail .Message("delta copy out of bounds")
+            }
+            if out.len() + copy_size > target_size {
+                fail .Message("delta result too large")
+            }
+            out.push_bytes(base[copy_offset..copy_offset + copy_size])
+        } else if opcode != 0u8 {
+            let insert_size = opcode.to_u64()
+            if pos + insert_size > delta.len() {
+                fail .Message("truncated delta insert")
+            }
+            if out.len() + insert_size > target_size {
+                fail .Message("delta result too large")
+            }
+            out.push_bytes(delta[pos..pos + insert_size])
+            pos = pos + insert_size
+        } else {
+            fail .Message("corrupt delta opcode")
+        }
+    }
+    if out.len() != target_size {
+        fail .Message("delta result size mismatch")
+    }
+    out.into_vec()
+}

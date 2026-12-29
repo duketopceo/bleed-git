@@ -1,0 +1,104 @@
+namespace git_cli
+
+pub fn pack_fatal_text(text: str) -> CliError {
+    CliError.Fatal("fatal: ${text}\n")
+}
+
+pub fn pack_git_fatal(err: git_core.GitError) -> CliError {
+    match err {
+        git_core.GitError.Message(text) => pack_fatal_text(text),
+    }
+}
+
+pub fn pack_fs_write_atomic(path: str, bytes: [u8]) needs { std.sys.Fs } fails { CliError } {
+    let parent = std.path.parent(path) ?? ""
+    if parent.len() > 0u64 {
+        let _ = try {
+            std.sys.Fs.make_dir_all(parent)?;
+            true
+        } catch {
+            std.sys.IoError { .. } => fail pack_fatal_text("could not create '${parent}'")
+        }
+    }
+    let seed_pair = std.sys.Fs.temp_seed(path)
+    let pid = seed_pair.0
+    let nonce = seed_pair.1
+    let temp = "${path}.tmp_${pid}_${nonce}"
+    let fd = try {
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), .ReadWriteCreateNew, 438u32)?
+    } catch {
+        std.sys.IoError { .. } => fail pack_fatal_text("could not create '${temp}'")
+    }
+    let wrote = try {
+        std.sys.Fs.write_all(fd, bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if !wrote {
+        let _ = try { std.sys.Fs.remove(temp)?; true } catch { std.sys.IoError { .. } => false }
+        fail pack_fatal_text("could not write '${temp}'")
+    }
+    let renamed = try {
+        std.sys.Fs.rename(temp, path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !renamed {
+        let _ = try { std.sys.Fs.remove(temp)?; true } catch { std.sys.IoError { .. } => false }
+        fail pack_fatal_text("could not write '${path}'")
+    }
+}
+
+pub fn pack_fs_read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { CliError } {
+    try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => fail pack_fatal_text("could not read '${path}'")
+    }
+}
+
+pub fn pack_fs_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn pack_resolve_path(cwd: str, path: str) -> str {
+    if std.path.is_abs(path) {
+        std.path.normalize(path)
+    } else {
+        std.path.normalize(std.path.join(cwd, path))
+    }
+}
+
+pub fn pack_require_repo(opts: GlobalOptions) -> str needs { std.sys.Fs } fails { CliError } {
+    match git_core.resolve_git_dir(opts.cwd, opts.git_dir) {
+        .Some(dir) => dir,
+        .None => fail .Fatal("fatal: not a git repository (or any of the parent directories): .git\n"),
+    }
+}
+
+pub fn pack_replace_suffix(path: str, old_suffix: str, new_suffix: str) -> str {
+    if path.ends_with(old_suffix) && path.len() >= old_suffix.len() {
+        return "${path[0..path.len() - old_suffix.len()].clone()}${new_suffix}"
+    }
+    "${path}${new_suffix}"
+}
+
+pub fn pack_hex_u32_padded(value: u32) -> str {
+    let hex = std.enc.hex_str([(value >> 24u32).to_u8(), ((value >> 16u32) & 255u32).to_u8(), ((value >> 8u32) & 255u32).to_u8(), (value & 255u32).to_u8()])
+    hex
+}
+
+pub fn pack_u64_text(value: u64) -> str {
+    let out = ""
+    out.push_u64(value)
+    out
+}
+
+pub fn pack_copy_bytes(raw: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    out.push_bytes(raw)
+    out.into_vec()
+}

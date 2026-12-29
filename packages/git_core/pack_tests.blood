@@ -1,0 +1,175 @@
+namespace git_core
+
+priv fn pack_test_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+
+priv fn pack_test_copy(raw: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    out.push_bytes(raw)
+    out.into_vec()
+}
+
+priv fn pack_test_hello_delta() -> Vec<u8> {
+    [6u8, 12u8, 144u8, 5u8, 7u8, 32u8, 119u8, 111u8, 114u8, 108u8, 100u8, 10u8]
+}
+
+test "pack object headers and offset distances round trip" {
+    assert pack_test_bytes_eq(pack_object_header_bytes(3u8, 6u64), [54u8])
+    assert pack_test_bytes_eq(pack_object_header_bytes(3u8, 16u64), [176u8, 1u8])
+    assert pack_test_bytes_eq(pack_object_header_bytes(6u8, 130u64), [226u8, 8u8])
+    assert pack_test_bytes_eq(pack_ofs_delta_bytes(1u64)?, [1u8])
+    assert pack_test_bytes_eq(pack_ofs_delta_bytes(127u64)?, [127u8])
+    assert pack_test_bytes_eq(pack_ofs_delta_bytes(128u64)?, [128u8, 0u8])
+    assert pack_test_bytes_eq(pack_ofs_delta_bytes(129u64)?, [128u8, 1u8])
+    let invalid = try { let _ = pack_ofs_delta_bytes(0u64)?; false } catch { GitError.Message(_) => true }
+    assert invalid
+}
+
+test "pack index encoding sorts entries round trips and handles large offsets" {
+    let entries: Vec<PackIndexEntry> = []
+    entries.push(PackIndexEntry { oid: "ce013625030ba8dba906f756967f9e9ca394464a", crc: 305419896u32, offset: 12u64 })
+    entries.push(PackIndexEntry { oid: "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", crc: 2596069104u32, offset: 3000000000u64 })
+    let raw = encode_pack_index("1111111111111111111111111111111111111111", entries)?
+    let parsed = pack_parse_index(raw)?
+    assert parsed.version == 2u32
+    assert parsed.entries.len() == 2u64
+    assert parsed.pack_checksum == "1111111111111111111111111111111111111111"
+    assert parsed.entries[0].oid == "ce013625030ba8dba906f756967f9e9ca394464a"
+    assert parsed.entries[0].crc == 305419896u32
+    assert parsed.entries[0].offset == 12u64
+    assert parsed.entries[1].oid == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    assert parsed.entries[1].offset == 3000000000u64
+    match pack_index_find(parsed, "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391") {
+        .Some(found) => assert found.offset == 3000000000u64,
+        .None => assert false,
+    }
+    match pack_index_find(parsed, "0000000000000000000000000000000000000000") {
+        .Some(_) => assert false,
+        .None => (),
+    }
+}
+
+test "pack index rejects bad checksum signature fanout and truncation" {
+    let entries: Vec<PackIndexEntry> = []
+    entries.push(PackIndexEntry { oid: "ce013625030ba8dba906f756967f9e9ca394464a", crc: 1u32, offset: 12u64 })
+    let raw = encode_pack_index("1111111111111111111111111111111111111111", entries)?
+    let bad_checksum = pack_test_copy(raw)
+    bad_checksum[bad_checksum.len() - 1u64] = bad_checksum[bad_checksum.len() - 1u64] ^ 1u8
+    let checksum_err = try { let _ = pack_parse_index(bad_checksum)?; false } catch { GitError.Message(text) => text.contains("checksum") }
+    assert checksum_err
+    let bad_signature = pack_test_copy(raw)
+    bad_signature[0] = 0u8
+    let sig_err = try { let _ = pack_parse_index(bad_signature)?; false } catch { GitError.Message(text) => text.contains("signature") }
+    assert sig_err
+    let bad_fanout = pack_test_copy(raw)
+    bad_fanout[8u64 + 1024u64 - 4u64] = 2u8
+    let fanout_err = try { let _ = pack_parse_index(bad_fanout)?; false } catch { GitError.Message(text) => text.contains("fanout") || text.contains("checksum") }
+    assert fanout_err
+    let truncated = try { let _ = pack_parse_index(raw[0..40u64])?; false } catch { GitError.Message(text) => text.contains("small") }
+    assert truncated
+}
+
+test "delta application copies inserts and rejects malformed instructions" {
+    let result = apply_delta(b"hello\n", pack_test_hello_delta())?
+    assert pack_test_bytes_eq(result, b"hello world\n")
+    let bad_copy = try { let _ = apply_delta(b"hello\n", [6u8, 7u8, 144u8, 7u8])?; false } catch { GitError.Message(text) => text.contains("copy") }
+    assert bad_copy
+    let bad_insert = try { let _ = apply_delta(b"hello\n", [6u8, 5u8, 1u8, 65u8])?; false } catch { GitError.Message(text) => text.contains("size") }
+    assert bad_insert
+    let bad_base = try { let _ = apply_delta(b"hi", pack_test_hello_delta())?; false } catch { GitError.Message(text) => text.contains("size") }
+    assert bad_base
+}
+
+test "ofs and ref delta packs resolve through the object store" {
+    provide { std.sys.MemFs } {
+        let base = b"hello\n"
+        let target = b"hello world\n"
+        let base_oid = object_id("blob", base)
+        let target_oid = object_id("blob", target)
+        let ofs_raw = append_pack_ofs_delta(append_pack_object(pack_empty(), PACK_TYPE_BLOB, base)?, 12u64, pack_test_hello_delta())?
+        let ofs_build = index_pack_objects(ofs_raw, .None)?
+        assert ofs_build.entries.len() == 2u64
+        assert ofs_build.objects[0].oid == base_oid
+        assert ofs_build.objects[0].depth == 0u64
+        assert ofs_build.objects[1].oid == target_oid
+        assert ofs_build.objects[1].depth == 1u64
+        assert ofs_build.objects[1].base_oid == base_oid
+        let ofs_idx = encode_pack_index(ofs_build.pack_checksum, ofs_build.entries)?
+        let parsed = pack_parse_index(ofs_idx)?
+        assert parsed.entries.len() == 2u64
+        let dir = "/repo/.git/objects/pack"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write("${dir}/pack-test.pack", ofs_raw)?
+        std.sys.Fs.write("${dir}/pack-test.idx", ofs_idx)?
+        let read_ofs = packed_read("/repo/.git", target_oid)?
+        match read_ofs {
+            .Some(obj) => {
+                assert obj.kind == "blob"
+                assert pack_test_bytes_eq(obj.data, target)
+            },
+            .None => assert false,
+        }
+
+        let ref_raw = append_pack_ref_delta(append_pack_object(pack_empty(), PACK_TYPE_BLOB, base)?, base_oid, pack_test_hello_delta())?
+        let ref_build = index_pack_objects(ref_raw, .None)?
+        assert ref_build.objects[1].oid == target_oid
+        assert ref_build.objects[1].depth == 1u64
+        assert ref_build.objects[1].base_oid == base_oid
+    }
+}
+
+test "thin ref delta resolves from loose base and fixed pack resolves standalone" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.git/objects")?
+        let base = b"hello\n"
+        let target = b"hello world\n"
+        let base_oid = write("/repo/.git", "blob", base)?
+        let thin = append_pack_ref_delta(pack_empty(), base_oid, pack_test_hello_delta())?
+        let missing = try { let _ = index_pack_objects(thin, .None)?; false } catch { GitError.Message(text) => text.contains("not found") }
+        assert missing
+        let with_loose = index_pack_objects(thin, .Some("/repo/.git"))?
+        assert with_loose.objects[0].oid == object_id("blob", target)
+        assert with_loose.objects[0].depth == 1u64
+        let fixed = append_pack_object(thin, PACK_TYPE_BLOB, base)?
+        let standalone = index_pack_objects(fixed, .None)?
+        assert standalone.entries.len() == 2u64
+        let target_oid = object_id("blob", target)
+        let found = for obj in standalone.objects {
+            if obj.oid == target_oid {
+                break true
+            }
+        } else {
+            false
+        }
+        assert found
+    }
+}
+
+test "pack header and pack stream reject truncation and bad trailer" {
+    let raw = append_pack_object(pack_empty(), PACK_TYPE_BLOB, b"hello\n")?
+    let header = pack_parse_header(raw)?
+    assert header.count == 1u64
+    let bad_trailer = pack_test_copy(raw)
+    bad_trailer[bad_trailer.len() - 1u64] = bad_trailer[bad_trailer.len() - 1u64] ^ 1u8
+    let trailer_err = try { let _ = pack_parse_header(bad_trailer)?; false } catch { GitError.Message(text) => text.contains("checksum") }
+    assert trailer_err
+    let truncated = try { let _ = pack_parse_header(raw[0..raw.len() - 5u64])?; false } catch { GitError.Message(text) => text.contains("mismatch") || text.contains("truncated") }
+    assert truncated
+    let entry = pack_parse_entry(raw, 12u64)?
+    assert entry.offset == 12u64
+    assert entry.end_offset == raw.len() - 20u64
+    let bad_entry = try { let _ = pack_parse_entry(raw, entry.end_offset)?; false } catch { GitError.Message(_) => true }
+    assert bad_entry
+}

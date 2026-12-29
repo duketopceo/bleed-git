@@ -1,0 +1,346 @@
+namespace git_core
+
+pub const PACK_TYPE_COMMIT: u8 = 1u8
+pub const PACK_TYPE_TREE: u8 = 2u8
+pub const PACK_TYPE_BLOB: u8 = 3u8
+pub const PACK_TYPE_TAG: u8 = 4u8
+pub const PACK_TYPE_OFS_DELTA: u8 = 6u8
+pub const PACK_TYPE_REF_DELTA: u8 = 7u8
+pub const PACK_MAX_OBJECT_SIZE: u64 = 268_435_456u64
+
+pub struct PackIndexEntry {
+    pub oid: str,
+    pub crc: u32,
+    pub offset: u64,
+}
+
+pub struct PackIndex {
+    pub version: u32,
+    pub entries: Vec<PackIndexEntry>,
+    pub pack_checksum: str,
+    pub idx_checksum: str,
+}
+
+pub struct PackHeader {
+    pub version: u32,
+    pub count: u64,
+    pub checksum: str,
+}
+
+pub struct PackRawEntry {
+    pub offset: u64,
+    pub data_offset: u64,
+    pub end_offset: u64,
+    pub kind_code: u8,
+    pub declared_size: u64,
+    pub payload: Vec<u8>,
+    pub base_offset: u64,
+    pub base_oid: str,
+    pub crc: u32,
+}
+
+pub fn pack_bytes_equal(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn pack_sha1_hex(raw: [u8]) -> str {
+    let hasher = std.crypto.Sha1.new()
+    hasher.update(raw)
+    std.enc.hex_str(hasher.finish())
+}
+
+pub fn pack_oid_bytes(oid: str) -> Vec<u8> fails { GitError } {
+    try {
+        std.enc.hex_decode_vec(oid)?
+    } catch {
+        std.Malformed { .. } => fail .Message("invalid object id '$oid'")
+    }
+}
+
+pub fn pack_type_name(kind_code: u8) -> str fails { GitError } {
+    if kind_code == PACK_TYPE_COMMIT { return "commit" }
+    if kind_code == PACK_TYPE_TREE { return "tree" }
+    if kind_code == PACK_TYPE_BLOB { return "blob" }
+    if kind_code == PACK_TYPE_TAG { return "tag" }
+    fail .Message("invalid pack object type")
+}
+
+pub fn pack_u32_be(raw: [u8], pos: u64) -> u32 fails { GitError } {
+    if pos + 4u64 > raw.len() {
+        fail .Message("truncated pack data")
+    }
+    (raw[pos].to_u32() << 24u32) | (raw[pos + 1u64].to_u32() << 16u32) | (raw[pos + 2u64].to_u32() << 8u32) | raw[pos + 3u64].to_u32()
+}
+
+pub fn pack_u64_be(raw: [u8], pos: u64) -> u64 fails { GitError } {
+    if pos + 8u64 > raw.len() {
+        fail .Message("truncated pack data")
+    }
+    (raw[pos].to_u64() << 56u64) | (raw[pos + 1u64].to_u64() << 48u64) | (raw[pos + 2u64].to_u64() << 40u64) | (raw[pos + 3u64].to_u64() << 32u64) | (raw[pos + 4u64].to_u64() << 24u64) | (raw[pos + 5u64].to_u64() << 16u64) | (raw[pos + 6u64].to_u64() << 8u64) | raw[pos + 7u64].to_u64()
+}
+
+fn pack_crc_table() -> [u32; 256] {
+    let table = [0u32; 256]
+    let i = 0u64
+    while i < 256u64 {
+        let c = i.to_u32()
+        let bit = 0u64
+        while bit < 8u64 {
+            if (c & 1u32) != 0u32 {
+                c = (c >> 1u32) ^ 3988292384u32
+            } else {
+                c = c >> 1u32
+            }
+            bit = bit + 1u64
+        }
+        table[i] = c
+        i = i + 1u64
+    }
+    table
+}
+
+pub fn pack_crc32(bytes: [u8]) -> u32 {
+    let table = pack_crc_table()
+    let crc = 4294967295u32
+    let i = 0u64
+    while i < bytes.len() {
+        let idx = ((crc ^ bytes[i].to_u32()) & 255u32).to_u64()
+        crc = (crc >> 8u32) ^ table[idx]
+        i = i + 1u64
+    }
+    crc ^ 4294967295u32
+}
+
+pub fn pack_parse_header(raw: [u8]) -> PackHeader fails { GitError } {
+    if raw.len() < 32u64 {
+        fail .Message("packfile is too small")
+    }
+    if raw[0] != 80u8 || raw[1] != 65u8 || raw[2] != 67u8 || raw[3] != 75u8 {
+        fail .Message("pack signature mismatch")
+    }
+    let version = pack_u32_be(raw, 4u64)?
+    if version != 2u32 && version != 3u32 {
+        fail .Message("unsupported pack version")
+    }
+    let count = pack_u32_be(raw, 8u64)?.to_u64()
+    let body_len = raw.len() - 20u64
+    let expected = pack_sha1_hex(raw[0..body_len])
+    let actual = std.enc.hex_str(raw[body_len..raw.len()])
+    if expected != actual {
+        fail .Message("pack checksum mismatch")
+    }
+    PackHeader { version: version, count: count, checksum: actual.clone() }
+}
+
+pub fn pack_parse_header_nocheck(raw: [u8]) -> PackHeader fails { GitError } {
+    if raw.len() < 12u64 {
+        fail .Message("packfile is too small")
+    }
+    if raw[0] != 80u8 || raw[1] != 65u8 || raw[2] != 67u8 || raw[3] != 75u8 {
+        fail .Message("pack signature mismatch")
+    }
+    let version = pack_u32_be(raw, 4u64)?
+    if version != 2u32 && version != 3u32 {
+        fail .Message("unsupported pack version")
+    }
+    let count = pack_u32_be(raw, 8u64)?.to_u64()
+    let checksum = if raw.len() >= 20u64 {
+        std.enc.hex_str(raw[raw.len() - 20u64..raw.len()])
+    } else {
+        ""
+    }
+    PackHeader { version: version, count: count, checksum: checksum }
+}
+
+pub fn pack_parse_entry(raw: [u8], entry_offset: u64) -> PackRawEntry fails { GitError } {
+    if raw.len() < 32u64 {
+        fail .Message("packfile is too small")
+    }
+    let limit = raw.len() - 20u64
+    if entry_offset < 12u64 || entry_offset >= limit {
+        fail .Message("pack object offset out of bounds")
+    }
+    let pos = entry_offset
+    let first = raw[pos]
+    pos = pos + 1u64
+    let kind_code = (first >> 4u8) & 7u8
+    if kind_code == 0u8 || kind_code == 5u8 {
+        fail .Message("invalid pack object type")
+    }
+    let size = (first & 15u8).to_u64()
+    let shift = 4u64
+    let more = (first & 128u8) != 0u8
+    while more {
+        if pos >= limit {
+            fail .Message("truncated pack object header")
+        }
+        let b = raw[pos]
+        pos = pos + 1u64
+        if shift > 63u64 {
+            fail .Message("pack object size overflow")
+        }
+        size = size | ((b & 127u8).to_u64() << shift)
+        shift = shift + 7u64
+        if (b & 128u8) == 0u8 {
+            break
+        }
+    }
+    let base_offset = 0u64
+    let base_oid = ""
+    if kind_code == PACK_TYPE_OFS_DELTA {
+        if pos >= limit {
+            fail .Message("truncated offset delta")
+        }
+        let c = raw[pos]
+        pos = pos + 1u64
+        let ofs = (c & 127u8).to_u64()
+        let cont = (c & 128u8) != 0u8
+        while cont {
+            if pos >= limit {
+                fail .Message("truncated offset delta")
+            }
+            let next = raw[pos]
+            pos = pos + 1u64
+            if ofs > (9223372036854775807u64 >> 7u64) {
+                fail .Message("offset delta overflow")
+            }
+            ofs = ((ofs + 1u64) << 7u64) | (next & 127u8).to_u64()
+            if (next & 128u8) == 0u8 {
+                break
+            }
+        }
+        if ofs == 0u64 || ofs > entry_offset - 12u64 {
+            fail .Message("invalid offset delta base")
+        }
+        base_offset = entry_offset - ofs
+    } else if kind_code == PACK_TYPE_REF_DELTA {
+        if pos + 20u64 > limit {
+            fail .Message("truncated reference delta")
+        }
+        base_oid = std.enc.hex_str(raw[pos..pos + 20u64])
+        pos = pos + 20u64
+    }
+    if size > PACK_MAX_OBJECT_SIZE {
+        fail .Message("object is too large")
+    }
+    let data_offset = pos
+    let info = inflate_prefix_info(raw[data_offset..limit], size + 1u64)?
+    if !info.complete {
+        fail .Message("truncated or oversized pack object")
+    }
+    if info.data.len() != size {
+        fail .Message("pack object size mismatch")
+    }
+    if info.consumed == 0u64 || info.consumed > limit - data_offset {
+        fail .Message("pack object zlib stream out of bounds")
+    }
+    let end_offset = data_offset + info.consumed
+    let crc = pack_crc32(raw[entry_offset..end_offset])
+    PackRawEntry {
+        offset: entry_offset,
+        data_offset: data_offset,
+        end_offset: end_offset,
+        kind_code: kind_code,
+        declared_size: size,
+        payload: info.data,
+        base_offset: base_offset,
+        base_oid: base_oid,
+        crc: crc,
+    }
+}
+
+pub fn pack_parse_index(raw: [u8]) -> PackIndex fails { GitError } {
+    if raw.len() < 8u64 + 1024u64 + 40u64 {
+        fail .Message("pack index is too small")
+    }
+    if raw[0] != 255u8 || raw[1] != 116u8 || raw[2] != 79u8 || raw[3] != 99u8 {
+        fail .Message("pack index signature mismatch")
+    }
+    let version = pack_u32_be(raw, 4u64)?
+    if version != 2u32 {
+        fail .Message("unsupported pack index version")
+    }
+    let body_len = raw.len() - 20u64
+    if pack_sha1_hex(raw[0..body_len]) != std.enc.hex_str(raw[body_len..raw.len()]) {
+        fail .Message("pack index checksum mismatch")
+    }
+    let pack_checksum = std.enc.hex_str(raw[body_len - 20u64..body_len])
+    let idx_checksum = std.enc.hex_str(raw[body_len..raw.len()])
+    let fanout_base = 8u64
+    let count = pack_u32_be(raw, fanout_base + 255u64 * 4u64)?.to_u64()
+    let names_base = fanout_base + 1024u64
+    let crc_base = names_base + count * 20u64
+    let offsets_base = crc_base + count * 4u64
+    let large_base = offsets_base + count * 4u64
+    if large_base > body_len - 20u64 {
+        fail .Message("pack index is truncated")
+    }
+    let large_bytes = (body_len - 20u64) - large_base
+    if (large_bytes % 8u64) != 0u64 {
+        fail .Message("pack index large offset table is malformed")
+    }
+    let large_count = large_bytes / 8u64
+    let entries: Vec<PackIndexEntry> = []
+    let buckets = [0u64; 256]
+    let prev = ""
+    let i = 0u64
+    while i < count {
+        let name_pos = names_base + i * 20u64
+        let name_bytes = raw[name_pos..name_pos + 20u64]
+        let oid = std.enc.hex_str(name_bytes)
+        if i > 0u64 {
+            match prev.cmp(oid) {
+                .Less => (),
+                .Equal | .Greater => fail .Message("pack index object names are not sorted"),
+            }
+        }
+        buckets[name_bytes[0].to_u64()] = buckets[name_bytes[0].to_u64()] + 1u64
+        let crc = pack_u32_be(raw, crc_base + i * 4u64)?
+        let off32 = pack_u32_be(raw, offsets_base + i * 4u64)?
+        let offset = if (off32 & 2147483648u32) != 0u32 {
+            let li = (off32 & 2147483647u32).to_u64()
+            if li >= large_count {
+                fail .Message("pack index large offset out of bounds")
+            }
+            let off64 = pack_u64_be(raw, large_base + li * 8u64)?
+            if (off64 >> 63u64) != 0u64 {
+                fail .Message("pack index offset overflow")
+            }
+            off64
+        } else {
+            off32.to_u64()
+        }
+        entries.push(PackIndexEntry { oid: oid.clone(), crc: crc, offset: offset })
+        prev = oid
+        i = i + 1u64
+    }
+    let cumulative = 0u64
+    let b = 0u64
+    while b < 256u64 {
+        cumulative = cumulative + buckets[b]
+        if pack_u32_be(raw, fanout_base + b * 4u64)?.to_u64() != cumulative {
+            fail .Message("pack index fanout mismatch")
+        }
+        b = b + 1u64
+    }
+    PackIndex { version: version, entries: entries, pack_checksum: pack_checksum, idx_checksum: idx_checksum }
+}
+
+pub fn pack_index_find(index: PackIndex, oid: str) -> Option<PackIndexEntry> {
+    for entry in index.entries {
+        if entry.oid == oid {
+            return .Some(entry.clone())
+        }
+    }
+    .None
+}

@@ -114,11 +114,15 @@ pub fn exists(git_dir: str, oid: str) -> bool needs { std.sys.Fs } {
         return false
     }
     let path = object_path(git_dir, oid)
-    try {
+    let loose = try {
         std.sys.Fs.exists(path)?
     } catch {
         std.sys.IoError { .. } => false
     }
+    if loose {
+        return true
+    }
+    packed_contains(git_dir, oid)
 }
 
 
@@ -144,47 +148,69 @@ pub fn resolve_oid(git_dir: str, name: str) -> Option<str> needs { std.sys.Fs } 
     if count == 1u64 { found } else { .None }
 }
 
-pub fn read(git_dir: str, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
+fn try_read_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+pub fn read_depth(git_dir: str, oid: str, depth: u64) -> GitObject needs { std.sys.Fs } fails { GitError } {
     if !is_hex_oid(oid) {
-        fail .Message("Not a valid object name '$oid'")
+        fail .Message("Not a valid object name '${oid}'")
     }
     let path = object_path(git_dir, oid)
-    let compressed = try {
-        std.sys.Fs.read(path)?
-    } catch {
-        std.sys.IoError { .. } => {
-            if has_pack_files(git_dir) {
-                fail .Message("object '$oid' is packed; packed object access requires pack support (U8)")
+    match try_read_file(path) {
+        .Some(compressed) => {
+            let raw = decompress(compressed)?
+            let obj = decode(raw)?
+            let actual = object_id(obj.kind, obj.data)
+            if actual != oid {
+                fail .Message("wrong hash for object '${oid}'")
             }
-            fail .Message("loose object '$oid' not found")
+            obj
+        }
+        .None => {
+            match packed_read_depth(git_dir, oid, depth)? {
+                .Some(obj) => obj,
+                .None => {
+                    if has_pack_files(git_dir) {
+                        fail .Message("object '${oid}' not found")
+                    }
+                    fail .Message("loose object '${oid}' not found")
+                }
+            }
         }
     }
-    let raw = decompress(compressed)?
-    let obj = decode(raw)?
-    let actual = object_id(obj.kind, obj.data)
-    if actual != oid {
-        fail .Message("wrong hash for object '$oid'")
-    }
-    obj
+}
+
+pub fn read(git_dir: str, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
+    read_depth(git_dir, oid, 0u64)?
 }
 
 pub fn read_meta(git_dir: str, oid: str) -> ObjectMeta needs { std.sys.Fs } fails { GitError } {
     if !is_hex_oid(oid) {
-        fail .Message("Not a valid object name '$oid'")
+        fail .Message("Not a valid object name '${oid}'")
     }
     let path = object_path(git_dir, oid)
-    let compressed = try {
-        std.sys.Fs.read(path)?
-    } catch {
-        std.sys.IoError { .. } => {
-            if has_pack_files(git_dir) {
-                fail .Message("object '$oid' is packed; packed object access requires pack support (U8)")
+    match try_read_file(path) {
+        .Some(compressed) => {
+            let prefix = decompress_prefix(compressed, 64u64)?
+            decode_meta(prefix)?
+        }
+        .None => {
+            match packed_read_depth(git_dir, oid, 0u64)? {
+                .Some(obj) => ObjectMeta { kind: obj.kind, size: obj.data.len() },
+                .None => {
+                    if has_pack_files(git_dir) {
+                        fail .Message("object '${oid}' not found")
+                    }
+                    fail .Message("loose object '${oid}' not found")
+                }
             }
-            fail .Message("loose object '$oid' not found")
         }
     }
-    let prefix = decompress_prefix(compressed, 64u64)?
-    decode_meta(prefix)?
 }
 
 pub fn write(git_dir: str, kind: str, data: [u8]) -> str needs { std.sys.Fs } fails { GitError } {
@@ -231,6 +257,18 @@ pub fn list_oids(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
             if is_hex_oid(candidate) {
                 result.push(candidate)
             }
+        }
+    }
+    for packed in packed_oids(git_dir) {
+        let duplicate = for existing in result {
+            if existing == packed {
+                break true
+            }
+        } else {
+            false
+        }
+        if !duplicate {
+            result.push(packed.clone())
         }
     }
     result

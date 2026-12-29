@@ -1,0 +1,221 @@
+namespace git_core
+
+struct PackResolved {
+    pub kind: str,
+    pub data: Vec<u8>,
+    pub oid: str,
+    pub ready: bool,
+    pub depth: u64,
+    pub base_oid: str,
+}
+
+pub struct IndexedPackObject {
+    pub offset: u64,
+    pub end_offset: u64,
+    pub crc: u32,
+    pub kind: str,
+    pub data: Vec<u8>,
+    pub oid: str,
+    pub depth: u64,
+    pub display_size: u64,
+    pub base_oid: str,
+}
+
+pub struct PackIndexBuild {
+    pub entries: Vec<PackIndexEntry>,
+    pub objects: Vec<IndexedPackObject>,
+    pub pack_checksum: str,
+}
+
+fn pack_find_offset_index(entries: Vec<PackRawEntry>, offset: u64) -> Option<u64> {
+    let i = 0u64
+    while i < entries.len() {
+        if entries[i].offset == offset {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+fn pack_resolve_index(
+    raw: [u8],
+    entries: Vec<PackRawEntry>,
+    mut resolved: Vec<PackResolved>,
+    idx: u64,
+    git_dir: Option<str>,
+    depth: u64,
+) needs { std.sys.Fs } fails { GitError } {
+    if resolved[idx].ready {
+        return
+    }
+    if depth > 512u64 {
+        fail .Message("pack delta chain is too deep")
+    }
+    let kind_code = entries[idx].kind_code
+    if kind_code >= PACK_TYPE_COMMIT && kind_code <= PACK_TYPE_TAG {
+        let kind = pack_type_name(kind_code)?
+        let data = entries[idx].payload.clone()
+        let oid = object_id(kind, data)
+        resolved[idx] = PackResolved { kind: kind, data: data, oid: oid, ready: true, depth: 0u64, base_oid: "" }
+        return
+    }
+    if kind_code == PACK_TYPE_OFS_DELTA {
+        let base_offset = entries[idx].base_offset
+        let base_idx = match pack_find_offset_index(entries, base_offset) {
+            .Some(v) => v,
+            .None => fail .Message("pack offset delta base not found"),
+        }
+        pack_resolve_index(raw, entries, mut resolved, base_idx, git_dir, depth + 1u64)?
+        let kind = resolved[base_idx].kind.clone()
+        let data = apply_delta(resolved[base_idx].data, entries[idx].payload)?
+        let oid = object_id(kind, data)
+        let base_depth = resolved[base_idx].depth
+        let base_oid = resolved[base_idx].oid.clone()
+        resolved[idx] = PackResolved { kind: kind, data: data, oid: oid, ready: true, depth: base_depth + 1u64, base_oid: base_oid }
+        return
+    }
+    if kind_code == PACK_TYPE_REF_DELTA {
+        let base_oid = entries[idx].base_oid.clone()
+        let found_idx: Option<u64> = .None
+        let j = 0u64
+        while j < entries.len() {
+            if j != idx {
+                pack_resolve_index(raw, entries, mut resolved, j, git_dir, depth + 1u64)?
+                if resolved[j].oid == base_oid {
+                    found_idx = .Some(j)
+                    break
+                }
+            }
+            j = j + 1u64
+        }
+        match found_idx {
+            .Some(base_idx) => {
+                let kind = resolved[base_idx].kind.clone()
+                let data = apply_delta(resolved[base_idx].data, entries[idx].payload)?
+                let oid = object_id(kind, data)
+                let base_depth = resolved[base_idx].depth
+                let base_oid = resolved[base_idx].oid.clone()
+                resolved[idx] = PackResolved { kind: kind, data: data, oid: oid, ready: true, depth: base_depth + 1u64, base_oid: base_oid }
+                return
+            }
+            .None => (),
+        }
+        match git_dir {
+            .Some(git_path) => {
+                let base_obj = read(git_path, base_oid)?
+                let kind = base_obj.kind.clone()
+                let data = apply_delta(base_obj.data, entries[idx].payload)?
+                let oid = object_id(kind, data)
+                resolved[idx] = PackResolved { kind: kind, data: data, oid: oid, ready: true, depth: 1u64, base_oid: base_oid }
+                return
+            }
+            .None => fail .Message("pack reference delta base '$base_oid' not found"),
+        }
+    }
+    fail .Message("invalid pack object type")
+}
+
+pub fn index_pack_objects(raw: [u8], git_dir: Option<str>) -> PackIndexBuild needs { std.sys.Fs } fails { GitError } {
+    let header = pack_parse_header(raw)?
+    let entries: Vec<PackRawEntry> = []
+    let pos = 12u64
+    let i = 0u64
+    while i < header.count {
+        let entry = pack_parse_entry(raw, pos)?
+        pos = entry.end_offset
+        entries.push(entry)
+        i = i + 1u64
+    }
+    if pos != raw.len() - 20u64 {
+        fail .Message("pack has trailing data")
+    }
+    let resolved: Vec<PackResolved> = []
+    let r = 0u64
+    while r < entries.len() {
+        resolved.push(PackResolved { kind: "", data: [], oid: "", ready: false, depth: 0u64, base_oid: "" })
+        r = r + 1u64
+    }
+    let s = 0u64
+    while s < entries.len() {
+        pack_resolve_index(raw, entries, mut resolved, s, git_dir, 0u64)?
+        s = s + 1u64
+    }
+    let objects: Vec<IndexedPackObject> = []
+    let idx_entries: Vec<PackIndexEntry> = []
+    let o = 0u64
+    while o < entries.len() {
+        let kind = resolved[o].kind.clone()
+        let data = resolved[o].data.clone()
+        let oid = resolved[o].oid.clone()
+        objects.push(IndexedPackObject {
+            offset: entries[o].offset,
+            end_offset: entries[o].end_offset,
+            crc: entries[o].crc,
+            kind: kind,
+            data: data,
+            oid: oid.clone(),
+            depth: resolved[o].depth,
+            display_size: entries[o].payload.len(),
+            base_oid: resolved[o].base_oid.clone(),
+        })
+        idx_entries.push(PackIndexEntry { oid: oid, crc: entries[o].crc, offset: entries[o].offset })
+        o = o + 1u64
+    }
+    idx_entries.sort_by { a, b => a.oid.cmp(b.oid) }
+    PackIndexBuild { entries: idx_entries, objects: objects, pack_checksum: header.checksum }
+}
+
+pub fn encode_pack_index(pack_checksum: str, entries: Vec<PackIndexEntry>) -> Vec<u8> fails { GitError } {
+    let out = std.bytes.Bytes.with_capacity(8u64 + 1024u64 + entries.len() * 32u64 + 64u64)
+    out.push_byte(255u8)
+    out.push_byte(116u8)
+    out.push_byte(79u8)
+    out.push_byte(99u8)
+    out.push_u32_be(2u32)
+    let buckets = [0u64; 256]
+    for entry in entries {
+        let first = entry.oid[0..2].clone()
+        let pair = try { std.enc.hex_decode_vec(first)? } catch { std.Malformed { .. } => fail .Message("invalid object id '${entry.oid}'") }
+        let b = pair[0].to_u64()
+        buckets[b] = buckets[b] + 1u64
+    }
+    let cumulative = 0u64
+    let b = 0u64
+    while b < 256u64 {
+        cumulative = cumulative + buckets[b]
+        out.push_u32_be(cumulative.to_u32())
+        b = b + 1u64
+    }
+    for entry in entries {
+        let raw_oid = pack_oid_bytes(entry.oid)?
+        out.push_bytes(raw_oid)
+    }
+    for entry in entries {
+        out.push_u32_be(entry.crc)
+    }
+    let large_offsets: Vec<u64> = []
+    for entry in entries {
+        if entry.offset >= 2147483648u64 {
+            let li = large_offsets.len()
+            large_offsets.push(entry.offset)
+            out.push_u32_be(2147483648u32 | li.to_u32())
+        } else {
+            out.push_u32_be(entry.offset.to_u32())
+        }
+    }
+    for offset in large_offsets {
+        out.push_u64_be(offset)
+    }
+    let pack_digest = pack_oid_bytes(pack_checksum)?
+    out.push_bytes(pack_digest)
+    let body = out.into_vec()
+    let hasher = std.crypto.Sha1.new()
+    hasher.update(body)
+    let digest = hasher.finish()
+    let final_out = std.bytes.Bytes.with_capacity(body.len() + 20u64)
+    final_out.push_bytes(body)
+    final_out.push_bytes(digest)
+    final_out.into_vec()
+}
+

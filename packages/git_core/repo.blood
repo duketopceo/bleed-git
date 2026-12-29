@@ -185,17 +185,9 @@ pub fn resolve_revision(git_dir: str, name: str) -> Option<str> needs { std.sys.
 }
 
 pub fn resolve_object_prefix(git_dir: str, prefix: str) -> Option<str> needs { std.sys.Fs } {
-    let first = prefix[0..2].clone()
-    let fanout = std.path.join(std.path.join(git_dir, "objects"), first)
-    let entries = try {
-        std.sys.Fs.list(fanout)?
-    } catch {
-        std.sys.IoError { .. } => return .None
-    }
     let match_oid: Option<str> = .None
-    for entry in entries {
-        let full = "${first}${entry.name}"
-        if full.len() == 40u64 && full.starts_with(prefix) {
+    for full in list_oids(git_dir) {
+        if full.starts_with(prefix) {
             match match_oid {
                 .Some(existing) => if existing != full { return .None },
                 .None => match_oid = .Some(full.clone()),

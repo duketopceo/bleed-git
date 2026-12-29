@@ -1,0 +1,425 @@
+namespace git_cli
+
+struct RedundantPack {
+    idx_path: str,
+    pack_path: str,
+    objects: Vec<str>,
+    all_size: u64,
+    checksum: str,
+}
+
+fn pack_redundant_deprecation() -> str {
+    "'git pack-redundant' will be removed soon.\nIf you need a replacement:\n\n- Read https://git-scm.com/docs/BreakingChanges.html.\n\n- Check what others on the mailing list suggest as a replacement:\n  https://lore.kernel.org/git/?q=git%20pack-redundant\n\n- Send an email to <git@vger.kernel.org> asking for help, only if\n  suggestions by others do not work for you.\n\nfatal: refusing to run without --i-still-use-this\n"
+}
+
+fn pack_redundant_read_pack(idx_path: str) -> RedundantPack needs { std.sys.Fs } fails { CliError } {
+    let raw = pack_fs_read(idx_path)?
+    let index = try {
+        git_core.pack_parse_index(raw)?
+    } catch {
+        git_core.GitError.Message(text) => fail pack_fatal_text(text)
+    }
+    let objects: Vec<str> = []
+    for entry in index.entries {
+        objects.push(entry.oid.clone())
+    }
+    let checksum = if raw.len() >= 20u64 {
+        std.enc.hex_str(raw[raw.len() - 40u64..raw.len() - 20u64])
+    } else {
+        ""
+    }
+    let count = objects.len()
+    RedundantPack {
+        idx_path: idx_path.clone(),
+        pack_path: pack_replace_suffix(idx_path, ".idx", ".pack"),
+        objects: objects,
+        all_size: count,
+        checksum: checksum,
+    }
+}
+
+fn pack_redundant_has(oids: Vec<str>, oid: str) -> bool {
+    for existing in oids.clone() {
+        if existing == oid {
+            return true
+        }
+    }
+    false
+}
+
+fn pack_redundant_display(cwd: str, path: str) -> str {
+    let rel = relative_path(cwd, path)
+    if rel.starts_with(".") || rel.starts_with("/") {
+        return rel
+    }
+    "./${rel}"
+}
+
+fn pack_redundant_usage_err() -> u8 needs { std.sys.Stdio } {
+    write_stderr("usage: git pack-redundant [--verbose] [--alt-odb] (--all | <pack-filename>...)\n")
+    129
+}
+
+fn pack_redundant_remove(oids: Vec<str>, remove: Vec<str>) -> Vec<str> {
+    let result: Vec<str> = []
+    for oid in oids.clone() {
+        if !pack_redundant_has(remove, oid) {
+            result.push(oid.clone())
+        }
+    }
+    result
+}
+
+fn pack_redundant_member(pl: Vec<RedundantPack>, oid: str) -> bool {
+    for pack in pl.clone() {
+        for existing in pack.objects.clone() {
+            if existing == oid {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn pack_redundant_count(pl: Vec<RedundantPack>, oid: str) -> u64 {
+    let total = 0u64
+    for pack in pl.clone() {
+        for existing in pack.objects.clone() {
+            if existing == oid {
+                total = total + 1u64
+                break
+            }
+        }
+    }
+    total
+}
+
+fn pack_redundant_all_oids(pl: Vec<RedundantPack>) -> Vec<str> {
+    let result: Vec<str> = []
+    for pack in pl.clone() {
+        for oid in pack.objects.clone() {
+            if !pack_redundant_has(result, oid) {
+                result.push(oid.clone())
+            }
+        }
+    }
+    result
+}
+
+fn pack_redundant_idx_paths(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let result: Vec<str> = []
+    let listing = try { std.sys.Fs.list_lossless(dir)? } catch { std.sys.IoError { .. } => return result }
+    for entry in listing.entries {
+        if entry.hidden || !(entry.kind is .File) || !entry.name.ends_with(".idx") {
+            continue
+        }
+        result.push(std.path.join(dir, entry.name))
+    }
+    result
+}
+
+fn pack_redundant_read_stdin() -> Vec<str> needs { std.sys.Stdio } fails { CliError } {
+    let result: Vec<str> = []
+    if std.sys.Stdio.is_tty(0) {
+        return result
+    }
+    let raw = read_stdin_bytes()?
+    let text = bytes_to_utf8(raw, "stdin")?
+    let lines = text.split("\n")
+    let li = 0u64
+    while li < lines.len() {
+        let line = lines[li].clone()
+        if li + 1u64 == lines.len() && line.len() == 0u64 {
+            break
+        }
+        let oid = if line.ends_with("\r") && line.len() > 0u64 {
+            line.clone()[0..line.len() - 1u64].clone()
+        } else {
+            line.clone()
+        }
+        let valid = oid.len() == 40u64 && try {
+            let _ = std.enc.hex_decode_vec(oid)?
+            true
+        } catch {
+            std.Malformed { .. } => false
+        }
+        if !valid {
+            fail pack_fatal_text("Bad object ID on stdin: ${line}\n")
+        }
+        if !pack_redundant_has(result, oid) {
+            result.push(oid.clone())
+        }
+        li = li + 1u64
+    }
+    result
+}
+
+fn pack_redundant_filtered(oids: Vec<str>, ignored: Vec<str>) -> Vec<str> {
+    let result: Vec<str> = []
+    for oid in oids.clone() {
+        if !pack_redundant_has(ignored, oid) {
+            result.push(oid.clone())
+        }
+    }
+    result
+}
+
+fn pack_redundant_idx_display(pack: RedundantPack) -> str {
+    let dir = std.path.parent(pack.idx_path) ?? ""
+    std.path.join(dir, "pack-${pack.checksum}.idx")
+}
+
+fn pack_redundant_intersection(a: RedundantPack, b: RedundantPack) -> u64 {
+    let total = 0u64
+    for oid in a.objects.clone() {
+        if pack_redundant_has(b.objects, oid) {
+            total = total + 1u64
+        }
+    }
+    total
+}
+
+fn pack_redundant_byte_size(path: str) -> u64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)? .len } catch { std.sys.IoError { .. } => 0u64 }
+}
+
+fn pack_redundant_pack_bytes(pack: RedundantPack) -> u64 needs { std.sys.Fs } {
+    pack_redundant_byte_size(pack.pack_path) + pack_redundant_byte_size(pack.idx_path)
+}
+
+fn pack_redundant_local_packs(git_dir: str, all: bool, cwd: str, pack_args: Vec<str>) -> Vec<RedundantPack> needs { std.sys.Fs } fails { CliError } {
+    let dir = git_core.pack_dir_path(git_dir)
+    let scan = pack_redundant_idx_paths(dir)
+    let paths: Vec<str> = []
+    if all {
+        for path in scan.clone() {
+            paths.push(path.clone())
+        }
+    } else {
+        for raw_arg in pack_args.clone() {
+            if raw_arg.len() < 40u64 {
+                fail pack_fatal_text("Bad pack filename: ${raw_arg}")
+            }
+            let found = false
+            let si = 0u64
+            while si < scan.len() {
+                let path = scan[si].clone()
+                let name = std.path.file_name(path) ?? ""
+                let pack_path = pack_replace_suffix(path, ".idx", ".pack")
+                let shown = pack_redundant_display(cwd, pack_path)
+                if name.contains(raw_arg) || shown.contains(raw_arg) {
+                    paths.push(path)
+                    found = true
+                    break
+                }
+                si = si + 1u64
+            }
+            if !found {
+                fail pack_fatal_text("Filename ${raw_arg} not found in packed_git")
+            }
+        }
+    }
+    // Stock prepends each discovered pack, reversing the scan/argument order.
+    let local: Vec<RedundantPack> = []
+    let k = paths.len()
+    while k > 0u64 {
+        let one = k - 1u64
+        local.push(pack_redundant_read_pack(paths[one].clone())?)
+        k = one
+    }
+    local
+}
+
+pub fn run_pack_redundant(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let args = opts.command_args.clone()
+    let acknowledged = false
+    let all = false
+    let verbose = false
+    let pack_args: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--i-still-use-this" {
+            acknowledged = true
+        } else if arg == "--all" {
+            all = true
+        } else if arg == "--verbose" {
+            verbose = true
+        } else if arg == "--alt-odb" {
+            return pack_redundant_usage_err()
+        } else if arg == "-h" || arg == "--help" {
+            return pack_redundant_usage_err()
+        } else if arg.starts_with("-") {
+            return pack_redundant_usage_err()
+        } else {
+            pack_args.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    if !acknowledged {
+        write_stderr(pack_redundant_deprecation())
+        return 128
+    }
+    let git_dir = try {
+        pack_require_repo(opts)?
+    } catch { err => { report_error(err); return exit_code(err) } }
+    let local: Vec<RedundantPack> = try {
+        pack_redundant_local_packs(git_dir, all, opts.cwd, pack_args)?
+    } catch { err => { report_error(err); return exit_code(err) } }
+    if local.is_empty() {
+        let err = pack_fatal_text("Zero packs found!")
+        report_error(err)
+        return exit_code(err)
+    }
+    let ignored = try {
+        pack_redundant_read_stdin()?
+    } catch { err => { report_error(err); return exit_code(err) } }
+    let all_oids = pack_redundant_filtered(pack_redundant_all_oids(local), ignored)
+    let selected: Vec<bool> = Vec.filled(local.len(), false)
+    let unique_pack: Vec<bool> = Vec.filled(local.len(), false)
+    let all_sizes: Vec<u64> = Vec.filled(local.len(), 0u64)
+    let remaining: Vec<Vec<str>> = []
+    let filtered_by_pack: Vec<Vec<str>> = []
+    let chosen_order: Vec<u64> = []
+    let li = 0u64
+    while li < local.len() {
+        let pack = local[li].clone()
+        let pack_oids = pack_redundant_filtered(pack.objects, ignored)
+        all_sizes[li] = pack.all_size
+        let has_unique = false
+        for oid in pack_oids.clone() {
+            if pack_redundant_count(local, oid) == 1u64 {
+                has_unique = true
+            }
+        }
+        if has_unique {
+            unique_pack[li] = true
+            selected[li] = true
+        }
+        filtered_by_pack.push(pack_oids.clone())
+        remaining.push(pack_oids.clone())
+        li = li + 1u64
+    }
+    // Objects present in any unique-containing pack are already covered.
+    let missing: Vec<str> = []
+    for oid in all_oids.clone() {
+        let covered = false
+        let pi = 0u64
+        while pi < local.len() {
+            if unique_pack[pi] && pack_redundant_has(filtered_by_pack[pi].clone(), oid) {
+                covered = true
+            }
+            pi = pi + 1u64
+        }
+        if !covered {
+            missing.push(oid.clone())
+        }
+    }
+    if missing.len() == 0u64 {
+        // Every non-unique pack is fully covered by the mandatory unique packs.
+    } else {
+        let unique_covered = pack_redundant_filtered(all_oids, missing)
+        let nonunique: Vec<u64> = []
+        let ui = 0u64
+        while ui < local.len() {
+            if !unique_pack[ui] {
+                remaining[ui] = pack_redundant_remove(remaining[ui].clone(), unique_covered)
+                nonunique.push(ui)
+            }
+            ui = ui + 1u64
+        }
+        let active: Vec<u64> = []
+        let ni = nonunique.len()
+        while ni > 0u64 {
+            ni = ni - 1u64
+            active.push(nonunique[ni])
+        }
+        while active.len() > 0u64 {
+            let best_pos = 0u64
+            let best_idx = active[0]
+            let bi = 1u64
+            while bi < active.len() {
+                let cand_idx = active[bi]
+                let cand_len = remaining[cand_idx].len()
+                let best_len = remaining[best_idx].len()
+                if cand_len > best_len || (cand_len == best_len && all_sizes[cand_idx] > all_sizes[best_idx]) {
+                    best_pos = bi
+                    best_idx = cand_idx
+                }
+                bi = bi + 1u64
+            }
+            if remaining[best_idx].len() == 0u64 {
+                break
+            }
+            selected[best_idx] = true
+            chosen_order.push(best_idx)
+            let chosen = remaining[best_idx].clone()
+            for other in active.clone() {
+                if other != best_idx {
+                    remaining[other] = pack_redundant_remove(remaining[other].clone(), chosen)
+                }
+            }
+            let next_active: Vec<u64> = []
+            let aj = 0u64
+            while aj < active.len() {
+                if aj != best_pos {
+                    next_active.push(active[aj])
+                }
+                aj = aj + 1u64
+            }
+            active = next_active
+        }
+    }
+    let min_order: Vec<u64> = []
+    if verbose {
+        let ci = chosen_order.len()
+        while ci > 0u64 {
+            ci = ci - 1u64
+            min_order.push(chosen_order[ci])
+        }
+        let ui = local.len()
+        while ui > 0u64 {
+            ui = ui - 1u64
+            if unique_pack[ui] {
+                min_order.push(ui)
+            }
+        }
+        write_stderr("There are 0 packs available in alt-odbs.\n")
+        write_stderr("The smallest (bytewise) set of packs is:\n")
+        for mi in min_order.clone() {
+            write_stderr("\t${pack_redundant_display(opts.cwd, local[mi].pack_path.clone())}\n")
+        }
+        let duplicates = 0u64
+        let a = 0u64
+        while a < min_order.len() {
+            let b = a + 1u64
+            while b < min_order.len() {
+                duplicates = duplicates + pack_redundant_intersection(local[min_order[a]].clone(), local[min_order[b]].clone())
+                b = b + 1u64
+            }
+            a = a + 1u64
+        }
+        let min_bytes = 0u64
+        for mi in min_order.clone() {
+            min_bytes = min_bytes + pack_redundant_pack_bytes(local[mi].clone())
+        }
+        write_stderr("containing ${duplicates} duplicate objects with a total size of ${min_bytes / 1024u64}kb.\n")
+        write_stderr("A total of ${all_oids.len()} unique objects were considered.\n")
+        write_stderr("Redundant packs (with indexes):\n")
+    }
+    let out = 0u64
+    let redundant_bytes = 0u64
+    while out < local.len() {
+        if !selected[out] {
+            let idx_path = pack_redundant_idx_display(local[out].clone())
+            write_stdout("${pack_redundant_display(opts.cwd, idx_path)}\n")
+            write_stdout("${pack_redundant_display(opts.cwd, local[out].pack_path.clone())}\n")
+            redundant_bytes = redundant_bytes + pack_redundant_pack_bytes(local[out].clone())
+        }
+        out = out + 1u64
+    }
+    if verbose {
+        write_stderr("${redundant_bytes / (1024u64 * 1024u64)}MB of redundant packs in total.\n")
+    }
+    0u8
+}

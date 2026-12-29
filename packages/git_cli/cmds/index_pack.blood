@@ -1,0 +1,261 @@
+namespace git_cli
+
+struct IndexPackOptions {
+    stdin: bool,
+    fix_thin: bool,
+    keep: bool,
+    verbose: bool,
+    output: Option<str>,
+    pack_file: Option<str>,
+}
+
+fn index_pack_usage() -> str {
+    "usage: git index-pack [-v] [-o <index-file>] [--[no-]rev-index] <pack-file>\n   or: git index-pack --stdin [--fix-thin] [--keep] [-v] [-o <index-file>] [--[no-]rev-index] [<pack-file>]\n"
+}
+
+fn index_pack_parse(args: Vec<str>) -> IndexPackOptions fails { CliError } {
+    let stdin = false
+    let fix_thin = false
+    let keep = false
+    let verbose = false
+    let output: Option<str> = .None
+    let pack_file: Option<str> = .None
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && arg == "--stdin" {
+            stdin = true
+        } else if !end_opts && arg == "--fix-thin" {
+            fix_thin = true
+        } else if !end_opts && arg == "--keep" {
+            keep = true
+        } else if !end_opts && (arg == "-v" || arg == "--verbose") {
+            verbose = true
+            () 
+        } else if !end_opts && arg == "-o" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `o' requires a value\n${index_pack_usage()}")
+            }
+            output = .Some(args[i].clone())
+        } else if !end_opts && arg.starts_with("--output=") {
+            output = .Some(arg[9..arg.len()].clone())
+        } else if !end_opts && arg.starts_with("-") && arg != "-" {
+            if arg == "-h" || arg == "--help" {
+                fail .CommandUsage(index_pack_usage())
+            }
+            fail .CommandUsage("error: unknown option `$arg'\n${index_pack_usage()}")
+        } else {
+            match pack_file {
+                .None => pack_file = .Some(arg.clone()),
+                .Some(_prev) => fail .CommandUsage("error: too many arguments\n${index_pack_usage()}"),
+            }
+        }
+        i = i + 1u64
+    }
+    IndexPackOptions { stdin: stdin, fix_thin: fix_thin, keep: keep, verbose: verbose, output: output, pack_file: pack_file }
+}
+
+fn index_pack_objects_indexed(raw: [u8], git_dir: Option<str>) -> git_core.PackIndexBuild needs { std.sys.Fs } fails { CliError } {
+    try {
+        git_core.index_pack_objects(raw, git_dir)?
+    } catch {
+        git_core.GitError.Message(text) => fail pack_fatal_text(text)
+    }
+}
+
+fn index_pack_encode_idx(checksum: str, entries: Vec<git_core.PackIndexEntry>) -> Vec<u8> fails { CliError } {
+    try {
+        git_core.encode_pack_index(checksum, entries)?
+    } catch {
+        git_core.GitError.Message(text) => fail pack_fatal_text(text)
+    }
+}
+
+fn index_pack_contains_oid(build: git_core.PackIndexBuild, oid: str) -> bool {
+    for obj in build.objects.clone() {
+        if obj.oid == oid {
+            return true
+        }
+    }
+    false
+}
+
+fn index_pack_kind_code(kind: str) -> u8 fails { CliError } {
+    if kind == "commit" { return 1u8 }
+    if kind == "tree" { return 2u8 }
+    if kind == "blob" { return 3u8 }
+    if kind == "tag" { return 4u8 }
+    fail pack_fatal_text("unsupported object type '${kind}'")
+}
+
+fn index_pack_collect_ref_bases(raw: [u8]) -> Vec<str> fails { CliError } {
+    let header = try {
+        git_core.pack_parse_header(raw)?
+    } catch {
+        git_core.GitError.Message(text) => fail pack_fatal_text(text)
+    }
+    let result: Vec<str> = []
+    let pos = 12u64
+    let i = 0u64
+    while i < header.count {
+        let entry = try {
+            git_core.pack_parse_entry(raw, pos)?
+        } catch {
+            git_core.GitError.Message(text) => fail pack_fatal_text(text)
+        }
+        if entry.kind_code == git_core.PACK_TYPE_REF_DELTA {
+            let seen = false
+            for existing in result.clone() {
+                if existing == entry.base_oid {
+                    seen = true
+                }
+            }
+            if !seen {
+                result.push(entry.base_oid.clone())
+            }
+        }
+        pos = entry.end_offset
+        i = i + 1u64
+    }
+    result
+}
+
+fn index_pack_fix_thin(raw: [u8], git_dir: str) -> (Vec<u8>, git_core.PackIndexBuild) needs { std.sys.Fs } fails { CliError } {
+    let build = index_pack_objects_indexed(raw, .Some(git_dir.clone()))?
+    let bases = index_pack_collect_ref_bases(raw)?
+    let fixed = pack_copy_bytes(raw)
+    for base_oid in bases {
+        if index_pack_contains_oid(build, base_oid) {
+            continue
+        }
+        let base_obj = try {
+            git_core.read(git_dir, base_oid)?
+        } catch {
+            git_core.GitError.Message(text) => fail pack_fatal_text(text)
+        }
+        let code = index_pack_kind_code(base_obj.kind)?
+        let appended = try {
+            git_core.append_pack_object(fixed.clone(), code, base_obj.data)?
+        } catch {
+            git_core.GitError.Message(text) => fail pack_fatal_text(text)
+        }
+        fixed = appended.clone()
+    }
+    let final_build = index_pack_objects_indexed(fixed, .Some(git_dir.clone()))?
+    (fixed, final_build)
+}
+
+fn index_pack_write_keep(pack_path: str) needs { std.sys.Fs } fails { CliError } {
+    let keep_path = pack_replace_suffix(pack_path, ".pack", ".keep")
+    if !pack_fs_exists(keep_path) {
+        pack_fs_write_atomic(keep_path, std.bytes.of_str("keep\n"))?
+    }
+}
+
+pub fn run_index_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let parsed = try {
+        index_pack_parse(opts.command_args)?
+    } catch { err => { report_error(err); return exit_code(err) } }
+    if parsed.stdin {
+        let raw_input = try {
+            read_stdin_bytes()?
+        } catch { err => { report_error(err); return exit_code(err) } }
+        let git_dir = try {
+            pack_require_repo(opts)?
+        } catch { err => { report_error(err); return exit_code(err) } }
+        let fixed_raw = raw_input.clone()
+        let build = if parsed.fix_thin {
+            let result = try {
+                index_pack_fix_thin(raw_input.clone(), git_dir)?
+            } catch { err => { report_error(err); return exit_code(err) } }
+            fixed_raw = result.0.clone()
+            result.1
+        } else {
+            try {
+                index_pack_objects_indexed(raw_input.clone(), .None)?
+            } catch { err => { report_error(err); return exit_code(err) } }
+        }
+        let checksum = build.pack_checksum.clone()
+        let pack_name = "pack-${checksum}.pack"
+        let pack_path = std.path.join(git_core.pack_dir_path(git_dir), pack_name)
+        let idx_default = pack_replace_suffix(pack_path, ".pack", ".idx")
+        let idx_path = match parsed.output.clone() {
+            .Some(path) => pack_resolve_path(opts.cwd, path),
+            .None => idx_default.clone(),
+        }
+        let idx_bytes = try {
+            index_pack_encode_idx(checksum, build.entries)?
+        } catch { err => { report_error(err); return exit_code(err) } }
+        let write_result = try {
+            pack_fs_write_atomic(pack_path, fixed_raw.clone())?
+            pack_fs_write_atomic(idx_path, idx_bytes)?
+            if parsed.keep {
+                index_pack_write_keep(pack_path)?
+            }
+            true
+        } catch { err => { report_error(err); return exit_code(err) } }
+        let _ = write_result
+        write_stdout("pack\t${checksum}\n")
+        return 0u8
+    }
+    let pack_arg = match parsed.pack_file.clone() {
+        .Some(value) => value,
+        .None => {
+            let err = CliError.CommandUsage(index_pack_usage())
+            report_error(err)
+            return exit_code(err)
+        }
+    }
+    let pack_path = pack_resolve_path(opts.cwd, pack_arg)
+    let raw_input = try {
+        pack_fs_read(pack_path)?
+    } catch { err => { report_error(err); return exit_code(err) } }
+    let built = try {
+        if parsed.fix_thin {
+            let git_dir = match git_core.resolve_git_dir(opts.cwd, opts.git_dir) {
+                .Some(value) => value,
+                .None => {
+                    let repo_err = pack_fatal_text("not a git repository (or any of the parent directories): .git")
+                    report_error(repo_err)
+                    return exit_code(repo_err)
+                },
+            }
+            index_pack_fix_thin(raw_input.clone(), git_dir)?
+        } else {
+            let build = try {
+                git_core.index_pack_objects(raw_input.clone(), .None)?
+            } catch {
+                git_core.GitError.Message(text) => fail pack_fatal_text(text)
+            }
+            (raw_input.clone(), build)
+        }
+    } catch { err => { report_error(err); return exit_code(err) } }
+    let fixed_raw = built.0.clone()
+    let build = built.1.clone()
+    let checksum = build.pack_checksum.clone()
+    let idx_default = pack_replace_suffix(pack_path, ".pack", ".idx")
+    let idx_path = match parsed.output.clone() {
+        .Some(path) => pack_resolve_path(opts.cwd, path),
+        .None => idx_default.clone(),
+    }
+    let idx_bytes = try {
+        index_pack_encode_idx(checksum, build.entries)?
+    } catch { err => { report_error(err); return exit_code(err) } }
+    let write_result = try {
+        pack_fs_write_atomic(idx_path, idx_bytes)?
+        if parsed.fix_thin {
+            pack_fs_write_atomic(pack_path, fixed_raw)?
+        }
+        if parsed.keep {
+            index_pack_write_keep(pack_path)?
+        }
+        true
+    } catch { err => { report_error(err); return exit_code(err) } }
+    let _ = write_result
+    write_stdout("${checksum}\n")
+    0u8
+}

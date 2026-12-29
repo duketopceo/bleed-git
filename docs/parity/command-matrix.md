@@ -2,7 +2,7 @@
 
 Stock Git 2.56.1 parity target: 149 builtins plus `submodule`, `daemon`, and `http-backend` (152 names).
 
-Status reflects the current committed unit (U7). Unimplemented commands and flags exit 129.
+Status reflects the current committed unit (U8). Unimplemented commands and flags exit 129.
 
 ## Summary
 
@@ -19,7 +19,7 @@ Status reflects the current committed unit (U7). Unimplemented commands and flag
 | `branch` | Implemented | Implemented in U7 for list, create, delete, rename, `--show-current`, `-v`, and remote-tracking display. |
 | `bugreport` | Deferred | Deferred; exits 129. |
 | `bundle` | Deferred | Deferred; exits 129. |
-| `cat-file` | Implemented | Implemented in U3. Packed object access is deferred to U8 and exits 128. |
+| `cat-file` | Implemented | Implemented in U3 with loose and packed object reads. |
 | `check-attr` | Deferred | Deferred; exits 129. |
 | `check-ignore` | Implemented | Implemented in U6 with `-v`/`--verbose`, `--no-index`, `--stdin`, `-z`, and `-q`/`--quiet`. Unknown flags are rejected; invalid UTF-8 stdin is decoded lossily. |
 | `check-mailmap` | Deferred | Deferred; exits 129. |
@@ -70,7 +70,7 @@ Status reflects the current committed unit (U7). Unimplemented commands and flag
 | `history` | Deferred | Deferred; exits 129. |
 | `hook` | Deferred | Deferred; exits 129. |
 | `http-backend` | Deferred | Deferred; exits 129. |
-| `index-pack` | Deferred | Deferred; exits 129. |
+| `index-pack` | Implemented | Implemented in U8 with `--stdin`, `--fix-thin`, `--keep`, `-o`, and `-v`. `--rev-index` and `--no-rev-index` are deferred; exits 129. |
 | `init` | Implemented | Implemented in U4 with `-b`/`--initial-branch`, `--bare`, `--shared`, and `-q`/`--quiet`. Hook samples are deferred to U15. |
 | `init-db` | Implemented | Implemented in U4 as an alias of `init`. |
 | `interpret-trailers` | Deferred | Deferred; exits 129. |
@@ -99,7 +99,7 @@ Status reflects the current committed unit (U7). Unimplemented commands and flag
 | `name-rev` | Deferred | Deferred; exits 129. |
 | `notes` | Deferred | Deferred; exits 129. |
 | `pack-objects` | Deferred | Deferred; exits 129. |
-| `pack-redundant` | Deferred | Deferred; exits 129. |
+| `pack-redundant` | Implemented | Implemented in U8 with `--all`, `--verbose`, explicit pack arguments, and stdin object ignores. `--alt-odb` is deferred; exits 129. `--all` output order follows sorted directory listing. |
 | `pack-refs` | Deferred | Deferred; exits 129. |
 | `patch-id` | Deferred | Deferred; exits 129. |
 | `pickaxe` | Deferred | Deferred; exits 129. |
@@ -131,7 +131,7 @@ Status reflects the current committed unit (U7). Unimplemented commands and flag
 | `shortlog` | Deferred | Deferred; exits 129. |
 | `show` | Implemented | Implemented in U7 for commits, tags, trees, and blobs. |
 | `show-branch` | Implemented | Implemented in U7 for baseline branch summaries. |
-| `show-index` | Deferred | Deferred; exits 129. |
+| `show-index` | Implemented | Implemented in U8 for idx v2 input and stdin. |
 | `show-ref` | Implemented | Implemented in U4 with `--head`, `-d`/`--dereference`, `--tags`, `--heads`, `--hash`, `--abbrev`, `--verify`, `--exists`, and `--quiet`. |
 | `sparse-checkout` | Deferred | Deferred; exits 129. |
 | `stage` | Implemented | Implemented in U6 as the `add` alias. |
@@ -144,7 +144,7 @@ Status reflects the current committed unit (U7). Unimplemented commands and flag
 | `symbolic-ref` | Implemented | Implemented in U4 with `--short`, `--recurse`, `--no-recurse`, `-d`/`--delete`, `--quiet`, and `-m`. |
 | `tag` | Implemented | Implemented in U7 for lightweight and annotated create, `-m`, `-F`, `-l`, `-d`, and `-f`. |
 | `unpack-file` | Implemented | Implemented in U3. |
-| `unpack-objects` | Deferred | Deferred; exits 129. |
+| `unpack-objects` | Implemented | Implemented in U8 with `-n` and normal unpacking. |
 | `update-index` | Implemented | Implemented in U5 with `--add`, `--remove`, `--cacheinfo`, `--index-info`, `--refresh`, `--chmod`, and `-q`. |
 | `update-ref` | Implemented | Implemented in U4 with `-d`, `-m`, `--no-deref`, `--create-reflog`, `--stdin`, and `-z`. |
 | `update-server-info` | Deferred | Deferred; exits 129. |
@@ -154,7 +154,7 @@ Status reflects the current committed unit (U7). Unimplemented commands and flag
 | `url-parse` | Deferred | Deferred; exits 129. |
 | `var` | Implemented | Implemented in U4 for `-l` and the baseline variables including `GIT_DEFAULT_BRANCH`. |
 | `verify-commit` | Implemented | Implemented in U7 commit and tree checks. |
-| `verify-pack` | Deferred | Deferred; exits 129. |
+| `verify-pack` | Implemented | Implemented in U8 with `-v`/`--verbose`, `-s`/`--stat-only`, and corrupt-input rejection. |
 | `verify-tag` | Implemented | Implemented in U7 tag-object and target checks. |
 | `version` | Deferred | Deferred; exits 129. |
 | `whatchanged` | Implemented | Implemented in U7 as a log/diff history view. |
@@ -174,12 +174,12 @@ Status reflects the current committed unit (U7). Unimplemented commands and flag
 | `cat-file` | `-e`, `-p`, `-t`, `-s` | Implemented |
 | `cat-file` | `--batch`, `--batch=<format>` | Implemented |
 | `cat-file` | `--batch-check`, `--batch-check=<format>` | Implemented |
-| `cat-file` | `--batch-all-objects` | Implemented for loose objects; packed objects pending U8. |
+| `cat-file` | `--batch-all-objects` | Implemented for loose and packed objects. |
 | `cat-file` | `-z`, `-Z`, `--` | Implemented |
 | `cat-file` | `%(objectname)`, `%(objecttype)`, `%(objectsize)`, `%(rest)` | Implemented |
 | `cat-file` | `--batch-command`, `--batch-command=...`, `--textconv`, `--filters`, `--path`, `--path=...`, `--filter`, `--filter=...` | Deferred; exits 129. |
 | `cat-file` | `--buffer`, `--no-buffer`, `--follow-symlinks`, `--no-follow-symlinks`, `--unordered`, `--use-mailmap`, `--no-use-mailmap`, `--mailmap`, `--no-mailmap` | Deferred; exits 129. |
-| `unpack-file` | `<blob>` | Implemented for loose blobs; packed blobs pending U8. |
+| `unpack-file` | `<blob>` | Implemented for loose and packed blobs. |
 
 ## U4 flag matrix
 
@@ -209,7 +209,7 @@ Status reflects the current committed unit (U7). Unimplemented commands and flag
 | `write-tree` | no-argument root tree build, unmerged rejection | Implemented |
 | `read-tree` | single tree-ish | Implemented |
 | `mktree` | `-z`, `--missing` | Implemented |
-| `ls-tree` | `-r`, `-t`, `-d`, `-z`, `--name-only`, `--long`/`-l` | Implemented for loose objects. Packed object reads wait for U8. |
+| `ls-tree` | `-r`, `-t`, `-d`, `-z`, `--name-only`, `--long`/`-l` | Implemented for loose and packed objects. |
 | `ls-files` | `--others`, `--ignored`, `--deleted`, `--modified`, `--exclude`, `--error-unmatch`, `--resolve-undo` | Deferred; exits 129. |
 | `update-index` | `--assume-unchanged`, `--skip-worktree`, `--again`, `--ignore-missing`, `--split-index`, `--untracked-cache`, `--fsmonitor` | Deferred; exits 129. |
 | `ls-tree` | `--full-tree`, `--full-name`, `--object-only`, `--format`, `--abbrev` | Deferred; exits 129. |
@@ -254,3 +254,17 @@ Status reflects the current committed unit (U7). Unimplemented commands and flag
 | `checkout--worker` | stdin work-item protocol | Implemented |
 | `mktag`, `verify-tag`, `verify-commit` | tag/commit validation | Implemented |
 | `merge-base`, `show-branch`, `rev-list`, `show`, `stripspace`, `whatchanged` | baseline forms | Implemented |
+
+
+## U8 flag matrix
+
+| Command | Flag or form | Status |
+|---|---|---|
+| `index-pack` | file input, `--stdin`, `--fix-thin`, `--keep`, `-o`, `-v`/`--verbose` | Implemented; writes pack and idx through temp files and rename. |
+| `index-pack` | `--rev-index`, `--no-rev-index` | Deferred; exits 129. |
+| `verify-pack` | `-v`/`--verbose`, `-s`/`--stat-only`, `--object-format=sha1` | Implemented. |
+| `show-index` | file input and stdin | Implemented. |
+| `unpack-objects` | `-n`, normal unpack | Implemented. |
+| `pack-redundant` | `--all`, `--verbose`, explicit pack arguments, stdin ignores, `--i-still-use-this` | Implemented; `--all` output order follows sorted directory listing. |
+| `pack-redundant` | `--alt-odb` | Deferred; exits 129. |
+| `cat-file`, `unpack-file`, `ls-tree`, `rev-parse` | packed object reads | Implemented through the shared object store. |

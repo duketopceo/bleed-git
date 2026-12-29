@@ -193,6 +193,21 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "clone" {
         return run_clone(opts)
     }
+    if name == "index-pack" {
+        return run_index_pack(opts)
+    }
+    if name == "verify-pack" {
+        return run_verify_pack(opts)
+    }
+    if name == "unpack-objects" {
+        return run_unpack_objects(opts)
+    }
+    if name == "show-index" {
+        return run_show_index(opts)
+    }
+    if name == "pack-redundant" {
+        return run_pack_redundant(opts)
+    }
     if is_known_command(name) {
         return report_not_implemented(name)
     }

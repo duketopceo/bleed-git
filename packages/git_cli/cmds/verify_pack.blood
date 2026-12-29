@@ -1,0 +1,164 @@
+namespace git_cli
+
+fn verify_pack_usage() -> str {
+    "usage: git verify-pack [-v | --verbose] [-s | --stat-only] [--object-format=<hash-algorithm>] <pack-idx>...\n"
+}
+
+fn verify_pack_build_idx(idx_path: str) -> git_core.PackIndex needs { std.sys.Fs } fails { CliError } {
+    let raw = pack_fs_read(idx_path)?
+    try {
+        git_core.pack_parse_index(raw)?
+    } catch {
+        git_core.GitError.Message(text) => fail pack_fatal_text(text)
+    }
+}
+
+fn verify_pack_check(idx_path: str, pack_path: str) -> git_core.PackIndexBuild needs { std.sys.Fs } fails { CliError } {
+    let index = verify_pack_build_idx(idx_path)?
+    let raw = pack_fs_read(pack_path)?
+    let header = try {
+        git_core.pack_parse_header(raw)?
+    } catch {
+        git_core.GitError.Message(text) => fail pack_fatal_text(text)
+    }
+    let build = try {
+        git_core.index_pack_objects(raw, .None)?
+    } catch {
+        git_core.GitError.Message(text) => fail pack_fatal_text(text)
+    }
+    if build.pack_checksum != index.pack_checksum || build.pack_checksum != header.checksum {
+        fail pack_fatal_text("pack checksum mismatch")
+    }
+    if build.entries.len() != index.entries.len() {
+        fail pack_fatal_text("pack index object count mismatch")
+    }
+    let i = 0u64
+    while i < build.entries.len() {
+        let actual = build.entries[i]
+        let expected = index.entries[i]
+        if actual.oid != expected.oid || actual.crc != expected.crc || actual.offset != expected.offset {
+            fail pack_fatal_text("pack index does not match pack")
+        }
+        i = i + 1u64
+    }
+    build
+}
+
+fn verify_pack_plural(count: u64) -> str {
+    if count == 1u64 { "object" } else { "objects" }
+}
+
+priv fn verify_pack_emit(index: git_core.PackIndexBuild, pack_display: str, verbose: bool, stat_only: bool) needs { std.sys.Stdio } {
+    let non_delta = 0u64
+    let delta_count = 0u64
+    let max_depth = 0u64
+    for obj in index.objects.clone() {
+        if obj.depth == 0u64 {
+            non_delta = non_delta + 1u64
+        } else {
+            delta_count = delta_count + 1u64
+            if obj.depth > max_depth {
+                max_depth = obj.depth
+            }
+        }
+    }
+    if verbose || stat_only {
+        if verbose && !stat_only {
+            for obj in index.objects {
+                let padded = if obj.kind.len() < 6u64 {
+                    " ".repeat(6u64 - obj.kind.len())
+                } else {
+                    ""
+                }
+                let packed_size = obj.end_offset - obj.offset
+                let line = "${obj.oid} ${obj.kind}${padded} ${pack_u64_text(obj.display_size)} ${pack_u64_text(packed_size)} ${pack_u64_text(obj.offset)}"
+                if obj.depth > 0u64 {
+                    write_stdout("${line} ${pack_u64_text(obj.depth)} ${obj.base_oid}\n")
+                } else {
+                    write_stdout("${line}\n")
+                }
+            }
+        }
+        write_stdout("non delta: ${pack_u64_text(non_delta)} ${verify_pack_plural(non_delta)}\n")
+        let depth = 1u64
+        while depth <= max_depth {
+            let count = 0u64
+            let oi = 0u64
+            while oi < index.objects.len() {
+                if index.objects[oi].depth == depth {
+                    count = count + 1u64
+                }
+                oi = oi + 1u64
+            }
+            if count > 0u64 {
+                write_stdout("chain length = ${pack_u64_text(depth)}: ${pack_u64_text(count)} ${verify_pack_plural(count)}\n")
+            }
+            depth = depth + 1u64
+        }
+        if !stat_only {
+            write_stdout("${pack_display}: ok\n")
+        }
+    }
+}
+
+pub fn run_verify_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let verbose = false
+    let stat_only = false
+    let idx_args: Vec<str> = []
+    let end_opts = false
+    let i = 0u64
+    let args = opts.command_args.clone()
+    while i < args.len() {
+        let arg = args[i].clone()
+        if !end_opts && arg == "--" {
+            end_opts = true
+        } else if !end_opts && (arg == "-v" || arg == "--verbose") {
+            verbose = true
+        } else if !end_opts && (arg == "-s" || arg == "--stat-only") {
+            stat_only = true
+        } else if !end_opts && arg == "--object-format=sha1" {
+            () 
+        } else if !end_opts && (arg == "-h" || arg == "--help") {
+            let err = CliError.CommandUsage(verify_pack_usage())
+            report_error(err)
+            return exit_code(err)
+        } else if !end_opts && arg.starts_with("-") && arg != "-" {
+            let err = CliError.CommandUsage("error: unknown option `$arg'\n${verify_pack_usage()}")
+            report_error(err)
+            return exit_code(err)
+        } else {
+            idx_args.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    if idx_args.is_empty() {
+        let err = CliError.CommandUsage(verify_pack_usage())
+        report_error(err)
+        return exit_code(err)
+    }
+    let verify_result = try {
+        for arg in idx_args.clone() {
+            let input_path = pack_resolve_path(opts.cwd, arg)
+            let idx_path = if arg.ends_with(".pack") {
+                pack_replace_suffix(input_path, ".pack", ".idx")
+            } else {
+                input_path.clone()
+            }
+            let pack_path = if arg.ends_with(".pack") {
+                input_path.clone()
+            } else {
+                pack_replace_suffix(input_path, ".idx", ".pack")
+            }
+            let pack_display = if arg.ends_with(".pack") {
+                arg.clone()
+            } else {
+                pack_replace_suffix(arg, ".idx", ".pack")
+            }
+            let build = verify_pack_check(idx_path, pack_path)?
+            verify_pack_emit(build, pack_display, verbose, stat_only)
+        }
+        true
+    } catch { err => { report_error(err); return 1u8 } }
+    let _ = verify_result
+    0u8
+}

@@ -5,7 +5,17 @@ built with Blood 0.0.23 and no FFI, shims, or shelling out.
 
 ## Status
 
-U7 implements commits, history, diff, and local branch operations on top of U6.
+U8 implements pack v2 reads, idx v2, deltas, and pack maintenance commands.
+
+- Packed object reads through the shared object store, with loose precedence and dedupe across packs, for `cat-file`, `unpack-file`, `ls-tree`, `rev-parse`, and reachability walks.
+- `index-pack`: file or `--stdin` input, `--fix-thin`, `--keep`, `-o`, and `-v`. OFS and REF deltas are supported, and idx output is byte-identical to stock for the same pack.
+- `verify-pack`: `-v`, `-s`, and corrupt-input rejection. `show-index` reads idx v2 files or stdin. `unpack-objects` supports `-n` and normal unpacking.
+- `pack-redundant`: `--all`, `--verbose`, explicit pack arguments, stdin object ignores, and stock deprecation/exit behavior. `--alt-odb` is deferred. `--all` output order follows sorted directory listing.
+- Known U8 limits: `index-pack --rev-index` and `pack-redundant --alt-odb` are deferred and exit 129.
+
+The three carried benchmark cases pass functional parity and the strict wall-time and peak-RSS gate against the stock baseline. See `bench/results/u8-blood.json`.
+
+U7 remains in place: commits, history, diff, and local branch operations.
 
 - `commit`: `-m`, `-F`, `-a`, `--allow-empty`, `--amend`, `--author`, `--date`, `-q`, stock nothing-to-commit output, ref updates, and reflogs. Hooks wait for U15.
 - `commit-tree`, `log`, `show`, `rev-list`, `merge-base`, `show-branch`, and `rev-parse` revision operators including `~N`, `^N`, `^{type}`, `^{}`, `:path`, and ranges.
@@ -39,9 +49,9 @@ U5 remains in place: index v2 and trees.
 - `mktree` and `ls-tree`: `-z`, `--missing`, `-r`, `-t`, `-d`, `--name-only`, and `--long` for loose objects.
 - Index entries carry DIRC v2 stat data, sorting, stage bits, padding, and checksum validation. Racy entries re-hash content during refresh.
 
-U4 remains in place: `init`, `rev-parse`, refs, `config`, `var`, `check-ref-format`, and `repo`. Packed object reads wait for U8.
+U4 remains in place: `init`, `rev-parse`, refs, `config`, `var`, `check-ref-format`, and `repo`. Packed object reads use the U8 pack reader.
 
-U3 remains in place: `hash-object`, `cat-file`, and `unpack-file` implement the loose SHA-1 object store. Packed object access is pending U8.
+U3 remains in place: `hash-object`, `cat-file`, and `unpack-file` implement the loose SHA-1 object store. Packed object access is supplied by U8.
 
 The two U4 benchmark cases pass functional parity and the strict wall-time and
 peak-RSS gate against the stock baseline. See `bench/results/u4-blood.json`.

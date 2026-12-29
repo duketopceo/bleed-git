@@ -1,0 +1,108 @@
+namespace git_core
+
+pub fn pack_empty() -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(32u64)
+    out.push_bytes(b"PACK")
+    out.push_u32_be(2u32)
+    out.push_u32_be(0u32)
+    let body = out.into_vec()
+    let hasher = std.crypto.Sha1.new()
+    hasher.update(body)
+    let digest = hasher.finish()
+    let final_out = std.bytes.Bytes.with_capacity(32u64)
+    final_out.push_bytes(body)
+    final_out.push_bytes(digest)
+    final_out.into_vec()
+}
+
+pub fn pack_object_header_bytes(kind_code: u8, size: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(16u64)
+    let first = (kind_code.to_u64() << 4u64) | (size & 15u64)
+    if size < 16u64 {
+        out.push_byte(first.to_u8())
+    } else {
+        out.push_byte((first | 128u64).to_u8())
+        let cont = size >> 4u64
+        let remaining = cont
+        while remaining != 0u64 {
+            let b = (remaining & 127u64).to_u8()
+            if (remaining >> 7u64) != 0u64 {
+                out.push_byte(b | 128u8)
+            } else {
+                out.push_byte(b)
+            }
+            remaining = remaining >> 7u64
+        }
+    }
+    out.into_vec()
+}
+
+pub fn pack_ofs_delta_bytes(distance: u64) -> Vec<u8> fails { GitError } {
+    if distance == 0u64 {
+        fail .Message("invalid offset delta base")
+    }
+    let reversed: Vec<u8> = []
+    let n = distance
+    reversed.push((n & 127u64).to_u8())
+    while n > 127u64 {
+        n = (n >> 7u64) - 1u64
+        reversed.push(128u8 | (n & 127u64).to_u8())
+    }
+    let out = std.bytes.Bytes.with_capacity(reversed.len())
+    let i = reversed.len()
+    while i > 0u64 {
+        out.push_byte(reversed[i - 1u64])
+        i = i - 1u64
+    }
+    out.into_vec()
+}
+
+fn pack_append_entry(raw: [u8], entry: Vec<u8>) -> Vec<u8> fails { GitError } {
+    if raw.len() < 32u64 {
+        fail .Message("packfile is too small")
+    }
+    let old_count = pack_u32_be(raw, 8u64)?
+    let out = std.bytes.Bytes.with_capacity(raw.len() + entry.len() + 1024u64)
+    out.push_bytes(raw[0..8u64])
+    out.push_u32_be(old_count + 1u32)
+    out.push_bytes(raw[12u64..raw.len() - 20u64])
+    out.push_bytes(entry)
+    let body = out.into_vec()
+    let hasher = std.crypto.Sha1.new()
+    hasher.update(body)
+    let digest = hasher.finish()
+    let final_out = std.bytes.Bytes.with_capacity(body.len() + 20u64)
+    final_out.push_bytes(body)
+    final_out.push_bytes(digest)
+    final_out.into_vec()
+}
+
+pub fn append_pack_object(raw: [u8], kind_code: u8, data: [u8]) -> Vec<u8> fails { GitError } {
+    let entry = std.bytes.Bytes.with_capacity(data.len() + 64u64)
+    entry.push_bytes(pack_object_header_bytes(kind_code, data.len()))
+    entry.push_bytes(compress(data))
+    pack_append_entry(raw, entry.into_vec())?
+}
+
+pub fn append_pack_ofs_delta(raw: [u8], base_offset: u64, delta: [u8]) -> Vec<u8> fails { GitError } {
+    if base_offset < 12u64 {
+        fail .Message("invalid offset delta base")
+    }
+    let entry_offset = raw.len() - 20u64
+    if base_offset >= entry_offset {
+        fail .Message("invalid offset delta base")
+    }
+    let entry = std.bytes.Bytes.with_capacity(delta.len() + 64u64)
+    entry.push_bytes(pack_object_header_bytes(PACK_TYPE_OFS_DELTA, delta.len()))
+    entry.push_bytes(pack_ofs_delta_bytes(entry_offset - base_offset)?)
+    entry.push_bytes(compress(delta))
+    pack_append_entry(raw, entry.into_vec())?
+}
+
+pub fn append_pack_ref_delta(raw: [u8], base_oid: str, delta: [u8]) -> Vec<u8> fails { GitError } {
+    let entry = std.bytes.Bytes.with_capacity(delta.len() + 96u64)
+    entry.push_bytes(pack_object_header_bytes(PACK_TYPE_REF_DELTA, delta.len()))
+    entry.push_bytes(pack_oid_bytes(base_oid)?)
+    entry.push_bytes(compress(delta))
+    pack_append_entry(raw, entry.into_vec())?
+}

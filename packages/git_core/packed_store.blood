@@ -1,0 +1,145 @@
+namespace git_core
+
+pub fn pack_dir_path(git_dir: str) -> str {
+    std.path.join(std.path.join(git_dir, "objects"), "pack")
+}
+
+pub fn pack_idx_paths(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let result: Vec<str> = []
+    let dir = pack_dir_path(git_dir)
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return result }
+    for entry in entries {
+        if entry.hidden || !(entry.kind is .File) || !entry.name.ends_with(".idx") {
+            continue
+        }
+        result.push(std.path.join(dir, entry.name))
+    }
+    result.sort_by { a, b => a.cmp(b) }
+    result
+}
+
+fn pack_path_for_idx(idx_path: str) -> str {
+    let head = idx_path[0..idx_path.len() - 4u64].clone()
+    "${head}.pack"
+}
+
+fn packed_find_location(git_dir: str, oid: str) -> Option<(str, PackIndex, PackIndexEntry)> needs { std.sys.Fs } fails { GitError } {
+    let idx_paths = pack_idx_paths(git_dir)
+    for idx_path in idx_paths {
+        let raw = try {
+            std.sys.Fs.read(idx_path)?
+        } catch {
+            std.sys.IoError { .. } => fail .Message("could not read pack index '${idx_path}'")
+        }
+        let index = pack_parse_index(raw)?
+        match pack_index_find(index, oid) {
+            .Some(entry) => return .Some((idx_path.clone(), index, entry)),
+            .None => (),
+        }
+    }
+    .None
+}
+
+pub fn packed_contains(git_dir: str, oid: str) -> bool needs { std.sys.Fs } {
+    let idx_paths = pack_idx_paths(git_dir)
+    for idx_path in idx_paths {
+        let found = try {
+            let raw = std.sys.Fs.read(idx_path)?
+            let index = pack_parse_index(raw)?
+            match pack_index_find(index, oid) { .Some(_e) => true, .None => false }
+        } catch {
+            std.sys.IoError { .. } => false
+            GitError.Message(_) => false
+        }
+        if found {
+            return true
+        }
+    }
+    false
+}
+
+fn packed_try_read(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+pub fn packed_oids(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let result: Vec<str> = []
+    let idx_paths = pack_idx_paths(git_dir)
+    for idx_path in idx_paths {
+        match packed_try_read(idx_path) {
+            .Some(raw) => {
+                let parsed = try { pack_parse_index(raw)? } catch { GitError.Message(_) => return result }
+                for entry in parsed.entries {
+                    result.push(entry.oid.clone())
+                }
+            }
+            .None => (),
+        }
+    }
+    result
+}
+
+fn pack_read_at(
+    git_dir: str,
+    raw: [u8],
+    index: PackIndex,
+    offset: u64,
+    depth: u64,
+) -> GitObject needs { std.sys.Fs } fails { GitError } {
+    if depth > 512u64 {
+        fail .Message("pack delta chain is too deep")
+    }
+    let entry = pack_parse_entry(raw, offset)?
+    if entry.kind_code >= PACK_TYPE_COMMIT && entry.kind_code <= PACK_TYPE_TAG {
+        return GitObject { kind: pack_type_name(entry.kind_code)?, data: entry.payload }
+    }
+    if entry.kind_code == PACK_TYPE_OFS_DELTA {
+        let base = pack_read_at(git_dir, raw, index, entry.base_offset, depth + 1u64)?
+        let data = apply_delta(base.data, entry.payload)?
+        return GitObject { kind: base.kind, data: data }
+    }
+    if entry.kind_code == PACK_TYPE_REF_DELTA {
+        let base_oid = entry.base_oid.clone()
+        let base = match pack_index_find(index, base_oid) {
+            .Some(base_entry) => pack_read_at(git_dir, raw, index, base_entry.offset, depth + 1u64)?,
+            .None => read_depth(git_dir, base_oid, depth + 1u64)?,
+        }
+        let data = apply_delta(base.data, entry.payload)?
+        return GitObject { kind: base.kind, data: data }
+    }
+    fail .Message("invalid pack object type")
+}
+
+pub fn packed_read_depth(git_dir: str, oid: str, depth: u64) -> Option<GitObject> needs { std.sys.Fs } fails { GitError } {
+    let location_opt = try { packed_find_location(git_dir, oid)? } catch { GitError.Message(text) => fail .Message(text) }
+    let location = match location_opt {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let (idx_path, index, idx_entry) = location
+    let pack_path = pack_path_for_idx(idx_path)
+    let raw = try {
+        std.sys.Fs.read(pack_path)?
+    } catch {
+        std.sys.IoError { .. } => fail .Message("could not read packfile '${pack_path}'")
+    }
+    let _header = pack_parse_header(raw)?
+    let entry = pack_parse_entry(raw, idx_entry.offset)?
+    if entry.crc != idx_entry.crc {
+        fail .Message("pack object CRC mismatch")
+    }
+    let obj = pack_read_at(git_dir, raw, index, idx_entry.offset, depth)?
+    let actual = object_id(obj.kind, obj.data)
+    if actual != oid {
+        fail .Message("wrong hash for object '${oid}'")
+    }
+    .Some(obj)
+}
+
+pub fn packed_read(git_dir: str, oid: str) -> Option<GitObject> needs { std.sys.Fs } fails { GitError } {
+    packed_read_depth(git_dir, oid, 0u64)?
+}

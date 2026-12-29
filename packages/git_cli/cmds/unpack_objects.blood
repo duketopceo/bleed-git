@@ -1,0 +1,63 @@
+namespace git_cli
+
+fn unpack_objects_usage() -> str {
+    "usage: git unpack-objects [-n] [-q] [-r] [--strict] [--max-input-size=<size>]\n"
+}
+
+pub fn run_unpack_objects(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let dry_run = false
+    let args = opts.command_args.clone()
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "-n" {
+            dry_run = true
+        } else if arg == "-q" || arg == "-r" || arg == "--strict" || arg == "--recover" {
+            () 
+        } else if arg.starts_with("--max-input-size=") {
+            () 
+        } else if arg == "-h" || arg == "--help" {
+            let err = CliError.CommandUsage(unpack_objects_usage())
+            report_error(err)
+            return exit_code(err)
+        } else {
+            let err = CliError.CommandUsage("error: unknown option `$arg'\n${unpack_objects_usage()}")
+            report_error(err)
+            return exit_code(err)
+        }
+        i = i + 1u64
+    }
+    let raw = try {
+        read_stdin_bytes()?
+    } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = try {
+        pack_require_repo(opts)?
+    } catch { err => { report_error(err); return exit_code(err) } }
+    let build = try {
+        git_core.index_pack_objects(raw, .Some(git_dir.clone()))?
+    } catch {
+        git_core.GitError.Message(text) => {
+            let err = pack_fatal_text(text)
+            report_error(err)
+            return exit_code(err)
+        }
+    }
+    let write_result = try {
+        if !dry_run {
+            for obj in build.objects.clone() {
+                if !git_core.exists(git_dir, obj.oid) {
+                    let _written = git_core.write(git_dir, obj.kind, obj.data.clone())?
+                }
+            }
+        }
+        true
+    } catch {
+        git_core.GitError.Message(text) => {
+            let err = pack_fatal_text(text)
+            report_error(err)
+            return exit_code(err)
+        }
+    }
+    let _ = write_result
+    0u8
+}
