@@ -7,6 +7,7 @@ Run after building ./bin/git:
 from __future__ import annotations
 
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -15,7 +16,12 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-STOCK_GIT = "/opt/homebrew/bin/git"
+STOCK_GIT = (
+    os.environ.get("STOCK_GIT_BIN")
+    or ("/opt/homebrew/bin/git" if os.access("/opt/homebrew/bin/git", os.X_OK) else None)
+    or shutil.which("git")
+    or "/usr/bin/git"
+)
 BLOOD_GIT = REPO_ROOT / "bin" / "git"
 
 

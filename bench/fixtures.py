@@ -26,7 +26,12 @@ ROOT = Path(__file__).resolve().parent
 WORK = ROOT / "work"
 RESULTS = ROOT / "results"
 TIME_BIN = "/usr/bin/time"
-STOCK_GIT = "/opt/homebrew/bin/git"
+STOCK_GIT = (
+    os.environ.get("STOCK_GIT_BIN")
+    or ("/opt/homebrew/bin/git" if os.access("/opt/homebrew/bin/git", os.X_OK) else None)
+    or shutil.which("git")
+    or "/usr/bin/git"
+)
 
 SIZES = {
     "small": dict(files=200, size=4 * 1024, commits=1),

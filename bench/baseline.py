@@ -21,7 +21,12 @@ import sys
 import time
 from pathlib import Path
 
-GIT = "/opt/homebrew/bin/git"
+GIT = (
+    os.environ.get("STOCK_GIT_BIN")
+    or ("/opt/homebrew/bin/git" if os.access("/opt/homebrew/bin/git", os.X_OK) else None)
+    or shutil.which("git")
+    or "/usr/bin/git"
+)
 ROOT = Path(__file__).resolve().parent
 WORK = ROOT / "work"
 RESULTS = ROOT / "results"

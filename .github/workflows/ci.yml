@@ -18,7 +18,7 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            asset: blood-0.0.23-darwin-arm64.tar.gz
+            asset: blood-0.0.23-macos-arm64.tar.gz
           - os: ubuntu-24.04
             asset: blood-0.0.23-linux-x86_64.tar.gz
     runs-on: ${{ matrix.os }}
