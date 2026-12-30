@@ -112,10 +112,6 @@ fn parse_ignore_line(line: str, base: str, source: str, line_no: u64) -> Option<
 }
 
 fn load_ignore_file_into(path: str, base: str, source: str, mut rules: Vec<IgnoreRule>) needs { std.sys.Fs } {
-    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
-    if !exists {
-        return
-    }
     let text = try {
         std.sys.Fs.read_text(path)?
     } catch {

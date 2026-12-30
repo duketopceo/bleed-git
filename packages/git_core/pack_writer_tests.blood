@@ -46,7 +46,7 @@ priv fn pw_set_ref(git_dir: str, name: str, oid: str) -> () needs { std.sys.Fs }
 
 test "blood pack writer round trips objects enforces depth cap and reuses single pack" {
     provide { std.sys.MemFs } {
-        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true, object_format: "sha1", ref_format: "files" })?
         let git_dir = "/repo/.git"
         let oids: Vec<str> = []
         let expected: Vec<Vec<u8>> = []
@@ -103,7 +103,7 @@ test "blood pack writer round trips objects enforces depth cap and reuses single
 
 test "repack with delete leaves one pack and preserves every reachable object" {
     provide { std.sys.MemFs } {
-        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true, object_format: "sha1", ref_format: "files" })?
         let git_dir = "/repo/.git"
         let (blob, tree, commit) = pw_base_commit(git_dir)?
         pw_set_ref(git_dir, "refs/heads/main", commit.clone())?
@@ -143,7 +143,7 @@ test "repack with delete leaves one pack and preserves every reachable object" {
 
 test "pack refs writes peeled tags and removes selected loose refs" {
     provide { std.sys.MemFs } {
-        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true, object_format: "sha1", ref_format: "files" })?
         let git_dir = "/repo/.git"
         let (_blob, _tree, commit) = pw_base_commit(git_dir)?
         pw_set_ref(git_dir, "refs/heads/main", commit.clone())?
@@ -182,7 +182,7 @@ test "pack refs writes peeled tags and removes selected loose refs" {
 
 test "fsck reports dangling corrupt and missing objects" {
     provide { std.sys.MemFs } {
-        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true, object_format: "sha1", ref_format: "files" })?
         let git_dir = "/repo/.git"
         let (blob, tree, commit) = pw_base_commit(git_dir)?
         pw_set_ref(git_dir, "refs/heads/main", commit.clone())?
@@ -211,7 +211,7 @@ test "fsck reports dangling corrupt and missing objects" {
 
 test "fsck reports a missing reachable object" {
     provide { std.sys.MemFs } {
-        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true, object_format: "sha1", ref_format: "files" })?
         let git_dir = "/repo/.git"
         let (blob, _tree, commit) = pw_base_commit(git_dir)?
         pw_set_ref(git_dir, "refs/heads/main", commit)?
@@ -227,7 +227,7 @@ test "fsck reports a missing reachable object" {
 
 test "gc keeps protected reachable objects and prunes dangling loose objects" {
     provide { std.sys.MemFs } {
-        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true, object_format: "sha1", ref_format: "files" })?
         let git_dir = "/repo/.git"
         let (blob, tree, commit) = pw_base_commit(git_dir)?
         pw_set_ref(git_dir, "refs/heads/main", commit.clone())?

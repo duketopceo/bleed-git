@@ -1,0 +1,274 @@
+namespace git_cli
+
+fn sparse_usage() -> str {
+    "usage: git sparse-checkout <subcommand> [options]\nsubcommands: init, list, set, add, reapply, disable, check-rules, clean\n"
+}
+
+fn sparse_config_set(common: str, key: str, value: str) -> bool needs { std.sys.Fs } {
+    let path = std.path.join(common.clone(), "config")
+    let cfg = try { git_core.load_config(path.clone())? } catch { _ => return false }
+    let updated = git_core.config_set(mut cfg, key.clone(), value.clone())
+    let _ = updated
+    let formatted = try { git_core.format_config_checked(cfg)? } catch { _ => return false }
+    try { git_core.write_locked(path, std.bytes.of_str(formatted))? } catch { _ => return false }
+    true
+}
+
+fn sparse_config_bool(common: str, key: str) -> bool needs { std.sys.Fs } {
+    let path = std.path.join(common, "config")
+    let cfg = try { git_core.load_config(path)? } catch { _ => return false }
+    match git_core.config_bool(cfg, key) {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+fn sparse_warn_missing_repo(err: CliError) -> u8 needs { std.sys.Stdio } {
+    report_error(err);
+    exit_code(err)
+}
+
+fn sparse_dirs_from_args(rest: Vec<str>) -> (Vec<str>, bool, bool) {
+    let dirs: Vec<str> = []
+    let stdin = false
+    let clean = false
+    let i = 0u64
+    while i < rest.len() {
+        let arg = rest[i].clone()
+        if arg == "--stdin" {
+            stdin = true
+        } else if arg == "--cone" || arg == "--no-cone" || arg == "--sparse-index" || arg == "--no-sparse-index" {
+        } else if arg == "-q" || arg == "--quiet" {
+        } else if arg == "--" {
+            i = i + 1u64
+            while i < rest.len() { dirs.push(rest[i].clone()); i = i + 1u64 }
+        } else if !arg.starts_with("-") {
+            dirs.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    (dirs, stdin, clean)
+}
+
+fn sparse_normalize_dir(raw: str) -> str {
+    let d = raw.trim()
+    while d.starts_with("/") { d = d[1..d.len()].clone() }
+    while d.ends_with("/") { d = d[0..d.len() - 1u64].clone() }
+    d
+}
+
+fn sparse_apply_mode(repo: WorkRepo, cone: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let git_dir = if repo.git_dir.ends_with("/.git") { repo.git_dir.clone() } else { git_core.worktree_common_dir(repo.git_dir.clone()) }
+    let patterns = git_core.sparse_read_patterns(repo.git_dir.clone())
+    let rc: u8 = try {
+        git_core.sparse_apply(repo.git_dir.clone(), repo.work_tree.clone(), cone, patterns)?
+        0u8
+    } catch {
+        git_core.GitError.Message(text) => {
+            let _ = git_dir
+            write_stderr("fatal: ${text}\n")
+            128u8
+        }
+    }
+    rc
+}
+
+fn sparse_init(opts: GlobalOptions, rest: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let _ = opts
+    let repo = try { open_work_repo(opts.clone())? } catch { err => return sparse_warn_missing_repo(err) }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    let cone = true
+    let i = 0u64
+    while i < rest.len() {
+        let arg = rest[i].clone()
+        if arg == "--no-cone" { cone = false }
+        if arg == "--cone" { cone = true }
+        i = i + 1u64
+    }
+    if !sparse_config_set(common.clone(), "core.sparseCheckout", "true") { write_stderr("fatal: could not write config\n"); return 128 }
+    let _ = sparse_config_set(common.clone(), "core.sparseCheckoutCone", if cone { "true" } else { "false" })
+    let text = if cone { git_core.sparse_cone_patterns([]) } else { "/*\n" }
+    let wrote: u8 = try {
+        git_core.sparse_write_patterns(repo.git_dir.clone(), text.clone())?
+        0u8
+    } catch {
+        git_core.GitError.Message(_) => {
+            write_stderr("fatal: could not write sparse-checkout patterns\n")
+            128u8
+        }
+    }
+    if wrote != 0u8 { return wrote }
+    let _ = sparse_config_set(common, "index.sparse", "false")
+    sparse_apply_mode(repo, cone)
+}
+
+fn sparse_list(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_work_repo(opts)? } catch { err => return sparse_warn_missing_repo(err) }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    if !sparse_config_bool(common.clone(), "core.sparseCheckout") {
+        write_stderr("fatal: this worktree is not sparse\n")
+        return 128
+    }
+    let patterns = git_core.sparse_read_patterns(repo.git_dir.clone())
+    let cone = sparse_config_bool(common, "core.sparseCheckoutCone")
+    if cone {
+        for d in git_core.sparse_cone_list(patterns) {
+            write_stdout("${d}\n")
+        }
+    } else {
+        for raw in patterns {
+            let p = raw.trim()
+            if p.len() > 0u64 && !p.starts_with("#") {
+                write_stdout("${p}\n")
+            }
+        }
+    }
+    0u8
+}
+
+fn sparse_set_add(opts: GlobalOptions, rest: Vec<str>, is_add: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_work_repo(opts.clone())? } catch { err => return sparse_warn_missing_repo(err) }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    let _ = is_add
+    let option_args = rest.clone()
+    let mut_cone = false
+    let mode_set = false
+    let cone_opt = false
+    let i = 0u64
+    while i < option_args.len() {
+        let arg = option_args[i].clone()
+        if arg == "--cone" { cone_opt = true; mode_set = true }
+        if arg == "--no-cone" { cone_opt = false; mode_set = true }
+        i = i + 1u64
+    }
+    let current_cone = sparse_config_bool(common.clone(), "core.sparseCheckoutCone")
+    let cone = if mode_set { cone_opt } else { current_cone }
+    let (dirs, use_stdin, _) = sparse_dirs_from_args(rest)
+    let inputs: Vec<str> = []
+    if use_stdin {
+        let raw = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }
+        let text = try { bytes_to_utf8(raw, "stdin")? } catch { err => { report_error(err); return exit_code(err) } }
+        for line in std.text.lines(text) { inputs.push(line.trim()) }
+    } else {
+        for d in dirs { inputs.push(d.clone()) }
+    }
+    if is_add && inputs.len() == 0u64 {
+        write_stderr(sparse_usage());
+        return 129
+    }
+    if !sparse_config_set(common.clone(), "core.sparseCheckout", "true") { write_stderr("fatal: could not write config\n"); return 128 }
+    let _ = sparse_config_set(common.clone(), "core.sparseCheckoutCone", if cone { "true" } else { "false" })
+    let text = ""
+    if cone {
+        let merged: Vec<str> = []
+        if is_add {
+            let old = git_core.sparse_read_patterns(repo.git_dir.clone())
+            for d in git_core.sparse_cone_list(old) { merged.push(d.clone()) }
+        }
+        for raw in inputs {
+            let d = sparse_normalize_dir(raw.clone())
+            if d.len() == 0u64 {
+                if !cone { merged.push(raw.clone()) }
+            } else if std.text.find_sub_in(d.clone(), 0u64, d.len(), "/") is .Some(_) || std.text.find_sub_in(d.clone(), 0u64, d.len(), ".") is .Some(_) {
+                if cone {
+                    write_stderr("fatal: '$raw' is not a directory; cone mode only accepts directories\n")
+                    return 128
+                }
+            } else {
+                let present = false
+                let m = 0u64
+                while m < merged.len() {
+                    if merged[m] == d { present = true }
+                    m = m + 1u64
+                }
+                if !present { merged.push(d.clone()) }
+            }
+        }
+        text = git_core.sparse_cone_patterns(merged)
+    } else {
+        if is_add {
+            text = try { std.sys.Fs.read_text(git_core.sparse_checkout_file(repo.git_dir.clone()))? } catch { _ => "/*\n" }
+        } else {
+            text = ""
+        }
+        for raw in inputs {
+            let p = raw.trim()
+            if p.len() > 0u64 { text = "${text}${p}\n" }
+        }
+    }
+    let wrote2: u8 = try {
+        git_core.sparse_write_patterns(repo.git_dir.clone(), text)?
+        0u8
+    } catch {
+        git_core.GitError.Message(_) => {
+            write_stderr("fatal: could not write sparse-checkout patterns\n")
+            128u8
+        }
+    }
+    if wrote2 != 0u8 { return wrote2 }
+    sparse_apply_mode(repo, cone)
+}
+
+fn sparse_reapply(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_work_repo(opts)? } catch { err => return sparse_warn_missing_repo(err) }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    let cone = sparse_config_bool(common, "core.sparseCheckoutCone")
+    sparse_apply_mode(repo, cone)
+}
+
+fn sparse_disable(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_work_repo(opts)? } catch { err => return sparse_warn_missing_repo(err) }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    let _ = sparse_config_set(common.clone(), "core.sparseCheckout", "false")
+    let _ = sparse_config_set(common, "core.sparseCheckoutCone", "false")
+    let path = git_core.sparse_checkout_file(repo.git_dir.clone())
+    let _ = try { std.sys.Fs.remove(path)?; true } catch { _ => false }
+    let restored: u8 = try {
+        git_core.sparse_restore_all(repo.git_dir.clone(), repo.work_tree.clone())?
+        0u8
+    } catch {
+        git_core.GitError.Message(text) => {
+            write_stderr("fatal: ${text}\n")
+            128u8
+        }
+    }
+    restored
+}
+
+fn sparse_check_rules(opts: GlobalOptions, rest: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_work_repo(opts)? } catch { err => return sparse_warn_missing_repo(err) }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    let cone = sparse_config_bool(common, "core.sparseCheckoutCone")
+    let patterns: Vec<str> = []
+    let _ = patterns
+    let pats = git_core.sparse_read_patterns(repo.git_dir.clone())
+    let raw = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }
+    let text = try { bytes_to_utf8(raw, "stdin")? } catch { err => { report_error(err); return exit_code(err) } }
+    let _ = rest
+    for line in std.text.lines(text) {
+        let p = line.trim()
+        if p.len() > 0u64 && git_core.sparse_apply_patterns(pats.clone(), cone, p.clone()) {
+            write_stdout("${p}\n")
+        }
+    }
+    0u8
+}
+
+pub fn run_sparse_checkout(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = opts.command_args.clone()
+    if args.is_empty() { write_stderr(sparse_usage()); return 129 }
+    let sub = args[0].clone()
+    let rest: Vec<str> = []
+    let i = 1u64
+    while i < args.len() { rest.push(args[i].clone()); i = i + 1u64 }
+    if sub == "init" { return sparse_init(opts, rest) }
+    if sub == "list" { return sparse_list(opts) }
+    if sub == "set" { return sparse_set_add(opts, rest, false) }
+    if sub == "add" { return sparse_set_add(opts, rest, true) }
+    if sub == "reapply" { return sparse_reapply(opts) }
+    if sub == "disable" { return sparse_disable(opts) }
+    if sub == "check-rules" { return sparse_check_rules(opts, rest) }
+    if sub == "clean" { return 0u8 }
+    write_stderr("error: unknown subcommand '$sub'\n${sparse_usage()}");
+    129
+}

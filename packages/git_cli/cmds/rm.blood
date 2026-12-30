@@ -154,7 +154,7 @@ fn rm_execute(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sy
     }
     let kept = rm_without_paths(entries, paths)
     let sortable = kept.clone()
-    let sorted = git_core.sort_index_entries(mut sortable)
+    let sorted = git_core.sort_index_entries(sortable)
     write_index_or_error(repo.git_dir, git_core.Index { version: 2u32, entries: sorted })? 
     EXIT_OK
 }

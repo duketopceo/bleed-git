@@ -6,7 +6,7 @@ priv fn ie_args(items: [str]) -> Vec<str> {
     out
 }
 
-priv fn ie_env() needs { std.sys.Env.TestControl, std.sys.Net } {
+priv fn ie_env() needs { std.sys.Process, std.sys.Env.TestControl, std.sys.Net } {
     std.sys.Env.Test.set("HOME", "/home/tester")
     std.sys.Env.Test.set("USER", "tester")
     std.sys.Env.Test.set("GIT_CONFIG_NOSYSTEM", "1")
@@ -18,12 +18,12 @@ priv fn ie_env() needs { std.sys.Env.TestControl, std.sys.Net } {
     std.sys.Env.Test.set("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+0000")
 }
 
-priv fn ie_clear() needs { std.sys.Stdio.CaptureControl, std.sys.Net } {
+priv fn ie_clear() needs { std.sys.Process, std.sys.Stdio.CaptureControl, std.sys.Net } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
 }
 
-priv fn ie_setup() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+priv fn ie_setup() -> () needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
     ie_env()
     ie_clear()
     assert run_in(ie_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
@@ -37,7 +37,7 @@ priv fn ie_setup() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.Captur
 }
 
 test "inspect extra commands: shortlog describe check-attr check-mailmap" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         ie_setup()?
         assert run_in(ie_args(["-C", "/repo", "tag", "-a", "v1", "-m", "one"]), "/work") == 0
         ie_clear()
@@ -57,7 +57,7 @@ test "inspect extra commands: shortlog describe check-attr check-mailmap" {
 }
 
 test "grep and blame search tracked content and attribute origins" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         ie_setup()?
         assert run_in(ie_args(["-C", "/repo", "grep", "-n", "foo", "--", "f.txt"]), "/work") == 0
         let g = std.sys.Stdio.Capture.stdout_text()?
@@ -78,7 +78,7 @@ test "grep and blame search tracked content and attribute origins" {
 }
 
 test "archive writes tar and zip outputs" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         ie_setup()?
         assert run_in(ie_args(["-C", "/repo", "archive", "--output=/repo/out.tar", "HEAD"]), "/work") == 0
         let tar = std.sys.Fs.read("/repo/out.tar")?

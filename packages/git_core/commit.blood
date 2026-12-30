@@ -26,11 +26,11 @@ pub fn parse_commit(data: [u8]) -> Option<Commit> fails { GitError } {
     let committer: Option<Signature> = Option.None
     let saw_tree = false
     for line in headers {
-        if line.starts_with("tree ") && line.len() >= 45u64 {
-            tree = line[5..45].clone()
+        if line.starts_with("tree ") && is_hex_oid(line[5..line.len()].trim()) {
+            tree = line[5..line.len()].trim().clone()
             saw_tree = true
-        } else if line.starts_with("parent ") && line.len() >= 47u64 {
-            parents.push(line[7..47].clone())
+        } else if line.starts_with("parent ") && is_hex_oid(line[7..line.len()].trim()) {
+            parents.push(line[7..line.len()].trim().clone())
         } else if line.starts_with("author ") {
             author = parse_signature_line(line[7..line.len()].clone())
         } else if line.starts_with("committer ") {

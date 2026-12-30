@@ -59,11 +59,46 @@ fn clone_copy_optional(src: str, dst: str) -> () needs { std.sys.Fs } {
     }
 }
 
+struct CloneCheckoutResult {
+    entries: Vec<git_core.IndexEntry>,
+    failed: bool,
+    error: str,
+}
+
+fn clone_checkout_sequential(git_dir: str, work_tree: str, target_tree: str) -> CloneCheckoutResult needs { std.sys.Fs } {
+    let entries = try {
+        git_core.checkout_apply_tree_fresh(git_dir, work_tree, target_tree)?
+    } catch {
+        git_core.GitError.Message(text) => return CloneCheckoutResult { entries: [], failed: true, error: text },
+    }
+    CloneCheckoutResult { entries: entries, failed: false, error: "" }
+}
+
+fn clone_checkout_parallel(git_dir: str, work_tree: str, target_tree: str) -> CloneCheckoutResult needs { std.sys.Fs, std.sys.Threads } {
+    let entries = try {
+        git_core.checkout_apply_tree_fresh_parallel(git_dir, work_tree, target_tree)?
+    } catch {
+        git_core.GitError.Message(text) => return CloneCheckoutResult { entries: [], failed: true, error: text },
+    }
+    CloneCheckoutResult { entries: entries, failed: false, error: "" }
+}
+
 pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+    run_clone_with(opts, { git_dir, work_tree, target_tree => clone_checkout_sequential(git_dir, work_tree, target_tree) })
+}
+
+pub fn run_clone_parallel(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Threads } {
+    run_clone_with(opts, { git_dir, work_tree, target_tree => clone_checkout_parallel(git_dir, work_tree, target_tree) })
+}
+
+fn run_clone_with(opts: GlobalOptions, checkout: (str, str, str) -> CloneCheckoutResult) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
     let bare = false
     let quiet = false
     let no_local = false
     let branch: Option<str> = Option.None
+    let object_format_arg: Option<str> = Option.None
+    let ref_format_arg: Option<str> = Option.None
+    let filter_arg: Option<str> = Option.None
     let positional: Vec<str> = []
     let i = 0u64
     let args = opts.command_args.clone()
@@ -77,6 +112,19 @@ pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             if i >= args.len() { write_stderr("error: option `branch' requires a value\n"); return 129 }
             branch = Option.Some(args[i].clone())
         } else if arg.starts_with("--branch=") { branch = Option.Some(arg[9..arg.len()].clone()) }
+        else if arg.starts_with("--filter=") { filter_arg = Option.Some(arg[9..arg.len()].clone()) }
+        else if arg == "--filter" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `filter' requires a value\n"); return 129 }
+            filter_arg = Option.Some(args[i].clone())
+        }
+        else if arg.starts_with("--object-format=") { object_format_arg = Option.Some(arg[16..arg.len()].clone()) }
+        else if arg.starts_with("--ref-format=") { ref_format_arg = Option.Some(arg[13..arg.len()].clone()) }
+        else if arg == "--object-format" || arg == "--ref-format" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option requires a value\n"); return 129 }
+            if arg == "--object-format" { object_format_arg = Option.Some(args[i].clone()) } else { ref_format_arg = Option.Some(args[i].clone()) }
+        }
         else if arg == "-h" || arg == "--help" { write_stderr("usage: git clone [<options>] [--] <repository> [<directory>]\n"); return 129 }
         else if arg.starts_with("-") { write_stderr("error: unknown option `$arg'\n"); return 129 }
         else { positional.push(arg.clone()) }
@@ -88,7 +136,7 @@ pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     }
     if is_git_url(positional[0].clone()) || positional[0].clone().starts_with("http://") || positional[0].clone().starts_with("https://") {
         let dest_arg: Option<str> = if positional.len() >= 2u64 { Option.Some(positional[1].clone()) } else { Option.None }
-        return run_clone_git(opts, positional[0].clone(), dest_arg, bare, branch, quiet)
+        return run_clone_git(opts, positional[0].clone(), dest_arg, bare, branch, quiet, object_format_arg, ref_format_arg, filter_arg, checkout)
     }
     let source_repo = match clone_resolve_source(opts.cwd, positional[0].clone()) {
         .Some(v) => v,
@@ -107,7 +155,15 @@ pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         .Some(value) => value,
         .None => clone_branch_from_head(source_git),
     }
-    let req = git_core.InitRequest { work_dir: dest_abs.clone(), bare: bare, branch: head_branch.clone(), shared: 0i64, quiet: quiet }
+    let object_format = match object_format_arg {
+        .Some(v) => v.clone(),
+        .None => if git_core.repo_object_len(source_git.clone()) == 32u64 { "sha256" } else { "sha1" },
+    }
+    let ref_format = match ref_format_arg {
+        .Some(v) => v.clone(),
+        .None => "files",
+    }
+    let req = git_core.InitRequest { work_dir: dest_abs.clone(), bare: bare, branch: head_branch.clone(), shared: 0i64, quiet: quiet, object_format: object_format, ref_format: ref_format }
     let init = try { git_core.init_repository(req)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     let dest_git = init.git_dir.clone()
     let _ = source_repo.is_bare
@@ -148,8 +204,9 @@ pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             .Some(oid) => {
                 match git_core.peel_to_tree_oid(dest_git, oid) {
                     .Some(tree_oid) => {
-                        let entries = try { git_core.checkout_apply_tree_fresh(dest_git, dest_abs, tree_oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
-                        try { git_core.write_index(dest_git, git_core.Index { version: 2u32, entries: entries })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+                        let co = checkout(dest_git, dest_abs, tree_oid)
+                        if co.failed { write_stderr("fatal: ${co.error}\n"); return 128 }
+                        try { git_core.write_index(dest_git, git_core.Index { version: 2u32, entries: co.entries.clone() })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
                     }
                     .None => ()
                 }
@@ -235,7 +292,7 @@ fn clone_git_name_from_http_source(source: str) -> str {
     clone_git_default_name_path(u.path.clone())
 }
 
-pub fn run_clone_git(opts: GlobalOptions, source: str, dest_arg: Option<str>, bare: bool, branch_arg: Option<str>, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+fn run_clone_git(opts: GlobalOptions, source: str, dest_arg: Option<str>, bare: bool, branch_arg: Option<str>, quiet: bool, object_format_arg: Option<str>, ref_format_arg: Option<str>, filter_arg: Option<str>, checkout: (str, str, str) -> CloneCheckoutResult) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
     let is_http = source.starts_with("http://") || source.starts_with("https://")
     let mut_io_opt: Option<PktIo> = Option.None
     let connect_error = ""
@@ -340,14 +397,22 @@ pub fn run_clone_git(opts: GlobalOptions, source: str, dest_arg: Option<str>, ba
         write_stderr("fatal: destination path '${dest_raw}' already exists and is not an empty directory.\n")
         return 128
     }
-    let req = git_core.InitRequest { work_dir: dest_abs.clone(), bare: bare, branch: chosen_branch.clone(), shared: 0i64, quiet: quiet }
+    let object_format = match object_format_arg {
+        .Some(v) => v.clone(),
+        .None => "sha1",
+    }
+    let ref_format = match ref_format_arg {
+        .Some(v) => v.clone(),
+        .None => "files",
+    }
+    let req = git_core.InitRequest { work_dir: dest_abs.clone(), bare: bare, branch: chosen_branch.clone(), shared: 0i64, quiet: quiet, object_format: object_format, ref_format: ref_format }
     let init = try { git_core.init_repository(req)? } catch { git_core.GitError.Message(text) => {
         pktio_close_conn(mut mut_io)
         write_stderr("fatal: ${text}\n")
         return 128
     } }
     let dest_git = init.git_dir.clone()
-    try { clone_write_remote_config(dest_git.clone(), source.clone(), chosen_branch.clone())? } catch { err => {
+    try { clone_write_remote_config(dest_git.clone(), source.clone(), chosen_branch.clone(), filter_arg.clone())? } catch { err => {
         pktio_close_conn(mut mut_io)
         report_error(err)
         return 128
@@ -356,7 +421,7 @@ pub fn run_clone_git(opts: GlobalOptions, source: str, dest_arg: Option<str>, ba
     let ident = committer_ident(opts.clone(), Option.Some(repo))
     let merge_ref: Option<str> = Option.Some("refs/heads/${chosen_branch}")
     let outcome = try {
-        fetch_sync_from_io(mut mut_io, dest_git.clone(), "origin", source.clone(), refs, quiet, true, Option.Some(chosen_branch.clone()), merge_ref, false, ident)?
+        fetch_sync_from_io(mut mut_io, dest_git.clone(), "origin", source.clone(), refs, quiet, true, Option.Some(chosen_branch.clone()), merge_ref, false, ident, match filter_arg { .Some(f) => f, .None => "" })?
     } catch { err => {
         pktio_close_conn(mut mut_io)
         report_error(err)
@@ -370,11 +435,13 @@ pub fn run_clone_git(opts: GlobalOptions, source: str, dest_arg: Option<str>, ba
             .Some(oid) => {
                 match git_core.peel_to_tree_oid(dest_git.clone(), oid) {
                     .Some(tree_oid) => {
-                        let entries = try { git_core.checkout_apply_tree_fresh(dest_git.clone(), dest_abs, tree_oid)? } catch { git_core.GitError.Message(text) => {
-                            write_stderr("fatal: ${text}\n")
+                        let _lazy_ok = promisor_ensure_tree(dest_git.clone(), tree_oid.clone())
+                        let co = checkout(dest_git.clone(), dest_abs, tree_oid)
+                        if co.failed {
+                            write_stderr("fatal: ${co.error}\n")
                             return 128
-                        } }
-                        try { git_core.write_index(dest_git, git_core.Index { version: 2u32, entries: entries })? } catch { git_core.GitError.Message(text) => {
+                        }
+                        try { git_core.write_index(dest_git, git_core.Index { version: 2u32, entries: co.entries.clone() })? } catch { git_core.GitError.Message(text) => {
                             write_stderr("fatal: ${text}\n")
                             return 128
                         } }

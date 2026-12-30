@@ -6,7 +6,7 @@ priv fn merge_test_args(items: [str]) -> Vec<str> {
     out
 }
 
-priv fn merge_test_env() needs { std.sys.Env.TestControl, std.sys.Net } {
+priv fn merge_test_env() needs { std.sys.Process, std.sys.Env.TestControl, std.sys.Net } {
     std.sys.Env.Test.set("HOME", "/home/tester")
     std.sys.Env.Test.set("USER", "tester")
     std.sys.Env.Test.set("GIT_CONFIG_NOSYSTEM", "1")
@@ -18,12 +18,12 @@ priv fn merge_test_env() needs { std.sys.Env.TestControl, std.sys.Net } {
     std.sys.Env.Test.set("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+0000")
 }
 
-priv fn merge_test_clear() needs { std.sys.Stdio.CaptureControl, std.sys.Net } {
+priv fn merge_test_clear() needs { std.sys.Process, std.sys.Stdio.CaptureControl, std.sys.Net } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
 }
 
-priv fn merge_test_setup_repo() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+priv fn merge_test_setup_repo() -> () needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
     merge_test_env()
     merge_test_clear()
     assert run_in(merge_test_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
@@ -36,7 +36,7 @@ priv fn merge_test_setup_repo() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys
 }
 
 test "merge-file writes stdout and in-place conflict markers" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_env()
         std.sys.Fs.make_dir_all("/work")?
         std.sys.Fs.write("/work/ours.txt", b"a\nZ\nc\n")?
@@ -54,7 +54,7 @@ test "merge-file writes stdout and in-place conflict markers" {
 }
 
 test "merge fast-forwards and creates two-parent clean merge commit" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_setup_repo()?
         assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "topic"]), "/work") == 0
         merge_test_clear()
@@ -91,7 +91,7 @@ test "merge fast-forwards and creates two-parent clean merge commit" {
 }
 
 test "merge records conflicts and abort restores original head" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_setup_repo()?
         assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "topic"]), "/work") == 0
         merge_test_clear()
@@ -120,7 +120,7 @@ test "merge records conflicts and abort restores original head" {
 }
 
 test "rebase applies a clean feature chain and preserves unrelated files" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_setup_repo()?
         assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "feat"]), "/work") == 0
         merge_test_clear()
@@ -159,7 +159,7 @@ test "rebase applies a clean feature chain and preserves unrelated files" {
 }
 
 test "rebase conflict stops with stages and continue finishes cleanly" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_setup_repo()?
         std.sys.Env.Test.set("GIT_EDITOR", "true")
         assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "feat"]), "/work") == 0
@@ -201,7 +201,7 @@ test "rebase conflict stops with stages and continue finishes cleanly" {
 }
 
 test "stash push saves tracked and untracked changes and pop restores them" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_setup_repo()?
         std.sys.Fs.write("/repo/f.txt", b"changed\n")?
         std.sys.Fs.write("/repo/u.txt", b"untracked\n")?
@@ -225,7 +225,7 @@ test "stash push saves tracked and untracked changes and pop restores them" {
 }
 
 test "stash apply index, drop, show, and clear preserve stock contracts" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_setup_repo()?
         std.sys.Fs.write("/repo/f.txt", b"changed\n")?
         merge_test_clear()
@@ -250,7 +250,7 @@ test "stash apply index, drop, show, and clear preserve stock contracts" {
 }
 
 test "cherry reports equivalent patches and interpret-trailers appends values" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_setup_repo()?
         assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "feature"]), "/work") == 0
         std.sys.Fs.write("/repo/f.txt", b"a\nb\nc\nfeature\n")?
@@ -277,7 +277,7 @@ test "cherry reports equivalent patches and interpret-trailers appends values" {
 }
 
 test "apply checks, applies, indexes, and reverses a unified patch" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_setup_repo()?
         std.sys.Fs.write("/repo/f.txt", b"a\nB\nc\n")?
         assert run_in(merge_test_args(["-C", "/repo", "diff"]), "/work") == 0
@@ -300,7 +300,7 @@ test "apply checks, applies, indexes, and reverses a unified patch" {
 }
 
 test "bundle create verify list-heads unbundle and commit-graph verify" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_setup_repo()?
         assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "side"]), "/work") == 0
         std.sys.Fs.write("/repo/f.txt", b"side\n")?
@@ -327,7 +327,7 @@ test "bundle create verify list-heads unbundle and commit-graph verify" {
 }
 
 test "mailsplit mailinfo and fmt-merge-msg basic contracts" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_setup_repo()?
         std.sys.Fs.write("/repo/mbox", b"From x Mon Sep 1 00:00:00 2025\nFrom: A <a@b>\nSubject: [PATCH] hello\n\nbody\n---\ndiff --git a/f b/f\n")?
         merge_test_clear()
@@ -353,7 +353,7 @@ test "mailsplit mailinfo and fmt-merge-msg basic contracts" {
 }
 
 test "format-patch emits stock-style root commit patch and am applies it" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_setup_repo()?
         merge_test_clear()
         assert run_in(merge_test_args(["-C", "/repo", "format-patch", "-1", "HEAD", "--stdout"]), "/work") == 0
@@ -381,7 +381,7 @@ test "format-patch emits stock-style root commit patch and am applies it" {
 }
 
 test "merge-tree reports conflict stages and identical worktree tree" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_setup_repo()?
         assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "side"]), "/work") == 0
         std.sys.Fs.write("/repo/f.txt", b"a\nB\nc\n")?
@@ -407,7 +407,7 @@ test "merge-tree reports conflict stages and identical worktree tree" {
 }
 
 test "merge-recursive low-level writes index stages without moving HEAD" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_setup_repo()?
         assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "side"]), "/work") == 0
         std.sys.Fs.write("/repo/f.txt", b"a\nB\nc\n")?
@@ -441,7 +441,7 @@ test "merge-recursive low-level writes index stages without moving HEAD" {
 }
 
 test "merge diffstat counts newline-only changes like stock" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         merge_test_env()
         merge_test_clear()
         assert run_in(merge_test_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0

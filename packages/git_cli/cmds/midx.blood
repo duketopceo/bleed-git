@@ -1,0 +1,78 @@
+namespace git_cli
+
+pub fn run_multi_pack_index(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let object_dir = ""
+    let sub = ""
+    let args = opts.command_args.clone()
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--object-dir" {
+            if i + 1u64 >= args.len() {
+                write_stderr("error: option `object-dir' requires a value\n")
+                return 129
+            }
+            object_dir = args[i + 1u64].clone()
+            i = i + 2u64
+            continue
+        }
+        if arg.starts_with("--object-dir=") {
+            object_dir = arg[13..arg.len()].clone()
+            i = i + 1u64
+            continue
+        }
+        if arg == "--progress" || arg == "--no-progress" || arg == "--bitmap" || arg == "--no-bitmap" || arg == "--incremental" || arg == "--no-incremental" || arg == "--stdin-packs" || arg == "--no-stdin-packs" || arg == "--no-write-chain-file" || arg == "--write-chain-file" {
+            i = i + 1u64
+            continue
+        }
+        if arg == "-h" || arg == "--help" {
+            write_stderr("usage: git multi-pack-index [--object-dir <dir>] write|verify|expire\n")
+            return 129
+        }
+        if arg.starts_with("-") {
+            write_stderr("error: unknown option `$arg'\n")
+            return 129
+        }
+        if sub.len() == 0u64 {
+            sub = arg.clone()
+        } else {
+            write_stderr("error: unknown argument `$arg'\n")
+            return 129
+        }
+        i = i + 1u64
+    }
+    if sub.len() == 0u64 {
+        write_stderr("usage: git multi-pack-index [--object-dir <dir>] write|verify|expire\n")
+        return 129
+    }
+    let git_dir = ""
+    if object_dir.len() > 0u64 {
+        let normalized = std.path.normalize(object_dir.clone())
+        if normalized.ends_with("/objects") && normalized.len() > 8u64 {
+            git_dir = normalized[0..normalized.len() - 8u64].clone()
+        } else {
+            write_stderr("error: object directory must end with /objects\n")
+            return 128
+        }
+    } else {
+        git_dir = match try { pack_require_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } } { d => d }
+    }
+    let _ = opts
+    if sub == "write" {
+        match try { git_core.midx_write(git_dir.clone())? } catch { git_core.GitError.Message(msg) => { write_stderr("fatal: ${msg}\n"); return 128 } } { _ => () }
+        return 0
+    }
+    if sub == "verify" {
+        match git_core.midx_verify(git_dir.clone()) {
+            .Some(msg) => { write_stderr("error: ${msg}\n"); return 1 }
+            .None => return 0
+        }
+        return 0
+    }
+    if sub == "expire" {
+        let _ = git_core.midx_expire(git_dir.clone())
+        return 0
+    }
+    write_stderr("error: unknown subcommand `${sub}'\n")
+    129
+}

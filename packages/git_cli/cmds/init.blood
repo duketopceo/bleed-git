@@ -6,6 +6,8 @@ struct InitCliOptions {
     bare: bool,
     quiet: bool,
     shared: i64,
+    object_format: str,
+    ref_format: str,
 }
 
 fn init_parse(args: Vec<str>) -> InitCliOptions fails { CliError } {
@@ -14,6 +16,8 @@ fn init_parse(args: Vec<str>) -> InitCliOptions fails { CliError } {
     let bare = false
     let quiet = false
     let shared = 0i64
+    let object_format = "sha1"
+    let ref_format = "files"
     let positional = 0u64
     let i = 0u64
     while i < args.len() {
@@ -28,6 +32,18 @@ fn init_parse(args: Vec<str>) -> InitCliOptions fails { CliError } {
             branch = .Some(arg[17..arg.len()].clone())
         } else if arg == "--bare" {
             bare = true
+        } else if arg == "--object-format" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: option `--object-format' requires a value\n") }
+            object_format = args[i].clone()
+        } else if arg.starts_with("--object-format=") {
+            object_format = arg[16..arg.len()].clone()
+        } else if arg == "--ref-format" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: option `--ref-format' requires a value\n") }
+            ref_format = args[i].clone()
+        } else if arg.starts_with("--ref-format=") {
+            ref_format = arg[13..arg.len()].clone()
         } else if arg == "-q" || arg == "--quiet" {
             quiet = true
         } else if arg == "--shared" {
@@ -54,7 +70,13 @@ fn init_parse(args: Vec<str>) -> InitCliOptions fails { CliError } {
         }
         i = i + 1u64
     }
-    InitCliOptions { dir: dir, branch: branch, bare: bare, quiet: quiet, shared: shared }
+    if object_format != "sha1" && object_format != "sha256" {
+        fail .Fatal("fatal: invalid object format '$object_format'\n")
+    }
+    if ref_format != "files" && ref_format != "reftable" {
+        fail .Fatal("fatal: invalid ref storage format '$ref_format'\n")
+    }
+    InitCliOptions { dir: dir, branch: branch, bare: bare, quiet: quiet, shared: shared, object_format: object_format, ref_format: ref_format }
 }
 
 fn init_default_branch() -> str needs { std.sys.Fs, std.sys.Env } {
@@ -106,6 +128,8 @@ pub fn run_init(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
         branch: branch,
         shared: parsed.shared,
         quiet: parsed.quiet,
+        object_format: parsed.object_format.clone(),
+        ref_format: parsed.ref_format.clone(),
     }
     let result = try {
         git_core.init_repository(req)?

@@ -15,6 +15,7 @@ struct UpdateIndexOptions {
     index_info: bool,
     cacheinfos: Vec<CacheInfoRequest>,
     paths: Vec<str>,
+    split: Option<bool>,
 }
 
 fn update_index_usage() -> str {
@@ -74,6 +75,7 @@ fn update_index_parse(args: Vec<str>) -> UpdateIndexOptions fails { CliError } {
     let index_info = false
     let cacheinfos: Vec<CacheInfoRequest> = []
     let paths: Vec<str> = []
+    let split: Option<bool> = Option.None
     let end_opts = false
     let i = 0u64
     while i < args.len() {
@@ -90,6 +92,10 @@ fn update_index_parse(args: Vec<str>) -> UpdateIndexOptions fails { CliError } {
             quiet = true
         } else if !end_opts && arg == "--index-info" {
             index_info = true
+        } else if !end_opts && arg == "--split-index" {
+            split = Option.Some(true)
+        } else if !end_opts && arg == "--no-split-index" {
+            split = Option.Some(false)
         } else if !end_opts && arg.starts_with("--chmod=") {
             let value = arg[8..arg.len()].clone()
             match update_index_parse_chmod(value) {
@@ -139,6 +145,7 @@ fn update_index_parse(args: Vec<str>) -> UpdateIndexOptions fails { CliError } {
         index_info: index_info,
         cacheinfos: cacheinfos,
         paths: paths,
+        split: split,
     }
 }
 
@@ -162,11 +169,11 @@ fn update_index_has_stage0(entries: Vec<git_core.IndexEntry>, name: str) -> bool
 }
 
 fn update_index_is_zero_oid(oid: str) -> bool {
-    if oid.len() != 40u64 {
+    if oid.len() != 40u64 && oid.len() != 64u64 {
         return false
     }
     let i = 0u64
-    while i < 40u64 {
+    while i < oid.len() {
         if oid.byte(i) != 48u8 {
             return false
         }
@@ -233,7 +240,7 @@ fn update_index_apply_info(mut entries: Vec<git_core.IndexEntry>, raw: [u8]) -> 
             fail .Fatal("fatal: malformed index info\n")
         }
         let mode_text = parts[0].clone()
-        let oid_text = if parts.len() == 3u64 && parts[1].len() == 40u64 && git_core.is_hex_oid(parts[1].clone()) {
+        let oid_text = if parts.len() == 3u64 && git_core.is_hex_oid(parts[1].clone()) {
             parts[1].clone()
         } else if parts.len() >= 3u64 {
             parts[2].clone()
@@ -318,18 +325,39 @@ fn update_index_write_path(entries: Vec<git_core.IndexEntry>, parsed: UpdateInde
     }
 }
 
+fn update_index_write_choice(git_dir: str, index: git_core.Index, split: Option<bool>) -> () needs { std.sys.Fs } fails { CliError } {
+    match split {
+        .Some(true) => try {
+            git_core.write_index_split(git_dir, index)?
+        } catch {
+            git_core.GitError.Message(text) => fail fatal_git_error(text)
+        },
+        .Some(false) => try {
+            git_core.write_index_plain(git_dir, index)?
+        } catch {
+            git_core.GitError.Message(text) => fail fatal_git_error(text)
+        },
+        .None => write_index_or_error(git_dir, index)?,
+    }
+}
+
 fn update_index_execute(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
     let parsed = update_index_parse(opts.command_args)?
     let repo = open_work_repo(opts)?
+    let split_choice = parsed.split
+    let split_changed = match split_choice {
+        .Some(_) => true,
+        .None => false,
+    }
     let index = read_index_or_error(repo.git_dir)?
     let entries = index.entries.clone()
-    let has_other_ops = parsed.index_info || !parsed.cacheinfos.is_empty() || !parsed.paths.is_empty()
+    let has_other_ops = parsed.index_info || !parsed.cacheinfos.is_empty() || !parsed.paths.is_empty() || split_changed
     if parsed.refresh {
         let mtime = git_core.index_mtime(repo.git_dir)
         let result = git_core.refresh_index(repo.git_dir, repo.work_tree, index, mtime)
         let refreshed_entries = result.index.entries.clone()
         let refreshed = git_core.Index { version: result.index.version, entries: refreshed_entries.clone() }
-        write_index_or_error(repo.git_dir, refreshed)?
+        update_index_write_choice(repo.git_dir, refreshed, split_choice)?
         for name in result.needs_update {
             write_stdout("${name}: needs update\n")
         }
@@ -340,12 +368,12 @@ fn update_index_execute(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.E
             return EXIT_OK
         }
         let updated = update_index_apply_all(refreshed_entries, parsed, repo)?
-        write_index_or_error(repo.git_dir, git_core.Index { version: 2u32, entries: updated } )?
+        update_index_write_choice(repo.git_dir, git_core.Index { version: 2u32, entries: updated }, split_choice)?
         return EXIT_OK
     }
     let updated = update_index_apply_all(entries, parsed, repo)?
     if has_other_ops {
-        write_index_or_error(repo.git_dir, git_core.Index { version: 2u32, entries: updated } )?
+        update_index_write_choice(repo.git_dir, git_core.Index { version: 2u32, entries: updated }, split_choice)?
     }
     EXIT_OK
 }

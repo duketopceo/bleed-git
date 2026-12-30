@@ -125,7 +125,7 @@ pub fn run_checkout(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio
                 write_stderr("error: pathspec did not match any file(s) known to git\n")
                 return 1
             }
-            let sorted = git_core.sort_index_entries(mut updated)
+            let sorted = git_core.sort_index_entries(updated)
             try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: sorted })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
             return 0u8
         }

@@ -1,0 +1,73 @@
+namespace git_cli
+
+fn em_args(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { out.push(item.clone()) }
+    out
+}
+
+test "notes add show append remove round trip" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Env.Test.set("GIT_CONFIG_NOSYSTEM", "1")
+        std.sys.Env.Test.set("GIT_AUTHOR_NAME", "bench")
+        std.sys.Env.Test.set("GIT_AUTHOR_EMAIL", "bench@example.com")
+        std.sys.Env.Test.set("GIT_COMMITTER_NAME", "bench")
+        std.sys.Env.Test.set("GIT_COMMITTER_EMAIL", "bench@example.com")
+        std.sys.Env.Test.set("GIT_AUTHOR_DATE", "2026-01-01T00:00:00+0000")
+        std.sys.Env.Test.set("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+0000")
+        assert run_in(em_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        std.sys.Fs.write("/repo/a.txt", b"one\n")?
+        assert run_in(em_args(["-C", "/repo", "add", "a.txt"]), "/work") == 0
+        assert run_in(em_args(["-C", "/repo", "commit", "-qm", "first"]), "/work") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(em_args(["-C", "/repo", "notes", "add", "-m", "hello"]), "/work") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(em_args(["-C", "/repo", "notes", "show"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("hello")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(em_args(["-C", "/repo", "notes", "append", "-m", "world"]), "/work") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(em_args(["-C", "/repo", "notes", "show"]), "/work") == 0
+        let both = std.sys.Stdio.Capture.stdout_text()?
+        assert both.contains("hello")
+        assert both.contains("world")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(em_args(["-C", "/repo", "notes", "remove"]), "/work") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(em_args(["-C", "/repo", "notes", "show"]), "/work") == 1
+    }
+}
+
+test "range diff compares two ranges" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Env.Test.set("USER", "tester")
+        std.sys.Env.Test.set("GIT_CONFIG_NOSYSTEM", "1")
+        std.sys.Env.Test.set("GIT_AUTHOR_NAME", "bench")
+        std.sys.Env.Test.set("GIT_AUTHOR_EMAIL", "bench@example.com")
+        std.sys.Env.Test.set("GIT_COMMITTER_NAME", "bench")
+        std.sys.Env.Test.set("GIT_COMMITTER_EMAIL", "bench@example.com")
+        std.sys.Env.Test.set("GIT_AUTHOR_DATE", "2026-01-01T00:00:00+0000")
+        std.sys.Env.Test.set("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+0000")
+        assert run_in(em_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        std.sys.Fs.write("/repo/a.txt", b"one\n")?
+        assert run_in(em_args(["-C", "/repo", "add", "a.txt"]), "/work") == 0
+        assert run_in(em_args(["-C", "/repo", "commit", "-qm", "first"]), "/work") == 0
+        std.sys.Fs.write("/repo/a.txt", b"two\n")?
+        assert run_in(em_args(["-C", "/repo", "commit", "-qam", "second"]), "/work") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(em_args(["-C", "/repo", "range-diff", "HEAD~2..HEAD~1", "HEAD~1..HEAD"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("1:")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(em_args(["-C", "/repo", "rerere", "status"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("no recorded resolutions")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_in(em_args(["-C", "/repo", "diagnose"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("Git Diagnose")
+    }
+}

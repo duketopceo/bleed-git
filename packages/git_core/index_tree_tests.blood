@@ -31,6 +31,7 @@ test "index encoding matches stock DIRC v2 bytes and parses round trip" {
         file_size: 6u32,
         oid: "ce013625030ba8dba906f756967f9e9ca394464a",
         flags: 5u16,
+        ext_flags: 0u16,
         name: "a.txt",
     }
     let encoded = encode_index(Index { version: 2u32, entries: [entry] })? 
@@ -94,7 +95,7 @@ test "index sorting orders foo.bar before foo/x and stages by stage" {
         zero_stat_entry("foo.bar", "4444444444444444444444444444444444444444", MODE_REGULAR, 2u8),
         zero_stat_entry("foo.bar", "5555555555555555555555555555555555555555", MODE_REGULAR, 1u8),
     ]
-    let sorted = sort_index_entries(mut entries)
+    let sorted = sort_index_entries(entries)
     let names = index_tree_sorted_names(sorted)
     assert names == "a.txt:0,foo.bar:0,foo.bar:1,foo.bar:2,foo/x:0"
 }

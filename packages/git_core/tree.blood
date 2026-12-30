@@ -6,7 +6,15 @@ pub struct TreeEntry {
     pub oid: str,
 }
 
-priv fn tree_key_cmp(na: str, tree_a: bool, nb: str, tree_b: bool) -> std.Ordering {
+priv fn sorted_oid_len(entries: Vec<TreeEntry>) -> u64 {
+    let n = 0u64
+    for entry in entries {
+        if n == 0u64 || entry.oid.len() > n { n = entry.oid.len() }
+    }
+    if n == 64u64 { 32u64 } else { 20u64 }
+}
+
+fn tree_key_cmp(na: str, tree_a: bool, nb: str, tree_b: bool) -> std.Ordering {
     let common = if na.len() < nb.len() { na.len() } else { nb.len() }
     let i = 0u64
     while i < common {
@@ -49,7 +57,7 @@ pub fn sort_tree_entries(mut entries: Vec<TreeEntry>) -> Vec<TreeEntry> {
     entries.clone()
 }
 
-pub fn parse_tree(data: [u8]) -> Vec<TreeEntry> fails { GitError } {
+fn parse_tree_len(data: [u8], oid_len: u64) -> Vec<TreeEntry> fails { GitError } {
     let entries: Vec<TreeEntry> = []
     let i = 0u64
     while i < data.len() {
@@ -80,18 +88,31 @@ pub fn parse_tree(data: [u8]) -> Vec<TreeEntry> fails { GitError } {
             std.Malformed { .. } => fail .Message("corrupt tree object")
         }
         i = i + 1u64
-        if i + 20u64 > data.len() {
+        if i + oid_len > data.len() {
             fail .Message("corrupt tree object")
         }
-        let oid = std.enc.hex_str(data[i..i + 20u64])
+        let oid = std.enc.hex_str(data[i..i + oid_len])
         entries.push(TreeEntry { mode: mode, name: name, oid: oid })
-        i = i + 20u64
+        i = i + oid_len
     }
     entries
 }
 
+pub fn parse_tree(data: [u8]) -> Vec<TreeEntry> fails { GitError } {
+    let first: Option<Vec<TreeEntry>> = try {
+        .Some(parse_tree_len(data, 20u64)?)
+    } catch {
+        GitError.Message(_) => .None
+    }
+    match first {
+        .Some(entries) => entries,
+        .None => parse_tree_len(data, 32u64)?,
+    }
+}
+
 pub fn encode_tree(entries: Vec<TreeEntry>) -> Vec<u8> fails { GitError } {
     let unsorted = entries.clone()
+    let oid_len = if sorted_oid_len(unsorted.clone()) == 32u64 { 32u64 } else { 20u64 }
     let sorted = sort_tree_entries(mut unsorted)
     let out = std.bytes.Bytes.with_capacity(sorted.len() * 48u64)
     for entry in sorted {
@@ -138,10 +159,10 @@ pub fn peel_to_tree(git_dir: str, oid: str) -> str needs { std.sys.Fs } fails { 
         } else {
             fail .Message("object '${oid}' is not a tree")
         }
-        if !line.starts_with(prefix) || line.len() < prefix.len() + 40u64 {
+        if !line.starts_with(prefix) {
             fail .Message("object '${oid}' is not a tree")
         }
-        let next = line[prefix.len()..prefix.len() + 40u64].clone()
+        let next = line[prefix.len()..line.len()].trim().clone()
         if !is_hex_oid(next) {
             fail .Message("object '${oid}' is not a tree")
         }
@@ -174,6 +195,5 @@ fn flatten_tree_into(git_dir: str, tree_oid: str, prefix: str, mut out: Vec<Inde
 pub fn flatten_tree(git_dir: str, tree_oid: str) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
     let out: Vec<IndexEntry> = []
     flatten_tree_into(git_dir, tree_oid, "", mut out)?
-    let sorted = out
-    sort_index_entries(mut sorted)
+    sort_index_entries(out)
 }

@@ -1,0 +1,249 @@
+namespace git_core
+
+pub fn sparse_checkout_file(git_dir: str) -> str {
+    std.path.join(std.path.join(git_dir, "info"), "sparse-checkout")
+}
+
+pub fn sparse_apply_cone(patterns: Vec<str>, path: str) -> bool {
+    let slash = std.text.find_sub_in(path, 0u64, path.len(), "/")
+    match slash {
+        .None => true,
+        .Some(pos) => {
+            let top = path[0..pos].clone()
+            let listed = false
+            let i = 0u64
+            while i < patterns.len() {
+                let raw = patterns[i]
+                let p = raw.trim()
+                if p.len() > 0u64 && !p.starts_with("!") && p.starts_with("/") && p.ends_with("/") {
+                    let inner = p[1..p.len() - 1u64].clone()
+                    if inner == top {
+                        listed = true
+                    } else if inner.len() < top.len() && top.starts_with("${inner}/") {
+                        listed = true
+                    }
+                }
+                i = i + 1u64
+            }
+            listed
+        },
+    }
+}
+
+fn sparse_rule_matches(rule: str, path: str) -> bool {
+    let pat = if rule.starts_with("/") { rule[1..rule.len()].clone() } else { rule.clone() }
+    if pat == "*" || pat == "**" {
+        return true
+    }
+    if pat.ends_with("/") {
+        let dir = pat[0..pat.len() - 1u64].clone()
+        if path == dir || path.starts_with("${dir}/") {
+            return true
+        }
+        let prefix = "${dir}/"
+        return path.starts_with(prefix)
+    }
+    let has_slash = std.text.find_sub_in(pat, 0u64, pat.len(), "/") is .Some(_)
+    if !has_slash {
+        let base = std.path.file_name(path.clone()) ?? path.clone()
+        if wildmatch_pattern(pat.clone(), path.clone(), true) || wildmatch_pattern(pat.clone(), base, false) {
+            return true
+        }
+        let parts = std.text.split(path.clone(), "/")
+        let j = 0u64
+        while j < parts.len() {
+            if wildmatch_pattern(pat.clone(), parts[j].clone(), false) {
+                return true
+            }
+            j = j + 1u64
+        }
+        return false
+    }
+    if wildmatch_pattern(pat.clone(), path.clone(), true) {
+        return true
+    }
+    if pat.ends_with("/**") {
+        let prefix = pat[0..pat.len() - 3u64].clone()
+        if path == prefix || path.starts_with("${prefix}/") {
+            return true
+        }
+    }
+    let dir = pat.clone()
+    if path.starts_with("${dir}/") {
+        return true
+    }
+    false
+}
+
+pub fn sparse_apply_patterns(patterns: Vec<str>, cone: bool, path: str) -> bool {
+    if cone {
+        return sparse_apply_cone(patterns, path)
+    }
+    let included = false
+    let i = 0u64
+    while i < patterns.len() {
+        let raw = patterns[i]
+        let p = raw.trim()
+        if p.len() > 0u64 && !p.starts_with("#") {
+            if p.starts_with("!") {
+                if sparse_rule_matches(p[1..p.len()].clone(), path.clone()) {
+                    included = false
+                }
+            } else {
+                if sparse_rule_matches(p.clone(), path.clone()) {
+                    included = true
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    included
+}
+
+pub fn parse_sparse_patterns(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in std.text.lines(text) {
+        out.push(line.clone())
+    }
+    out
+}
+
+pub fn sparse_cone_patterns(dirs: Vec<str>) -> str {
+    let out = "/*\n!/*/\n"
+    let i = 0u64
+    while i < dirs.len() {
+        let d = dirs[i].trim()
+        if d.len() > 0u64 {
+            out = "${out}/${d}/\n"
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn sparse_patterns_cone(patterns: Vec<str>) -> bool {
+    for raw in patterns {
+        let p = raw.trim()
+        if p == "/*" || p == "!/*/" || (p.starts_with("/") && p.ends_with("/") && !p.contains("*")) {
+            continue
+        }
+        return false
+    }
+    true
+}
+
+pub fn sparse_cone_list(patterns: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in patterns {
+        let p = raw.trim()
+        if p.len() > 2u64 && p.starts_with("/") && p.ends_with("/") && !p.contains("*") {
+            out.push(p[1..p.len() - 1u64].clone())
+        }
+    }
+    out
+}
+
+fn sparse_remove_path(abs: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(abs.clone())?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try { std.sys.Fs.remove_tree(abs)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn sparse_ensure_parent(path: str) needs { std.sys.Fs } {
+    let parent = std.path.parent(path.clone()) ?? ""
+    if parent.len() > 0u64 {
+        let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+fn sparse_write_entry(git_dir: str, work_tree: str, entry: IndexEntry) needs { std.sys.Fs } fails { GitError } {
+    if mode_is_tree(entry.mode) || mode_is_gitlink(entry.mode) {
+        return ()
+    }
+    let abs = std.path.join(work_tree, entry.name.clone())
+    let obj = read(git_dir, entry.oid.clone())?
+    sparse_ensure_parent(abs.clone())
+    sparse_remove_path(abs.clone())
+    if mode_is_symlink(entry.mode) {
+        let target = std.text.from_utf8_slice(obj.data) ?? ""
+        try { std.sys.Fs.symlink(target, abs)? } catch { std.sys.IoError { .. } => fail .Message("could not create symlink") }
+        return ()
+    }
+    let mode = if entry.mode == MODE_EXECUTABLE { 493u16 } else { 420u16 }
+    let fd = try {
+        std.sys.Fs.open_os(std.path.OsPath.from_str(abs.clone()), .ReadWriteCreateTrunc)?
+    } catch {
+        std.sys.IoError { .. } => fail .Message("could not check out sparse path '${entry.name}'")
+    }
+    let wrote = try {
+        std.sys.Fs.write_all(fd, obj.data)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if !wrote {
+        fail .Message("could not check out sparse path '${entry.name}'")
+    }
+    let _ = mode
+}
+
+pub fn sparse_apply(git_dir: str, work_tree: str, cone: bool, patterns: Vec<str>) needs { std.sys.Fs } fails { GitError } {
+    let idx = read_index(git_dir.clone())?
+    let out: Vec<IndexEntry> = []
+    let i = 0u64
+    while i < idx.entries.len() {
+        let entry = idx.entries[i].clone()
+        let include = sparse_apply_patterns(patterns.clone(), cone, entry.name.clone())
+        let skip = !include
+        let marked = with_skip_worktree(entry.clone(), skip)
+        let abs = std.path.join(work_tree.clone(), entry.name.clone())
+        if skip {
+            if !mode_is_tree(entry.mode) && !mode_is_gitlink(entry.mode) {
+                sparse_remove_path(abs.clone())
+                let parent = std.path.parent(abs.clone()) ?? ""
+                if parent.len() > 0u64 && parent != work_tree {
+                    let _ = try { std.sys.Fs.remove(parent)?; true } catch { std.sys.IoError { .. } => false }
+                }
+            }
+        } else {
+            let exists = try { std.sys.Fs.exists(abs.clone())? } catch { std.sys.IoError { .. } => false }
+            if !exists {
+                sparse_write_entry(git_dir.clone(), work_tree.clone(), entry.clone())?
+            }
+        }
+        out.push(marked)
+        i = i + 1u64
+    }
+    write_index(git_dir, Index { version: idx.version, entries: out })?;
+}
+
+pub fn sparse_restore_all(git_dir: str, work_tree: str) needs { std.sys.Fs } fails { GitError } {
+    let idx = read_index(git_dir.clone())?
+    let out: Vec<IndexEntry> = []
+    let i = 0u64
+    while i < idx.entries.len() {
+        let entry = idx.entries[i].clone()
+        let marked = with_skip_worktree(entry.clone(), false)
+        let abs = std.path.join(work_tree.clone(), entry.name.clone())
+        let exists = try { std.sys.Fs.exists(abs.clone())? } catch { std.sys.IoError { .. } => false }
+        if !exists {
+            sparse_write_entry(git_dir.clone(), work_tree.clone(), entry.clone())?
+        }
+        out.push(marked)
+        i = i + 1u64
+    }
+    write_index(git_dir, Index { version: idx.version, entries: out })?;
+}
+
+pub fn sparse_read_patterns(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let path = sparse_checkout_file(git_dir)
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+    parse_sparse_patterns(text)
+}
+
+pub fn sparse_write_patterns(git_dir: str, text: str) needs { std.sys.Fs } fails { GitError } {
+    let path = sparse_checkout_file(git_dir)
+    let parent = std.path.join(git_dir, "info")
+    let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+    try { write_locked(path, std.bytes.of_str(text))? } catch { _ => fail .Message("could not write sparse-checkout patterns") }
+}

@@ -71,7 +71,7 @@ fn mode_type_class(mode: u32) -> u8 {
     0u8
 }
 
-fn read_worktree_oid(work_tree: str, path: str, kind: std.sys.FileKind) -> Option<str> needs { std.sys.Fs } {
+fn read_worktree_oid(work_tree: str, path: str, kind: std.sys.FileKind, oid_len: u64) -> Option<str> needs { std.sys.Fs } {
     let data = if kind is .Symlink {
         try {
             let target = std.sys.Fs.read_link(path)?
@@ -88,11 +88,14 @@ fn read_worktree_oid(work_tree: str, path: str, kind: std.sys.FileKind) -> Optio
     } else {
         return Option.None
     }
-    Option.Some(object_id("blob", data))
+    Option.Some(object_id_with_len("blob", data, oid_len))
 }
 
 fn worktree_change(git_dir: str, work_tree: str, entry: IndexEntry, index_mtime: IndexTimestamp) -> u8 needs { std.sys.Fs } {
-    let path = std.path.join(work_tree, entry.name)
+    if entry_skip_worktree(entry) {
+        return 32u8
+    }
+    let path = "${work_tree}/${entry.name}"
     let st = try {
         std.sys.Fs.lstat(path)?
     } catch {
@@ -109,7 +112,7 @@ fn worktree_change(git_dir: str, work_tree: str, entry: IndexEntry, index_mtime:
     if stat_same && !is_racy {
         return 32u8
     }
-    let current = read_worktree_oid(work_tree, path, st.kind)
+    let current = read_worktree_oid(work_tree, path, st.kind, if entry.oid.len() == 64u64 { 32u64 } else { 20u64 })
     let content_changed = match current {
         .Some(oid) => oid != entry.oid,
         .None => true,
@@ -128,10 +131,8 @@ fn compare_staged(git_dir: str, work_tree: str, head_entries: Vec<IndexEntry>, s
     let hi_idx = 0u64
     let ii_idx = 0u64
     while hi_idx < head_entries.len() || ii_idx < stage0.len() {
-        let head_name = if hi_idx < head_entries.len() { head_entries[hi_idx].name.clone() } else { "" }
-        let idx_name = if ii_idx < stage0.len() { stage0[ii_idx].name.clone() } else { "" }
-        let pick_head = ii_idx >= stage0.len() || (hi_idx < head_entries.len() && head_name < idx_name)
-        let pick_index = hi_idx >= head_entries.len() || (ii_idx < stage0.len() && idx_name < head_name)
+        let pick_head = ii_idx >= stage0.len() || (hi_idx < head_entries.len() && head_entries[hi_idx].name < stage0[ii_idx].name)
+        let pick_index = hi_idx >= head_entries.len() || (ii_idx < stage0.len() && stage0[ii_idx].name < head_entries[hi_idx].name)
         if pick_head {
             let path = head_entries[hi_idx].name.clone()
             if pathspec_selected(path, pathspec) {
@@ -139,23 +140,20 @@ fn compare_staged(git_dir: str, work_tree: str, head_entries: Vec<IndexEntry>, s
             }
             hi_idx = hi_idx + 1u64
         } else if pick_index {
-            let entry = stage0[ii_idx].clone()
-            let y = worktree_change(git_dir, work_tree, entry, index_mtime)
-            if pathspec_selected(entry.name, pathspec) {
-                changes.push(StatusEntry { x: 65u8, y: y, path: entry.name.clone(), orig_path: "" })
+            let y = worktree_change(git_dir, work_tree, stage0[ii_idx], index_mtime)
+            if pathspec_selected(stage0[ii_idx].name, pathspec) {
+                changes.push(StatusEntry { x: 65u8, y: y, path: stage0[ii_idx].name.clone(), orig_path: "" })
             }
             ii_idx = ii_idx + 1u64
         } else {
-            let head = head_entries[hi_idx].clone()
-            let entry = stage0[ii_idx].clone()
-            let x = if head.oid != entry.oid || head.mode != entry.mode {
-                if mode_type_class(head.mode) != mode_type_class(entry.mode) { 84u8 } else { 77u8 }
+            let x = if head_entries[hi_idx].oid != stage0[ii_idx].oid || head_entries[hi_idx].mode != stage0[ii_idx].mode {
+                if mode_type_class(head_entries[hi_idx].mode) != mode_type_class(stage0[ii_idx].mode) { 84u8 } else { 77u8 }
             } else {
                 32u8
             }
-            let y = worktree_change(git_dir, work_tree, entry, index_mtime)
-            if (x != 32u8 || y != 32u8) && pathspec_selected(entry.name, pathspec) {
-                changes.push(StatusEntry { x: x, y: y, path: entry.name.clone(), orig_path: "" })
+            let y = worktree_change(git_dir, work_tree, stage0[ii_idx], index_mtime)
+            if (x != 32u8 || y != 32u8) && pathspec_selected(stage0[ii_idx].name, pathspec) {
+                changes.push(StatusEntry { x: x, y: y, path: stage0[ii_idx].name.clone(), orig_path: "" })
             }
             hi_idx = hi_idx + 1u64
             ii_idx = ii_idx + 1u64
@@ -165,6 +163,19 @@ fn compare_staged(git_dir: str, work_tree: str, head_entries: Vec<IndexEntry>, s
         return changes
     }
     detect_renames(git_dir, mut changes, head_entries, stage0)
+}
+
+fn compare_worktree_only(git_dir: str, work_tree: str, stage0: Vec<IndexEntry>, index_mtime: IndexTimestamp, pathspec: Vec<PathspecItem>) -> Vec<StatusEntry> needs { std.sys.Fs } {
+    let changes: Vec<StatusEntry> = []
+    let i = 0u64
+    while i < stage0.len() {
+        let y = worktree_change(git_dir, work_tree, stage0[i], index_mtime)
+        if y != 32u8 && pathspec_selected(stage0[i].name, pathspec) {
+            changes.push(StatusEntry { x: 32u8, y: y, path: stage0[i].name.clone(), orig_path: "" })
+        }
+        i = i + 1u64
+    }
+    changes
 }
 
 fn changes_need_rename(changes: Vec<StatusEntry>) -> bool {
@@ -270,6 +281,8 @@ struct ScanFrame {
     has_visible: bool,
     pending_rel: str,
     pending_tracked: bool,
+    track_lo: u64,
+    track_hi: u64,
 }
 
 struct DirScanResult {
@@ -277,7 +290,23 @@ struct DirScanResult {
     has_visible: bool,
 }
 
-fn make_scan_frame(work_tree: str, rel_dir: str, rules: Vec<IgnoreRule>, root: bool) -> ScanFrame needs { std.sys.Fs } {
+fn tracked_basename_in(stage0: Vec<IndexEntry>, lo: u64, hi: u64, offset: u64, name: str) -> bool {
+    let left = lo
+    let right = hi
+    while left < right {
+        let mid = left + (right - left) / 2u64
+        let full = stage0[mid].name
+        let suffix = full[offset..full.len()]
+        match suffix.cmp(name) {
+            .Less => left = mid + 1u64,
+            .Greater => right = mid,
+            .Equal => return true,
+        }
+    }
+    false
+}
+
+fn make_scan_frame(work_tree: str, rel_dir: str, rules: Vec<IgnoreRule>, root: bool, track_lo: u64, track_hi: u64) -> ScanFrame needs { std.sys.Fs } {
     let mut_rules = rules.clone()
     if !root {
         load_dir_ignore(work_tree, rel_dir, mut mut_rules)
@@ -290,14 +319,14 @@ fn make_scan_frame(work_tree: str, rel_dir: str, rules: Vec<IgnoreRule>, root: b
     let raw_entries = try {
         std.sys.Fs.list(abs_dir)?
     } catch {
-        std.sys.IoError { .. } => return ScanFrame { rel_dir: rel_dir.clone(), rules: mut_rules.clone(), root: root, entries: [], idx: 0u64, out: [], has_visible: false, pending_rel: "", pending_tracked: false }
+        std.sys.IoError { .. } => return ScanFrame { rel_dir: rel_dir.clone(), rules: mut_rules.clone(), root: root, entries: [], idx: 0u64, out: [], has_visible: false, pending_rel: "", pending_tracked: false, track_lo: track_lo, track_hi: track_hi }
     }
-    ScanFrame { rel_dir: rel_dir.clone(), rules: mut_rules.clone(), root: root, entries: raw_entries, idx: 0u64, out: [], has_visible: false, pending_rel: "", pending_tracked: false }
+    ScanFrame { rel_dir: rel_dir.clone(), rules: mut_rules.clone(), root: root, entries: raw_entries, idx: 0u64, out: [], has_visible: false, pending_rel: "", pending_tracked: false, track_lo: track_lo, track_hi: track_hi }
 }
 
 fn scan_worktree_dir(work_tree: str, stage0: Vec<IndexEntry>, opts: StatusOptions, rules: Vec<IgnoreRule>) -> DirScanResult needs { std.sys.Fs } {
     let stack: Vec<ScanFrame> = []
-    stack.push(make_scan_frame(work_tree, "", rules, true))
+    stack.push(make_scan_frame(work_tree, "", rules, true, 0u64, stage0.len()))
     loop {
         let top = stack.len() - 1u64
         if stack[top].idx >= stack[top].entries.len() {
@@ -330,9 +359,16 @@ fn scan_worktree_dir(work_tree: str, stage0: Vec<IndexEntry>, opts: StatusOption
             }
             continue
         }
-        let name = stack[top].entries[stack[top].idx].name.clone()
-        let is_dir = stack[top].entries[stack[top].idx].kind is .Dir
-        stack[top].idx = stack[top].idx + 1u64
+        let entry_idx = stack[top].idx
+        let is_dir = stack[top].entries[entry_idx].kind is .Dir
+        stack[top].idx = entry_idx + 1u64
+        if !is_dir && stack[top].rules.is_empty() && opts.pathspec.is_empty() && !opts.show_ignored {
+            let track_offset = if stack[top].rel_dir.len() == 0u64 { 0u64 } else { stack[top].rel_dir.len() + 1u64 }
+            if tracked_basename_in(stage0, stack[top].track_lo, stack[top].track_hi, track_offset, stack[top].entries[entry_idx].name) {
+                continue
+            }
+        }
+        let name = stack[top].entries[entry_idx].name.clone()
         if stack[top].root && name == ".git" {
             continue
         }
@@ -365,10 +401,15 @@ fn scan_worktree_dir(work_tree: str, stage0: Vec<IndexEntry>, opts: StatusOption
                 }
             }
             let tracked_under = (tp_lo < stage0.len() && stage0[tp_lo].name.starts_with(tracked_prefix)) || (tp_lo > 0u64 && stage0[tp_lo - 1u64].name.starts_with(tracked_prefix))
+            let track_lo = if tp_lo > 0u64 && stage0[tp_lo - 1u64].name.starts_with(tracked_prefix) { tp_lo - 1u64 } else { tp_lo }
+            let track_hi = track_lo
+            while track_hi < stage0.len() && stage0[track_hi].name.starts_with(tracked_prefix) {
+                track_hi = track_hi + 1u64
+            }
             stack[top].pending_rel = rel.clone()
             stack[top].pending_tracked = tracked_under
             let child_rules = stack[top].rules.clone()
-            stack.push(make_scan_frame(work_tree, rel, child_rules, false))
+            stack.push(make_scan_frame(work_tree, rel.clone(), child_rules, false, track_lo, track_hi))
         } else {
             let fi_lo = 0u64
             let fi_hi = stage0.len()
@@ -437,33 +478,57 @@ fn compute_unmerged_entries(entries: Vec<IndexEntry>, pathspec: Vec<PathspecItem
 }
 
 pub fn compute_status(git_dir: str, work_tree: str, options: StatusOptions) -> StatusResult needs { std.sys.Fs, std.sys.Env } fails { GitError } {
-    let index = read_index(git_dir)?
-    let stage0: Vec<IndexEntry> = []
-    for entry in index.entries.clone() {
-        if entry_stage(entry) == 0u8 {
-            stage0.push(entry.clone())
+    let loaded = read_index_loaded(git_dir)?
+    let cached_tree = loaded.cached_tree
+    let entries = loaded.index.entries
+    let stage0: Vec<IndexEntry> = Vec.with_capacity(entries.len())
+    let other: Vec<IndexEntry> = []
+    for entry in move entries {
+        if ((entry.flags >> 12u16) & 3u16) == 0u16 {
+            stage0.push(entry)
+        } else {
+            other.push(entry)
         }
     }
     let head_oid = resolve_revision(git_dir, "HEAD")
+    let head_ref: Option<str> = try { read_symbolic_ref(git_dir, "HEAD")? } catch { GitError.Message(_) => Option.None }
+    let index_mtime = index_mtime(git_dir)
+    let unmerged = if other.is_empty() { [] } else { compute_unmerged_entries(other, options.pathspec) }
+    let cache_matches = false
     let head_entries: Vec<IndexEntry> = match head_oid.clone() {
         .Some(oid) => {
-            let tree_oid = peel_to_tree(git_dir, oid)? 
-            flatten_tree(git_dir, tree_oid)?
+            let tree_oid = peel_to_tree(git_dir, oid)?
+            let tree_same = match cached_tree {
+                .Some(cached) => cached == tree_oid,
+                .None => false,
+            }
+            if tree_same && unmerged.is_empty() {
+                cache_matches = true
+                []
+            } else {
+                flatten_tree(git_dir, tree_oid)?
+            }
         }
         .None => [],
     }
-    let head_ref: Option<str> = try { read_symbolic_ref(git_dir, "HEAD")? } catch { GitError.Message(_) => Option.None }
-    let index_mtime = index_mtime(git_dir)
-    let unmerged = compute_unmerged_entries(index.entries.clone(), options.pathspec.clone())
-    let tracked_head: Vec<IndexEntry> = []
-    for h in head_entries.clone() {
-        let skip_h = false
-        for u in unmerged.clone() { if u.path == h.name { skip_h = true } }
-        if !skip_h { tracked_head.push(h.clone()) }
+    let tracked_head: Vec<IndexEntry> = if unmerged.is_empty() || cache_matches {
+        head_entries
+    } else {
+        let filtered: Vec<IndexEntry> = []
+        for h in head_entries.clone() {
+            let skip_h = false
+            for u in unmerged.clone() { if u.path == h.name { skip_h = true } }
+            if !skip_h { filtered.push(h.clone()) }
+        }
+        filtered
     }
-    let tracked = compare_staged(git_dir, work_tree, tracked_head, stage0, index_mtime, options.pathspec)
+    let tracked = if cache_matches {
+        compare_worktree_only(git_dir, work_tree, stage0, index_mtime, options.pathspec)
+    } else {
+        compare_staged(git_dir, work_tree, tracked_head, stage0, index_mtime, options.pathspec)
+    }
     let base_rules = load_base_ignore(git_dir, work_tree, global_excludes_path(git_dir))
-    let scanned = scan_worktree_dir(work_tree, index.entries.clone(), options, base_rules)
+    let scanned = scan_worktree_dir(work_tree, stage0, options, base_rules)
     let all: Vec<StatusEntry> = []
     for entry in tracked {
         all.push(entry.clone())
@@ -488,13 +553,27 @@ fn expand_home(raw: str) -> Option<str> needs { std.sys.Env } {
 }
 
 pub fn global_excludes_path(git_dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
-    let cfg = try {
-        load_config(std.path.join(git_dir, "config"))?
+    let config_path = std.path.join(git_dir, "config")
+    let raw_config: Option<str> = try {
+        .Some(std.sys.Fs.read_text(config_path.clone())?)
     } catch {
-        ConfigError.Message(_) => empty_config()
+        std.sys.IoError { .. } => Option.None
+        std.Malformed { .. } => Option.None
     }
-    match config_get(cfg, "core.excludesfile") {
-        .Some(path) => return expand_home(path),
+    match raw_config {
+        .Some(raw) => {
+            if raw.lower().contains("excludesfile") {
+                let cfg = try {
+                    load_config(config_path)?
+                } catch {
+                    ConfigError.Message(_) => empty_config()
+                }
+                match config_get(cfg, "core.excludesfile") {
+                    .Some(path) => return expand_home(path),
+                    .None => (),
+                }
+            }
+        }
         .None => (),
     }
     match std.sys.Env.var("XDG_CONFIG_HOME") {

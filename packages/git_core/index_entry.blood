@@ -19,6 +19,7 @@ pub struct IndexEntry {
     pub file_size: u32,
     pub oid: str,
     pub flags: u16,
+    pub ext_flags: u16,
     pub name: str,
 }
 
@@ -37,6 +38,7 @@ pub fn zero_stat_entry(name: str, oid: str, mode: u32, stage: u8) -> IndexEntry 
         file_size: 0u32,
         oid: oid.clone(),
         flags: flags,
+        ext_flags: 0u16,
         name: name.clone(),
     }
 }
@@ -69,6 +71,7 @@ pub fn set_entry_stage(entry: IndexEntry, stage: u8) -> IndexEntry {
         file_size: entry.file_size,
         oid: entry.oid.clone(),
         flags: flags,
+        ext_flags: entry.ext_flags,
         name: entry.name.clone(),
     }
 }
@@ -152,4 +155,28 @@ pub fn parse_mode_decimal(text: str) -> Option<u32> {
         i = i + 1u64
     }
     Option.Some(value)
+}
+
+pub fn entry_skip_worktree(entry: IndexEntry) -> bool {
+    (entry.ext_flags & 0x4000u16) != 0u16
+}
+
+pub fn with_skip_worktree(entry: IndexEntry, skip: bool) -> IndexEntry {
+    let ext = if skip { entry.ext_flags | 0x4000u16 } else { entry.ext_flags & 0xbfffu16 }
+    IndexEntry {
+        ctime_sec: entry.ctime_sec,
+        ctime_nsec: entry.ctime_nsec,
+        mtime_sec: entry.mtime_sec,
+        mtime_nsec: entry.mtime_nsec,
+        dev: entry.dev,
+        ino: entry.ino,
+        mode: entry.mode,
+        uid: entry.uid,
+        gid: entry.gid,
+        file_size: entry.file_size,
+        oid: entry.oid.clone(),
+        flags: entry.flags,
+        ext_flags: ext,
+        name: entry.name.clone(),
+    }
 }

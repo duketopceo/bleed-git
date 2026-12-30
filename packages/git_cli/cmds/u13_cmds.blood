@@ -1,0 +1,160 @@
+namespace git_cli
+
+fn u13_global_with(opts: GlobalOptions, args: Vec<str>) -> GlobalOptions {
+    GlobalOptions {
+        cwd: opts.cwd.clone(),
+        command: opts.command.clone(),
+        command_args: args.clone(),
+        config_overrides: opts.config_overrides.clone(),
+        git_dir: opts.git_dir.clone(),
+        work_tree: opts.work_tree.clone(),
+        is_help_requested: false,
+        is_version_requested: false,
+        pathspec_mode: opts.pathspec_mode,
+        is_pathspec_icase: opts.is_pathspec_icase,
+    }
+}
+
+pub fn run_maintenance(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+    let args = opts.command_args.clone()
+    if args.len() == 0u64 {
+        write_stderr("usage: git maintenance <subcommand> [<options>]\n")
+        return 129
+    }
+    let sub = args[0].clone()
+    if sub == "-h" || sub == "--help" {
+        write_stderr("usage: git maintenance <subcommand> [<options>]\n")
+        return 129
+    }
+    if sub == "run" {
+        let quiet = false
+        let tasks: Vec<str> = []
+        let i = 1u64
+        while i < args.len() {
+            let arg = args[i].clone()
+            if arg == "-q" || arg == "--quiet" { quiet = true }
+            else if arg == "--auto" || arg == "--no-quiet" || arg == "--scheduler" { if arg == "--scheduler" { i = i + 1u64 } }
+            else if arg.starts_with("--task=") {
+                for task in std.text.split(arg[7..arg.len()].clone(), ",") { tasks.push(task.clone()) }
+            } else if arg == "--task" {
+                i = i + 1u64
+                if i < args.len() { for task in std.text.split(args[i].clone(), ",") { tasks.push(task.clone()) } }
+            } else if arg.starts_with("-") {
+                write_stderr("error: unknown option `$arg'\n")
+                return 129
+            }
+            i = i + 1u64
+        }
+        let git_dir = match try { pack_require_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } } { d => d }
+        let cfg = try { load_local_config(git_dir.clone())? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
+        let schedule = git_core.config_get(cfg.clone(), "maintenance.strategy") ?? "gc".clone()
+        let all_default = tasks.len() == 0u64
+        let want_gc = all_default || maintenance_has_task(tasks.clone(), "gc") || maintenance_has_task(tasks.clone(), "loose-objects")
+        let want_packrefs = all_default || maintenance_has_task(tasks.clone(), "pack-refs")
+        let want_graph = all_default || maintenance_has_task(tasks.clone(), "commit-graph")
+        let want_midx = all_default || maintenance_has_task(tasks.clone(), "incremental-repack") || schedule == "incremental"
+        let _ = quiet
+        if want_gc || want_packrefs {
+            let gc_args: Vec<str> = ["-q".clone()]
+            let rc = run_gc(u13_global_with(opts.clone(), gc_args))
+            if rc != 0u8 { return rc }
+        }
+        if want_graph {
+            let graph_args: Vec<str> = ["write".clone(), "--reachable".clone(), "--no-progress".clone()]
+            let rc = run_commit_graph(u13_global_with(opts.clone(), graph_args))
+            if rc != 0u8 { return rc }
+        }
+        if want_midx {
+            let midx_args: Vec<str> = ["write".clone(), "--no-progress".clone()]
+            let rc = run_multi_pack_index(u13_global_with(opts.clone(), midx_args))
+            if rc != 0u8 { return rc }
+        }
+        return 0u8
+    }
+    if sub == "start" || sub == "stop" || sub == "register" || sub == "unregister" {
+        write_stderr("git maintenance ${sub} requires a background scheduler; no scheduler is configured in this build\n")
+        return if sub == "stop" || sub == "unregister" { 0u8 } else { 1u8 }
+    }
+    write_stderr("error: unknown subcommand `${sub}'\n")
+    129
+}
+
+fn maintenance_has_task(tasks: Vec<str>, name: str) -> bool {
+    for task in tasks {
+        if task.trim() == name { return true }
+    }
+    false
+}
+
+pub fn run_backfill(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Env, std.sys.Clock } {
+    let min_batch = 1000u64
+    let args = opts.command_args.clone()
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "-h" || arg == "--help" {
+            write_stderr("usage: git backfill [--min-batch-size=<n>] [--[no-]sparse] [--[no-]include-edges] [<revision-range>]\n")
+            return 129
+        } else if arg.starts_with("--min-batch-size=") {
+            min_batch = try { std.text.parse_u64(arg[17..arg.len()].clone())? } catch { std.Malformed { .. } => 1000u64, std.Overflow { .. } => 1000u64 }
+        } else if arg == "--min-batch-size" {
+            i = i + 1u64
+            if i < args.len() { min_batch = try { std.text.parse_u64(args[i].clone())? } catch { std.Malformed { .. } => 1000u64, std.Overflow { .. } => 1000u64 } }
+        } else if arg == "--sparse" || arg == "--no-sparse" || arg == "--include-edges" || arg == "--no-include-edges" || arg == "--" {
+        } else if arg.starts_with("-") {
+            write_stderr("error: unknown option `$arg'\n")
+            return 129
+        }
+        i = i + 1u64
+    }
+    let _ = min_batch
+    let git_dir = match try { pack_require_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } } { d => d }
+    if !promisor_active(git_dir.clone()) {
+        write_stderr("fatal: this repository is not a partial clone\n")
+        return 128
+    }
+    let tips = git_core.collect_ref_tips(git_dir.clone(), true)
+    let objs = try { git_core.collect_reachable_objects(git_dir.clone(), tips)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let fetched = false
+    for obj in objs {
+        if obj.kind == "tree" || obj.kind == "commit" {
+            if obj.kind == "tree" {
+                let _ = promisor_ensure_tree(git_dir.clone(), obj.oid.clone())
+                fetched = true
+            }
+        }
+    }
+    let _ = fetched
+    0u8
+}
+
+pub fn u13_refs_migrate(git_dir: str, format: str, opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    if format != "files" && format != "reftable" {
+        write_stderr("fatal: unknown ref format '${format}'\n")
+        return 128
+    }
+    let current = git_core.repo_ref_storage(git_dir.clone())
+    if current == format {
+        write_stderr("fatal: repository is already using '${format}' refs\n")
+        return 128
+    }
+    if format == "reftable" {
+        let refs = try { git_core.list_refs(git_dir.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        let head_target: Option<str> = try { git_core.read_symbolic_ref(git_dir.clone(), "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+        try { git_core.reftable_init(git_dir.clone(), ".invalid")? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        for entry in refs {
+            let _ = try { git_core.reftable_update_direct(git_dir.clone(), entry.name.clone(), entry.oid.clone())?; true } catch { git_core.GitError.Message(_) => false }
+        }
+        match head_target {
+            .Some(target) => { let _ = try { git_core.reftable_set_symbolic(git_dir.clone(), "HEAD", target)?; true } catch { git_core.GitError.Message(_) => false } }
+            .None => (),
+        }
+        let cfg = try { load_local_config(git_dir.clone())? } catch { git_core.ConfigError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        let _ = git_core.config_set(mut cfg, "extensions.refstorage", "reftable")
+        let _ = git_core.config_set(mut cfg, "core.repositoryformatversion", "1")
+        try { pack_fs_write_atomic(std.path.join(git_dir.clone(), "config"), std.bytes.of_str(git_core.format_config(cfg)))? } catch { err => { report_error(err); return 128 } }
+        return 0u8
+    }
+    write_stderr("fatal: migrating from reftable to files is not supported in this build\n")
+    128
+}

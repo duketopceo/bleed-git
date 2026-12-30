@@ -1,22 +1,51 @@
 namespace git_core
 
 pub fn is_hex_oid(text: str) -> bool {
-    text.len() == 40 && std.enc.is_lower_hex(text)
+    (text.len() == 40 || text.len() == 64) && std.enc.is_lower_hex(text)
+}
+
+pub fn is_sha256_oid(text: str) -> bool {
+    text.len() == 64
 }
 
 pub fn hex_of(digest: [u8]) -> str {
     std.enc.hex_str(digest)
 }
 
-pub fn object_id(kind: str, data: [u8]) -> str {
+pub fn object_id_with_len(kind: str, data: [u8], oid_len: u64) -> str {
     let header = std.bytes.Bytes.with_capacity(kind.len() + 32)
     header.push_str(kind)
     header.push_byte(32u8)
     header.push_u64(data.len())
     header.push_byte(0u8)
-    let hasher = std.crypto.Sha1.new()
-    hasher.update(header)
-    hasher.update(data)
-    let digest = hasher.finish()
-    hex_of(digest)
+    if oid_len == 32u64 {
+        let buf = std.bytes.Bytes.with_capacity(kind.len() + 32 + data.len())
+        buf.push_str(kind)
+        buf.push_byte(32u8)
+        buf.push_u64(data.len())
+        buf.push_byte(0u8)
+        buf.push_bytes(data)
+        std.enc.hex_str(sha256_digest(buf.into_vec()))
+    } else {
+        let hasher = std.crypto.Sha1.new()
+        hasher.update(header)
+        hasher.update(data)
+        hex_of(hasher.finish())
+    }
+}
+
+pub fn hash_bytes_len(data: [u8], oid_len: u64) -> Vec<u8> {
+    if oid_len == 32u64 {
+        let v: Vec<u8> = []
+        for b in sha256_digest(data) { v.push(b) }
+        v
+    } else {
+        let v: Vec<u8> = []
+        for b in std.crypto.sha1(data) { v.push(b) }
+        v
+    }
+}
+
+pub fn object_id(kind: str, data: [u8]) -> str {
+    object_id_with_len(kind, data, 20u64)
 }

@@ -86,6 +86,20 @@ priv fn symbolic_chain_contains(git_dir: str, start: str, wanted: str) -> bool n
 }
 
 pub fn read_ref_value(git_dir: str, name: str) -> Option<RefValue> needs { std.sys.Fs } fails { GitError } {
+    if repo_ref_storage(git_dir) == "reftable" {
+        match reftable_lookup(git_dir, name)? {
+            .Some(rec) => {
+                if rec.kind == "symbolic" {
+                    return .Some(RefValue.Symbolic(rec.oid.clone()))
+                }
+                if rec.kind == "direct" {
+                    return .Some(RefValue.Direct(rec.oid.clone()))
+                }
+                return .None
+            }
+            .None => return .None,
+        }
+    }
     let path = std.path.join(git_dir, name)
     let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
     if exists {
@@ -201,6 +215,22 @@ pub fn loose_ref_names(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
 }
 
 pub fn list_refs(git_dir: str) -> Vec<RefEntry> needs { std.sys.Fs } fails { GitError } {
+    if repo_ref_storage(git_dir) == "reftable" {
+        let live = reftable_load(git_dir)?
+        let result: Vec<RefEntry> = []
+        for rec in live {
+            if !rec.name.starts_with("refs/") { continue }
+            if rec.kind == "direct" {
+                result.push(RefEntry { name: rec.name.clone(), oid: rec.oid.clone(), peeled: rec.peeled.clone(), symref: .None })
+            } else if rec.kind == "symbolic" {
+                match resolve_ref_depth(git_dir, rec.oid.clone(), 0u64)? {
+                    .Some(oid) => result.push(RefEntry { name: rec.name.clone(), oid: oid.clone(), peeled: .None, symref: .Some(rec.oid.clone()) }),
+                    .None => continue,
+                }
+            }
+        }
+        return result
+    }
     let refs_dir = std.path.join(git_dir, "refs")
     let loose_names = loose_ref_names_under(refs_dir, "")
     let packed = load_packed_refs(git_dir)?
@@ -286,6 +316,36 @@ pub fn update_ref(git_dir: str, opts: RefUpdate) -> () needs { std.sys.Fs } fail
     }
     if target != "HEAD" && !is_valid_refname(target) {
         fail .Message("refusing to update ref with bad name '${target}'")
+    }
+    if repo_ref_storage(git_dir) == "reftable" {
+        let current: Option<str> = try { resolve_ref(git_dir, target)? } catch { GitError.Message(text) => fail .Message(text) }
+        match opts.old_oid {
+            .Some(expected) => {
+                if expected == ZERO_OID {
+                    match current {
+                        .Some(_) => fail .Message("cannot lock ref '${opts.name}': reference already exists"),
+                        .None => (),
+                    }
+                } else {
+                    match current {
+                        .Some(actual) => if actual != expected { fail .Message("cannot lock ref '${opts.name}': is at ${actual} but expected ${expected}") },
+                        .None => fail .Message("cannot lock ref '${opts.name}': unable to resolve reference '${opts.name}'"),
+                    }
+                }
+            }
+            .None => (),
+        }
+        let delete_requested = match opts.new_oid { .None => true, .Some(oid) => oid == ZERO_OID }
+        if delete_requested {
+            if current is .None { return () }
+            try { reftable_delete(git_dir, target)? } catch { GitError.Message(text) => fail .Message(text) }
+            return ()
+        }
+        let new_oid = match opts.new_oid { .Some(oid) => oid, .None => ZERO_OID }
+        let same = match current { .Some(old) => old == new_oid, .None => false }
+        if same { return () }
+        try { reftable_update_direct(git_dir, target, new_oid)? } catch { GitError.Message(text) => fail .Message(text) }
+        return ()
     }
     let ref_path = std.path.join(git_dir, target)
     let parent = std.path.parent(ref_path) ?? ""
@@ -457,6 +517,21 @@ pub fn set_symbolic_ref(git_dir: str, op: SymbolicRefUpdate) -> () needs { std.s
     if name != "HEAD" && !is_valid_refname(name) {
         fail .Message("refusing to update ref with bad name '${name}'")
     }
+    if repo_ref_storage(git_dir) == "reftable" {
+        try { reftable_set_symbolic(git_dir, name.clone(), target.clone())? } catch { GitError.Message(text) => fail .Message(text) }
+        if log_enabled {
+            let new_oid: Option<str> = try { resolve_ref(git_dir, target)? } catch { GitError.Message(_) => .None }
+            match new_oid {
+                .Some(new_value) => {
+                    let old_oid: Option<str> = try { resolve_ref(git_dir, name)? } catch { GitError.Message(_) => .None }
+                    let old_for_log = match old_oid { .Some(v) => v.clone(), .None => ZERO_OID.clone() }
+                    let _ = try { append_reflog(git_dir, name, ReflogEntry { old_oid: old_for_log, new_oid: new_value.clone(), ident: ident, message: message })?; true } catch { GitError.Message(_) => false }
+                }
+                .None => (),
+            }
+        }
+        return ()
+    }
     let old_oid: Option<str> = try { resolve_ref(git_dir, name)? } catch { GitError.Message(_) => .None }
     let new_oid: Option<str> = try { resolve_ref(git_dir, target)? } catch { GitError.Message(_) => .None }
     let ref_path = std.path.join(git_dir, name)
@@ -511,6 +586,12 @@ pub fn delete_symbolic_ref(git_dir: str, op: SymbolicRefDelete) -> () needs { st
     let ident = op.ident.clone()
     let message = op.message.clone()
     let head_log_enabled = op.head_log_enabled
+    if repo_ref_storage(git_dir) == "reftable" {
+        let found: Option<RtRef> = try { reftable_lookup(git_dir, name)? } catch { GitError.Message(text) => fail .Message(text) }
+        if found is .None { fail .Message("could not delete '${name}'") }
+        try { reftable_delete(git_dir, name.clone())? } catch { GitError.Message(text) => fail .Message(text) }
+        return ()
+    }
     let path = std.path.join(git_dir, name)
     let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
     if !exists {

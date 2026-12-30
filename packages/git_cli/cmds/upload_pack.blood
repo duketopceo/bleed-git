@@ -11,11 +11,13 @@ struct V2Request {
     done: bool,
     ofs_delta: bool,
     no_progress: bool,
+    filter: str,
 }
 
 struct FetchSession {
     wants: Vec<str>,
     haves: Vec<str>,
+    filter: str,
 }
 
 fn v2_list_contains(items: Vec<str>, value: str) -> bool {
@@ -45,6 +47,7 @@ fn v2_empty_request() -> V2Request {
         done: false,
         ofs_delta: false,
         no_progress: false,
+        filter: "",
     }
 }
 
@@ -97,6 +100,8 @@ fn v2_read_request(mut io: PktIo) -> Option<V2Request> needs { std.sys.Net, std.
                     req.ofs_delta = true
                 } else if text == "no-progress" {
                     req.no_progress = true
+                } else if text.starts_with("filter ") {
+                    req.filter = text[7..text.len()].clone()
                 } else if text == "done" {
                     req.done = true
                 } else if text.starts_with("ref-prefix ") {
@@ -246,7 +251,55 @@ fn v2_subtract(base: Vec<str>, excluded: Vec<str>) -> Vec<str> {
     result
 }
 
+fn v2_filter_oids(git_dir: str, oids: Vec<str>, filter: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    if filter.len() == 0u64 {
+        return Option.Some(oids.clone())
+    }
+    let blob_mode = ""
+    let limit = 0u64
+    let drop_trees = false
+    if filter == "blob:none" {
+        blob_mode = "no_blob"
+    } else if filter.starts_with("blob:limit=") {
+        blob_mode = "limit"
+        let raw = filter[11..filter.len()].trim()
+        let mult = if raw.ends_with("k") { 1024u64 } else if raw.ends_with("m") { 1048576u64 } else if raw.ends_with("g") { 1073741824u64 } else { 1u64 }
+        let digits = if mult == 1u64 { raw.clone() } else if raw.len() > 0u64 { raw[0..raw.len() - 1u64].clone() } else { "0" }
+        limit = try { std.text.parse_u64(digits)? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 } * mult
+    } else if filter == "tree:0" {
+        drop_trees = true
+    } else {
+        return Option.None
+    }
+    let out: Vec<str> = []
+    if drop_trees {
+        let objs = try { git_core.collect_reachable_objects(git_dir, oids)? } catch { git_core.GitError.Message(_) => return Option.Some([]) }
+        for obj in objs {
+            if obj.kind != "tree" && !(blob_mode.len() > 0u64 && obj.kind == "blob") {
+                out.push(obj.oid.clone())
+            }
+        }
+        return Option.Some(out)
+    }
+    for oid in oids.clone() {
+        let kind = try { git_core.read(git_dir, oid.clone())? } catch { git_core.GitError.Message(_) => continue }
+        if kind.kind == "blob" {
+            if blob_mode == "no_blob" {
+                continue
+            }
+            if blob_mode == "limit" && kind.data.len() >= limit {
+                continue
+            }
+        }
+        out.push(oid.clone())
+    }
+    Option.Some(out)
+}
+
 fn v2_serve_fetch(git_dir: str, mut io: PktIo, req: V2Request, mut session: FetchSession, quiet: bool) -> FetchSession needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+    if req.filter.len() > 0u64 {
+        session.filter = req.filter.clone()
+    }
     for want in req.wants.clone() {
         v2_list_add(mut session.wants, want)
     }
@@ -279,7 +332,15 @@ fn v2_serve_fetch(git_dir: str, mut io: PktIo, req: V2Request, mut session: Fetc
         }
     }
     let excluded = v2_filter_reachable(git_dir, have_oids)
-    let sending = v2_subtract(wants_reachable, excluded)
+    let sending_raw = v2_subtract(wants_reachable, excluded)
+    let sending = match v2_filter_oids(git_dir, sending_raw, session.filter.clone()) {
+        .Some(filtered) => filtered,
+        .None => {
+            let msg = if session.filter.starts_with("combine:") { "upload-pack: filter 'combine:' is not supported" } else { "upload-pack: invalid filter '${session.filter}'" }
+            v2_write_error(mut io, msg)?
+            return session.clone()
+        }
+    }
     let built = try { git_core.build_pack(git_dir, sending, true, 10u64, 50u64)? } catch { git_core.GitError.Message(text) => fail .Message(text) }
     let response = git_core.packfile_response(built.raw, !req.no_progress && !quiet)
     pktio_write_bytes(mut io, response)?
@@ -289,7 +350,7 @@ fn v2_serve_fetch(git_dir: str, mut io: PktIo, req: V2Request, mut session: Fetc
 }
 
 fn v2_serve_commands(git_dir: str, mut io: PktIo, quiet: bool) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
-    let session = FetchSession { wants: [], haves: [] }
+    let session = FetchSession { wants: [], haves: [], filter: "" }
     loop {
         let next = try { v2_read_request(mut io)? } catch {
             NetError.Message(text) => {
@@ -446,7 +507,7 @@ pub fn run_upload_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Ne
     }
     let mut_io = pktio_stdio()
     if stateless {
-        let session = FetchSession { wants: [], haves: [] }
+        let session = FetchSession { wants: [], haves: [], filter: "" }
         let next = try { v2_read_request(mut mut_io)? } catch { NetError.Message(_) => return 1, NetError.Eof => return 0, NetError.Protocol(_) => return 1 }
         match next {
             .None => return 0,

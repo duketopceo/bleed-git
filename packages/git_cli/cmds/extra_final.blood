@@ -1,0 +1,175 @@
+namespace git_cli
+
+pub fn run_merge_index(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    let args = opts.command_args.clone()
+    let force_all = false
+    let quiet = false
+    let i = 0u64
+    while i < args.len() && args[i].starts_with("-") {
+        let a = args[i].clone()
+        if a == "-a" { force_all = true }
+        else if a == "-q" { quiet = true }
+        else if a == "-o" { () }
+        else if a == "--" { i = i + 1u64; break }
+        else { write_stderr("usage: git merge-index [-o] [-q] <merge-program> (-a | [--] [<filename>...])\n"); return 129u8 }
+        i = i + 1u64
+    }
+    if i >= args.len() {
+        write_stderr("usage: git merge-index [-o] [-q] <merge-program> (-a | [--] [<filename>...])\n")
+        return 129u8
+    }
+    let program = args[i].clone()
+    i = i + 1u64
+    let selected: Vec<str> = []
+    while i < args.len() {
+        if args[i] == "-a" { force_all = true }
+        else if args[i] == "-q" { quiet = true }
+        else if args[i] == "-o" { () }
+        else if args[i] != "--" { selected.push(args[i].clone()) }
+        i = i + 1u64
+    }
+    if !force_all && selected.is_empty() {
+        write_stderr("usage: git merge-index [-o] [-q] <merge-program> (-a | [--] [<filename>...])\n")
+        return 129u8
+    }
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let idx = try { git_core.read_index(git_dir)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128u8 } }
+    let paths: Vec<str> = []
+    for entry in idx.entries.clone() {
+        if git_core.entry_stage(entry.clone()) == 0u8 { continue }
+        let path = entry.name.clone()
+        if force_all || selected.contains(path.clone()) {
+            if !paths.contains(path.clone()) { paths.push(path.clone()) }
+        }
+    }
+    let failed = 0u8
+    for path in paths.clone() {
+        let oids: Vec<str> = ["", "", ""]
+        let modes: Vec<str> = ["0", "0", "0"]
+        for entry in idx.entries.clone() {
+            if entry.name != path { continue }
+            let stage = git_core.entry_stage(entry.clone())
+            if stage >= 1u8 && stage <= 3u8 {
+                oids[stage - 1u8] = entry.oid.clone()
+                modes[stage - 1u8] = git_core.format_mode6(entry.mode)
+            }
+        }
+        let pargs: Vec<str> = [oids[0].clone(), oids[1].clone(), oids[2].clone(), path.clone(), modes[0].clone(), modes[1].clone(), modes[2].clone()]
+        let out = try { git_ext.run(program.clone(), pargs, repo.cwd.clone())? } catch { err => { write_stderr("fatal: cannot execute ${program}: ${err}\n"); return 128u8 } }
+        if out.stdout.len() > 0u64 { write_stdout(out.stdout) }
+        if out.stderr.len() > 0u64 { write_stderr(out.stderr) }
+        if out.code != 0u8 {
+            if !quiet { write_stderr("fatal: merge program failed\n") }
+            return 128u8
+        }
+    }
+    failed
+}
+
+fn fin_read_ref_oid(git_dir: str, ref: str) -> Option<str> needs { std.sys.Fs } {
+    let value: Option<str> = try { git_core.resolve_ref(git_dir, ref)? } catch { git_core.GitError.Message(_) => Option.None }
+    value
+}
+
+fn fin_restore(opts: GlobalOptions, git_dir: str, work_tree: str, oid: str, branch_ref: str, branch_old: str) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let commit = try { git_core.read_commit(git_dir, oid.clone())? } catch { git_core.GitError.Message(_) => git_core.Commit { tree: "", parents: [], author: resolve_identity(opts.clone(), Option.None, "author"), committer: resolve_identity(opts.clone(), Option.None, "committer"), message: "" } }
+    let entries = try { git_core.checkout_apply_tree_fresh(git_dir, work_tree, commit.tree.clone())? } catch { git_core.GitError.Message(_) => [] }
+    let _ = try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: entries })?; true } catch { _ => false }
+    let ident = git_core.format_signature(resolve_identity(opts.clone(), Option.None, "committer"))
+    let _ = try { git_core.update_ref(git_dir, git_core.RefUpdate { name: branch_ref.clone(), new_oid: Option.Some(branch_old.clone()), old_oid: Option.None, no_deref: false, message: "", ident: ident.clone(), log_refs: [] })?; true } catch { _ => false }
+    let _ = try { std.sys.Fs.write("${git_dir}/HEAD", std.bytes.of_str("ref: ${branch_ref}\n"))?; true } catch { _ => false }
+}
+
+pub fn run_replay_history(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = opts.command_args.clone()
+    let usage = "usage: (EXPERIMENTAL!) git replay ([--contained] --onto=<newbase> | --advance=<branch> | --revert=<branch>)\n       [--ref=<ref>] [--ref-action=<mode>] [--linearize] <revision-range>\n"
+    let onto = ""
+    let advance = ""
+    let revert = ""
+    let ref_override = ""
+    let action = "update"
+    let linearize = false
+    let range = ""
+    let i = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--onto" { i = i + 1u64; if i >= args.len() { write_stderr(usage); return 129u8 }; onto = args[i].clone() }
+        else if a.starts_with("--onto=") { onto = a[7..a.len()].clone() }
+        else if a == "--advance" { i = i + 1u64; if i >= args.len() { write_stderr(usage); return 129u8 }; advance = args[i].clone() }
+        else if a.starts_with("--advance=") { advance = a[10..a.len()].clone() }
+        else if a == "--revert" { i = i + 1u64; if i >= args.len() { write_stderr(usage); return 129u8 }; revert = args[i].clone() }
+        else if a.starts_with("--revert=") { revert = a[9..a.len()].clone() }
+        else if a.starts_with("--ref=") { ref_override = a[6..a.len()].clone() }
+        else if a.starts_with("--ref-action=") { action = a[13..a.len()].clone() }
+        else if a == "--linearize" || a == "--contained" || a == "--no-contained" { if a == "--linearize" { linearize = true } }
+        else if a == "--no-linearize" { linearize = false }
+        else if a == "-h" || a == "--help" { write_stdout(usage); return 0u8 }
+        else if a.starts_with("-") { write_stderr("error: unknown option `${a}'\n${usage}"); return 129u8 }
+        else if range.len() == 0u64 { range = a.clone() }
+        else { write_stderr("fatal: only one revision range is supported\n"); return 128u8 }
+        i = i + 1u64
+    }
+    if range.len() == 0u64 || (onto.len() == 0u64 && advance.len() == 0u64 && revert.len() == 0u64) {
+        write_stderr(usage)
+        return 129u8
+    }
+    if action != "update" && action != "print" { write_stderr("fatal: invalid ref action '${action}'\n"); return 128u8 }
+    let dots = std.text.find(range.clone(), "..") ?? 0u64
+    let range_has_dots = try { let _ = std.text.find(range.clone(), "..")?; true } catch { _ => false }
+    if !range_has_dots { write_stderr("fatal: replay requires <upstream>..<head>\n"); return 128u8 }
+    let left = range[0..dots].clone()
+    let right = range[dots + 2u64..range.len()].clone()
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let work_tree = repo.work_tree.clone()
+    let base_oid = match fin_read_ref_oid(git_dir, left.clone()) { .Some(v) => v, .None => match git_core.parse_revision(git_dir, left.clone()) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${left}'\n"); return 128u8 } } }
+    let tip_oid = match fin_read_ref_oid(git_dir, right.clone()) { .Some(v) => v, .None => match git_core.parse_revision(git_dir, right.clone()) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${right}'\n"); return 128u8 } } }
+    let target_ref = if ref_override.len() > 0u64 { ref_override.clone() } else if advance.len() > 0u64 { if advance.starts_with("refs/") { advance.clone() } else { "refs/heads/${advance}" } } else if revert.len() > 0u64 { if revert.starts_with("refs/") { revert.clone() } else { "refs/heads/${revert}" } } else { "" }
+    let newbase = if onto.len() > 0u64 {
+        match fin_read_ref_oid(git_dir, onto.clone()) { .Some(v) => v, .None => match git_core.parse_revision(git_dir, onto.clone()) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${onto}'\n"); return 128u8 } } }
+    } else { match fin_read_ref_oid(git_dir, target_ref.clone()) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${target_ref}'\n"); return 128u8 } } }
+    if target_ref.len() == 0u64 {
+        let branch_candidate = "refs/heads/${right}"
+        match fin_read_ref_oid(git_dir, branch_candidate.clone()) { .Some(v) => if v == tip_oid { target_ref = branch_candidate.clone() }, .None => () }
+    }
+    let old_target = if target_ref.len() > 0u64 { match fin_read_ref_oid(git_dir, target_ref.clone()) { .Some(v) => v, .None => newbase.clone() } } else { newbase.clone() }
+    if action == "update" && target_ref.len() == 0u64 { write_stderr("fatal: no branch to update\n"); return 128u8 }
+    let nodes = try { git_core.walk_tips(git_dir, [tip_oid.clone()], [base_oid.clone()])? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128u8 } }
+    let commits: Vec<str> = []
+    let n = nodes.len()
+    let k = 0u64
+    while k < n {
+        let node = nodes[n - 1u64 - k].clone()
+        if node.commit.parents.len() > 1u64 && !linearize { write_stderr("fatal: replaying merge commits is not supported without --no-linearize\n"); return 128u8 }
+        commits.push(node.oid.clone())
+        k = k + 1u64
+    }
+    let hres: Option<str> = fin_read_ref_oid(git_dir, "HEAD")
+    let old_head = match hres { .Some(v) => v, .None => return 128u8 }
+    let base_commit = try { git_core.read_commit(git_dir, newbase.clone())? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128u8 } }
+    let base_entries = try { git_core.checkout_apply_tree_fresh(git_dir, work_tree.clone(), base_commit.tree.clone())? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128u8 } }
+    let _ = try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: base_entries })?; true } catch { _ => false }
+    let ident = git_core.format_signature(resolve_identity(opts.clone(), Option.None, "committer"))
+    let _ = try { git_core.update_ref(git_dir, git_core.RefUpdate { name: "HEAD", new_oid: Option.Some(newbase.clone()), old_oid: Option.Some(old_head.clone()), no_deref: true, message: "replay", ident: ident.clone(), log_refs: [] })?; true } catch { _ => false }
+    let head_oid = newbase.clone()
+    let inverse = revert.len() > 0u64
+    for picked in commits.clone() {
+        let outcome = replay_apply_one(opts.clone(), git_dir.clone(), work_tree.clone(), head_oid.clone(), picked.clone(), inverse, false, false)
+        if !outcome.conflicts.is_empty() { return 1u8 }
+        if outcome.oid.len() == 0u64 { return 128u8 }
+        head_oid = outcome.oid.clone()
+    }
+    if action == "print" {
+        fin_restore(opts.clone(), git_dir.clone(), work_tree.clone(), old_head.clone(), target_ref.clone(), old_target.clone())
+        write_stdout("update ${target_ref} ${head_oid} ${old_target}\n")
+        return 0u8
+    }
+    if target_ref.len() > 0u64 && head_oid != old_target {
+        let _ = try { git_core.update_ref(git_dir, git_core.RefUpdate { name: target_ref.clone(), new_oid: Option.Some(head_oid.clone()), old_oid: Option.Some(old_target.clone()), no_deref: false, message: "replay", ident: ident.clone(), log_refs: [target_ref.clone()] })?; true } catch { _ => false }
+    }
+    let branch_name = if target_ref.starts_with("refs/heads/") { target_ref[11..target_ref.len()].clone() } else { target_ref.clone() }
+    let _ = try { std.sys.Fs.write("${git_dir}/HEAD", std.bytes.of_str("ref: ${target_ref}\n"))?; true } catch { _ => false }
+    let _ = branch_name
+    0u8
+}

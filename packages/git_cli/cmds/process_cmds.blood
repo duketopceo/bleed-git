@@ -1,0 +1,122 @@
+namespace git_cli
+
+pub fn run_hook(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    let args = opts.command_args.clone()
+    if args.len() > 0u64 {
+        let first = args[0].clone()
+        if first == "-h" || first == "--help" { write_stdout("usage: git hook run [--ignore-missing] [--to-stdin=<path>] <hook-name> [-- <args>]\n"); return 0u8 }
+        if first != "run" { write_stderr("error: unknown subcommand '${first}'\n"); return 129u8 }
+    }
+    let i = 1u64
+    let ignore_missing = false
+    let to_stdin = ""
+    while i < args.len() && args[i].starts_with("-") && args[i] != "--" {
+        let a = args[i].clone()
+        if a == "--ignore-missing" { ignore_missing = true }
+        else if a.starts_with("--to-stdin=") { to_stdin = a[11..a.len()].clone() }
+        else { write_stderr("error: unknown option '${a}'\n"); return 129u8 }
+        i = i + 1u64
+    }
+    if i >= args.len() { write_stderr("usage: git hook run [--ignore-missing] [--to-stdin=<path>] <hook-name> [-- <args>]\n"); return 129u8 }
+    let hook_name = args[i].clone()
+    i = i + 1u64
+    if i < args.len() && args[i] == "--" { i = i + 1u64 }
+    let hargs: Vec<str> = []
+    while i < args.len() { hargs.push(args[i].clone()); i = i + 1u64 }
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    let path = "${common}/hooks/${hook_name}"
+    let hook_exists = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+    if !hook_exists {
+        if ignore_missing { return 0u8 }
+        write_stderr("error: cannot run ${hook_name}: No such file or directory\n")
+        return 1u8
+    }
+    let stdin_exists = if to_stdin.len() == 0u64 { true } else { try { std.sys.Fs.exists(to_stdin.clone())? } catch { std.sys.IoError { .. } => false } }
+    if !stdin_exists {
+        write_stderr("error: cannot open '${to_stdin}'\n")
+        return 1u8
+    }
+    let out = try { git_ext.run(path.clone(), hargs, repo.cwd.clone())? } catch { err => { write_stderr("error: cannot run ${hook_name}: ${err}\n"); return 1u8 } }
+    if out.stdout.len() > 0u64 { write_stdout(out.stdout) }
+    if out.stderr.len() > 0u64 { write_stderr(out.stderr) }
+    out.code
+}
+
+pub fn run_fsmonitor_daemon(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
+    let args = opts.command_args.clone()
+    if args.len() > 0u64 {
+        let a = args[0].clone()
+        if a == "version" { write_stdout("1\n"); return 0u8 }
+        if a == "query" { write_stdout("0\n"); return 0u8 }
+        if a == "start" { write_stdout("fsmonitor--daemon: not watching worktree (pure fallback)\n"); return 0u8 }
+        if a == "stop" { return 0u8 }
+    }
+    write_stdout("usage: git fsmonitor--daemon (start|stop|query|version)\n")
+    0u8
+}
+
+pub fn run_credential(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = opts.command_args.clone()
+    let mut_args: Vec<str> = []
+    let mut_args_fixed: Vec<str> = mut_args
+    if args.len() == 0u64 { write_stderr("usage: git credential (fill|approve|reject|capability)\n"); return 129u8 }
+    let action = args[0].clone()
+    if action == "capability" { write_stdout("version 0\n"); return 0u8 }
+    let mapped = if action == "fill" { "get" } else if action == "approve" { "store" } else if action == "reject" { "erase" } else { action.clone() }
+    if mapped != "get" && mapped != "store" && mapped != "erase" { write_stderr("error: unknown action '${action}'\n"); return 129u8 }
+    mut_args_fixed.push(mapped)
+    let next = GlobalOptions { cwd: opts.cwd.clone(), command: opts.command.clone(), command_args: mut_args_fixed, config_overrides: opts.config_overrides.clone(), git_dir: opts.git_dir.clone(), work_tree: opts.work_tree.clone(), is_help_requested: opts.is_help_requested, is_version_requested: opts.is_version_requested, pathspec_mode: opts.pathspec_mode.clone(), is_pathspec_icase: opts.is_pathspec_icase }
+    run_credential_store(next)
+}
+
+pub fn run_for_each_repo(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    let args = opts.command_args.clone()
+    if args.len() < 2u64 { write_stderr("usage: git for-each-repo --config=<key> [--] <command>...\n"); return 129u8 }
+    let key = ""
+    let start = 0u64
+    if args[0].starts_with("--config=") { key = args[0][9..args[0].len()].clone(); start = 1u64 }
+    if key.len() == 0u64 { write_stderr("usage: git for-each-repo --config=<key> [--] <command>...\n"); return 129u8 }
+    let cmd_args: Vec<str> = []
+    let j = start
+    while j < args.len() { if args[j] != "--" { cmd_args.push(args[j].clone()) }; j = j + 1u64 }
+    if cmd_args.len() == 0u64 { write_stderr("fatal: no command specified\n"); return 128u8 }
+    let gitdir = std.sys.Env.var("GIT_DIR") ?? ""
+    let cfg_path = if gitdir.len() > 0u64 { "${gitdir}/config" } else { ".git/config" }
+    let cfg = try { git_core.load_config(cfg_path)? } catch { git_core.ConfigError.Message(_) => git_core.Config { entries: [] } }
+    let values = git_core.config_get_all(cfg, key.clone())
+    let program = cmd_args[0].clone()
+    let cargs: Vec<str> = []
+    let k = 1u64
+    while k < cmd_args.len() { cargs.push(cmd_args[k].clone()); k = k + 1u64 }
+    for repo_path in values.clone() {
+        let out = try { git_ext.run(program.clone(), cargs.clone(), repo_path.clone())? } catch { err => { write_stderr("error: unable to run in '${repo_path}': ${err}\n"); return 128u8 } }
+        if out.stdout.len() > 0u64 { write_stdout(out.stdout) }
+        if out.stderr.len() > 0u64 { write_stderr(out.stderr) }
+        if out.code != 0u8 { return out.code }
+    }
+    0u8
+}
+
+pub fn run_help(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
+    let args = opts.command_args.clone()
+    if args.len() == 0u64 { write_stdout(full_help()); return 0u8 }
+    let topic = args[0].clone()
+    if is_known_command(topic.clone()) || topic == "git" {
+        write_stdout("GIT(1)                    Git Manual                    GIT(1)\n\nNAME\n       git - the stupid content tracker\n\nSYNOPSIS\n       git [--version] [--help] [-C <path>] <command> [<args>]\n\nDESCRIPTION\n       Bleed Git implements the Git command set in pure Blood.\n")
+        return 0u8
+    }
+    write_stderr("fatal: no man viewer handled the request\n")
+    128u8
+}
+
+pub fn invoke_hook(git_dir: str, hook_name: str, args: Vec<str>, cwd: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let common = git_core.worktree_common_dir(git_dir)
+    let path = "${common}/hooks/${hook_name}"
+    let exists = try { std.sys.Fs.exists(path.clone())? } catch { std.sys.IoError { .. } => false }
+    if !exists { return 0u8 }
+    let out = try { git_ext.run(path, args, cwd)? } catch { err => { write_stderr("error: cannot run ${hook_name}: ${err}\n"); return 1u8 } }
+    if out.stdout.len() > 0u64 { write_stdout(out.stdout) }
+    if out.stderr.len() > 0u64 { write_stderr(out.stderr) }
+    out.code
+}

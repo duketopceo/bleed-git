@@ -43,7 +43,7 @@ fn merge_flatten_store(git_dir: str, store: PackedStore, has_store: bool, fast_f
     let out: Vec<IndexEntry> = []
     merge_flatten_store_into(git_dir, store, has_store, fast_fd, tree_oid, "", mut out)?
     let sorted = out
-    sort_index_entries(mut sorted)
+    sort_index_entries(sorted)
 }
 
 fn merge_find(entries: Vec<IndexEntry>, name: str) -> Option<IndexEntry> {
@@ -209,7 +209,7 @@ fn merge_trees3_inner(git_dir: str, base_tree: str, ours_tree: str, theirs_tree:
         all
     } else { stage0.clone() }
     let sorted = final_entries
-    let sorted = sort_index_entries(mut sorted)
+    let sorted = sort_index_entries(sorted)
     let wt_tree = write_root_tree_unchecked(git_dir, worktree_entries.clone())?
     MergeOutcome { worktree_tree: wt_tree, entries: sorted, conflicts: conflicts.clone() }
 }

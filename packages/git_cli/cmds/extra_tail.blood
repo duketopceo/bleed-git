@@ -77,6 +77,28 @@ pub fn run_refs(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
         let r: Option<str> = try { git_core.resolve_ref(git_dir.clone(), args[1].clone())? } catch { git_core.GitError.Message(_) => Option.None }
         return match r { .Some(_) => 0u8, .None => 1u8 }
     }
+    if sub == "migrate" {
+        let format = "files"
+        let mi = 1u64
+        while mi < args.len() {
+            let a = args[mi].clone()
+            if a == "--ref-format" {
+                mi = mi + 1u64
+                if mi >= args.len() { write_stderr("error: option '--ref-format' requires a value\n"); return 129 }
+                format = args[mi].clone()
+            } else if a.starts_with("--ref-format=") {
+                format = a[13..a.len()].clone()
+            } else if a == "-h" || a == "--help" {
+                write_stderr("usage: git refs migrate --ref-format=<format>\n")
+                return 129
+            } else if a.starts_with("-") {
+                write_stderr("error: unknown option `${a}'\n")
+                return 129
+            }
+            mi = mi + 1u64
+        }
+        return u13_refs_migrate(git_dir, format, opts)
+    }
     let message = ""
     let no_deref = false
     let rest: Vec<str> = []

@@ -1,0 +1,299 @@
+namespace git_cli
+
+struct NoteItem {
+    oid: str,
+    blob: str,
+}
+
+fn notes_collect(git_dir: str, tree: str, prefix: str, depth: u64) -> Vec<NoteItem> needs { std.sys.Fs } {
+    let out: Vec<NoteItem> = []
+    let entries: Vec<git_core.TreeEntry> = try { git_core.read_tree(git_dir.clone(), tree)? } catch { git_core.GitError.Message(_) => [] }
+    for e in entries.clone() {
+        if e.mode == 16384u32 {
+            if depth < 2u64 {
+                let child = notes_collect(git_dir.clone(), e.oid.clone(), "${prefix}${e.name}", depth + 1u64)
+                for c in child.clone() { out.push(c.clone()) }
+            }
+        } else {
+            out.push(NoteItem { oid: "${prefix}${e.name}", blob: e.oid.clone() })
+        }
+    }
+    out.clone()
+}
+fn notes_write_tree(git_dir: str, items: Vec<NoteItem>) -> Option<str> needs { std.sys.Fs } {
+    let prefixes: Vec<str> = []
+    for it in items.clone() {
+        if it.oid.len() < 3u64 { continue }
+        let p = it.oid[0..2].clone()
+        let seen = false
+        for x in prefixes.clone() { if x == p { seen = true } }
+        if !seen { prefixes.push(p) }
+    }
+    let root: Vec<git_core.TreeEntry> = []
+    for p in prefixes.clone() {
+        let sub: Vec<git_core.TreeEntry> = []
+        for it in items.clone() {
+            if it.oid.len() >= 3u64 && it.oid.starts_with(p.clone()) {
+                sub.push(git_core.TreeEntry { mode: 33188u32, name: it.oid[2..it.oid.len()].clone(), oid: it.blob.clone() })
+            }
+        }
+        let enc = try { git_core.encode_tree(sub)? } catch { _ => return Option.None }
+        let oid = try { git_core.write(git_dir.clone(), "tree", enc)? } catch { _ => return Option.None }
+        root.push(git_core.TreeEntry { mode: 16384u32, name: p.clone(), oid: oid })
+    }
+    let renc = try { git_core.encode_tree(root)? } catch { _ => return Option.None }
+    let roid = try { git_core.write(git_dir.clone(), "tree", renc)? } catch { _ => return Option.None }
+    Option.Some(roid)
+}
+
+pub fn run_notes(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let repo = try { open_git_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let args = opts.command_args.clone()
+    let refname = "refs/notes/commits"
+    let rest: Vec<str> = []
+    let msg = ""
+    let msg_file = ""
+    let reuse = ""
+    let i = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--ref" { i = i + 1u64; if i >= args.len() { write_stderr("error: option ref requires a value\n"); return 129u8 }; refname = "refs/notes/${args[i]}".clone() }
+        else if a.starts_with("--ref=") { refname = "refs/notes/${a[6..a.len()]}".clone() }
+        else if a == "-m" || a == "--message" { i = i + 1u64; if i >= args.len() { write_stderr("error: option message requires a value\n"); return 129u8 }; msg = args[i].clone() }
+        else if a.starts_with("--message=") { msg = a[10..a.len()].clone() }
+        else if a == "-F" || a == "--file" { i = i + 1u64; if i >= args.len() { write_stderr("error: option file requires a value\n"); return 129u8 }; msg_file = args[i].clone() }
+        else if a == "-C" || a == "--reuse-message" { i = i + 1u64; if i >= args.len() { write_stderr("error: option requires a value\n"); return 129u8 }; reuse = args[i].clone() }
+        else if a == "-h" || a == "--help" { write_stdout("usage: git notes [--ref <ref>] [list [<object>] | show [<object>] | add [-m <msg> | -F <file>] [<object>] | append [-m <msg>] [<object>] | remove [<object>]]\n"); return 0u8 }
+        else if a.starts_with("-") { write_stderr("error: unknown option '${a}'\n"); return 129u8 }
+        else { rest.push(a) }
+        i = i + 1u64
+    }
+    let sub = if rest.len() == 0u64 { "list".clone() } else { rest[0].clone() }
+    let old_commit: Option<str> = git_core.resolve_revision(git_dir.clone(), refname.clone())
+    let tree_oid: Option<str> = match old_commit.clone() { .Some(c) => git_core.peel_to_tree_oid(git_dir.clone(), c.clone()), .None => Option.None }
+    let items: Vec<NoteItem> = []
+    match tree_oid.clone() { .Some(t) => { let got = notes_collect(git_dir.clone(), t, "", 0u64); for g in got.clone() { items.push(g.clone()) } }, .None => () }
+    if sub == "list" {
+        for it in items.clone() {
+            let target = if it.oid.len() == 40u64 { it.oid.clone() } else { it.oid.clone() }
+            if rest.len() > 1u64 {
+                let want_opt: Option<str> = git_core.resolve_revision(git_dir.clone(), rest[1].clone())
+                let want: str = match want_opt { .Some(w) => w.clone(), .None => rest[1].clone() }
+                if want == target { write_stdout("${it.blob} ${it.oid}\n") }
+            } else {
+                write_stdout("${it.blob} ${it.oid}\n")
+            }
+        }
+        return 0u8
+    }
+    let target_ref = if rest.len() > 1u64 { rest[1].clone() } else { "HEAD".clone() }
+    let target_opt: Option<str> = git_core.resolve_revision(git_dir.clone(), target_ref.clone())
+    let target: str = match target_opt { .Some(t) => t.clone(), .None => { write_stderr("error: bad revision '${target_ref}'\n"); return 1u8 } }
+    if sub == "show" {
+        let found = false
+        for it in items.clone() {
+            if it.oid == target || it.oid == target_ref {
+                found = true
+                let obj = try { git_core.read(git_dir.clone(), it.blob.clone())? } catch { git_core.GitError.Message(t) => { write_stderr("error: ${t}\n"); return 1u8 } }
+                let text = try { bytes_to_utf8(obj.data.clone(), "note")? } catch { _ => "" }
+                write_stdout("${text}\n")
+            }
+        }
+        if !found { write_stderr("error: no note found for object ${target}\n"); return 1u8 }
+        return 0u8
+    }
+    if sub == "remove" {
+        let kept: Vec<NoteItem> = []
+        for it in items.clone() { if it.oid != target { kept.push(it.clone()) } }
+        if kept.len() == items.len() { write_stderr("error: no note found for object ${target}\n"); return 1u8 }
+        write_stdout("Removing note for object ${target}\n")
+        match notes_write_tree(git_dir.clone(), kept) {
+            .Some(new_tree) => { let _ = notes_update(git_dir.clone(), refname.clone(), new_tree, old_commit, opts.clone()); return 0u8 }
+            .None => { write_stderr("fatal: failed to write notes tree\n"); return 128u8 }
+        }
+    }
+    if sub != "add" && sub != "append" && sub != "copy" {
+        write_stderr("error: unknown subcommand '${sub}'\n")
+        return 129u8
+    }
+    let body = if msg_file.len() > 0u64 {
+        let b = try { std.sys.Fs.read(msg_file.clone())? } catch { _ => { write_stderr("error: unable to read '${msg_file}'\n"); return 1u8 } }
+        try { bytes_to_utf8(b, "note")? } catch { _ => "" }
+    } else if msg.len() > 0u64 { msg.clone() } else if reuse.len() > 0u64 {
+        let rid_opt: Option<str> = git_core.resolve_revision(git_dir.clone(), reuse.clone())
+        let rid: str = match rid_opt { .Some(r) => r.clone(), .None => { write_stderr("error: bad revision\n"); return 1u8 } }
+        let rc = try { git_core.read_commit(git_dir.clone(), rid)? } catch { git_core.GitError.Message(t) => { write_stderr("error: ${t}\n"); return 1u8 } }
+        rc.message
+    } else {
+        let b = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }
+        try { bytes_to_utf8(b, "stdin")? } catch { _ => "" }
+    }
+    let final_body = if sub == "append" {
+        let prev = ""
+        for it in items.clone() {
+            if it.oid == target {
+                let obj = try { git_core.read(git_dir.clone(), it.blob.clone())? } catch { git_core.GitError.Message(_) => git_core.GitObject { kind: "blob", data: [] } }
+                prev = try { bytes_to_utf8(obj.data.clone(), "note")? } catch { _ => "" }
+            }
+        }
+        if prev.len() > 0u64 { "${prev}\n\n${body}" } else { body }
+    } else { body }
+    let blob_oid = try { git_core.write(git_dir.clone(), "blob", std.bytes.of_str(final_body))? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128u8 } }
+    let updated: Vec<NoteItem> = []
+    let replaced = false
+    for it in items.clone() {
+        if it.oid == target { updated.push(NoteItem { oid: it.oid.clone(), blob: blob_oid.clone() }); replaced = true }
+        else { updated.push(it.clone()) }
+    }
+    if !replaced { updated.push(NoteItem { oid: target.clone(), blob: blob_oid.clone() }) }
+    match notes_write_tree(git_dir.clone(), updated) {
+        .Some(new_tree) => {
+            let ok = notes_update(git_dir.clone(), refname.clone(), new_tree, old_commit, opts.clone())
+            if !ok { return 128u8 }
+            if sub != "add" { write_stdout("Overwriting existing notes for object ${target}\n") }
+            0u8
+        }
+        .None => { write_stderr("fatal: failed to write notes tree\n"); 128u8 }
+    }
+}
+
+fn notes_update(git_dir: str, refname: str, new_tree: str, old_tree: Option<str>, opts: GlobalOptions) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let parent: Option<str> = git_core.resolve_revision(git_dir.clone(), "HEAD")
+    let parents: Vec<str> = match parent { .Some(p) => [p.clone()], .None => [] }
+    let ident = resolve_identity(opts, Option.Some(git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.None, is_bare: false }), "committer")
+    let id = git_core.format_signature(ident)
+    let commit = git_core.Commit { tree: new_tree.clone(), parents: parents, author: ident.clone(), committer: ident.clone(), message: "Notes added by 'git notes add'\n" }
+    let oid = try { git_core.write_commit(git_dir.clone(), commit)? } catch { _ => return false }
+    let _ = id
+    let old_oid: Option<str> = match old_tree { .Some(t) => Option.Some(t.clone()), .None => Option.None }
+    try { git_core.update_ref(git_dir, git_core.RefUpdate { name: refname.clone(), new_oid: Option.Some(oid), old_oid: old_oid, no_deref: false, message: "notes: added note".clone(), ident: id, log_refs: [refname.clone()] })?; true } catch { _ => false }
+}
+
+
+
+fn bisect_chain(git_dir: str, bad: str, good: Option<str>) -> Vec<str> needs { std.sys.Fs } {
+    let chain: Vec<str> = []
+    let cur = bad.clone()
+    let guard = 0u64
+    while guard < 100000u64 {
+        if good is .Some(g) { if cur == g { break } }
+        chain.push(cur.clone())
+        let c = try { git_core.read_commit(git_dir.clone(), cur.clone())? } catch { git_core.GitError.Message(_) => break }
+        if c.parents.len() == 0u64 { break }
+        cur = c.parents[0].clone()
+    }
+    chain
+}
+
+fn bisect_checkout(git_dir: str, work_tree: str, oid: Option<str>, short: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    match oid {
+        .None => { write_stderr("fatal: bisect state has no midpoint\n"); 128u8 }
+        .Some(c) => {
+            let tree_opt: Option<str> = git_core.peel_to_tree_oid(git_dir.clone(), c.clone())
+            let tree: str = match tree_opt { .Some(t) => t.clone(), .None => { write_stderr("fatal: not a commit\n"); return 128u8 } }
+            let entries = try { git_core.checkout_apply_tree_fresh(git_dir.clone(), work_tree, tree)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128u8 } }
+            try { git_core.write_index(git_dir.clone(), git_core.Index { version: 2u32, entries: entries })? } catch { _ => () }
+            let _ = try { std.sys.Fs.write("${git_dir}/HEAD", std.bytes.of_str("${c}\n"))?; true } catch { _ => false }
+            0u8
+        }
+    }
+}
+
+pub fn run_bisect(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_git_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let work_tree = match repo.work_tree.clone() { .Some(w) => w, .None => { write_stderr("fatal: bisect requires a work tree\n"); return 128u8 } }
+    let args = opts.command_args.clone()
+    if args.len() == 0u64 { write_stderr("usage: git bisect <subcommand>\n"); return 129u8 }
+    let sub = args[0].clone()
+    if sub == "help" || sub == "-h" || sub == "--help" { write_stdout("usage: git bisect (start|bad|good|reset|skip|log|terms|replay)\n"); return 0u8 }
+    if sub == "terms" { write_stdout("git bisect good and git bisect bad are the default terms\n"); return 0u8 }
+    if sub == "start" {
+        let old_start: Option<str> = try { Option.Some(std.sys.Fs.read_text("${git_dir}/BISECT_START")?) } catch { _ => Option.None }
+        if old_start is .None {
+            let head_opt: Option<str> = try { git_core.resolve_ref(git_dir.clone(), "HEAD")? } catch { git_core.GitError.Message(_) => { write_stderr("fatal: bad HEAD\n"); return 128u8 } }
+            let head: str = match head_opt { .Some(h) => h.clone(), .None => { write_stderr("fatal: bad HEAD\n"); return 128u8 } }
+            let sym: Option<str> = try { git_core.read_symbolic_ref(git_dir.clone(), "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+            let start_name: str = match sym { .Some(s) => s.clone(), .None => head.clone() }
+            let _ = try { std.sys.Fs.write("${git_dir}/BISECT_START", std.bytes.of_str("${start_name}\n"))?; true } catch { _ => false }
+            let _ = try { std.sys.Fs.write("${git_dir}/BISECT_LOG", std.bytes.of_str("git bisect start ${head}\n"))?; true } catch { _ => false }
+        }
+        let bad = ""
+        let goodp = ""
+        let i = 1u64
+        while i < args.len() {
+            let a = args[i].clone()
+            if a == "--term-new" || a == "--term-bad" { i = i + 1u64 } else if a.starts_with("-") { i = i + 1u64 }
+            else if bad.len() == 0u64 { bad = a } else if goodp.len() == 0u64 { goodp = a }
+            i = i + 1u64
+        }
+        if bad.len() == 0u64 { write_stdout("status: waiting for both good and bad commits\n"); return 0u8 }
+        let bad_opt: Option<str> = git_core.resolve_revision(git_dir.clone(), bad.clone())
+        let bad_oid: str = match bad_opt { .Some(b) => b.clone(), .None => { write_stderr("error: bad revision '${bad}'\n"); return 1u8 } }
+        let good_oid: Option<str> = if goodp.len() > 0u64 { git_core.resolve_revision(git_dir.clone(), goodp.clone()) } else { Option.None }
+        let _ = try { std.sys.Fs.write("${git_dir}/refs/bisect/bad", std.bytes.of_str("${bad_oid}\n"))?; true } catch { _ => false }
+        if good_oid is .Some(g) {
+            let _ = try { std.sys.Fs.write("${git_dir}/refs/bisect/good-${g}", std.bytes.of_str("${g}\n"))?; true } catch { _ => false }
+        }
+        let chain = bisect_chain(git_dir.clone(), bad_oid.clone(), good_oid)
+        if chain.len() <= 1u64 { write_stdout("${bad_oid} is the first bad commit\n"); return 0u8 }
+        let mid = chain[chain.len() / 2u64].clone()
+        let code = bisect_checkout(git_dir.clone(), work_tree.clone(), Option.Some(mid.clone()), false)
+        if code == 0u8 && good_oid is .Some(_) { write_stdout("Bisecting: ${chain.len() / 2u64} revisions left to test after this (roughly ${chain.len() / 4u64} steps)\n[${mid}] midpoint\n") }
+        return code
+    }
+    if sub == "reset" {
+        let old_start: Option<str> = try { Option.Some(std.sys.Fs.read_text("${git_dir}/BISECT_START")?) } catch { _ => Option.None }
+        let _ = try { std.sys.Fs.remove("${git_dir}/BISECT_START")?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.remove("${git_dir}/BISECT_LOG")?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.remove_tree("${git_dir}/refs/bisect")?; true } catch { _ => false }
+        match old_start {
+            .Some(s) => {
+                let name = s.trim().clone()
+                let target = if name.len() == 0u64 { "HEAD".clone() } else { name.clone() }
+                let oid_opt: Option<str> = git_core.resolve_revision(git_dir.clone(), target.clone())
+                let oid: str = match oid_opt { .Some(o) => o.clone(), .None => { write_stderr("fatal: bad revision '${target}'\n"); return 128u8 } }
+                return bisect_checkout(git_dir.clone(), work_tree.clone(), Option.Some(oid), true)
+            }
+            .None => { write_stderr("fatal: no bisect in progress\n"); return 128u8 }
+        }
+    }
+    if sub == "log" {
+        let txt = try { std.sys.Fs.read_text("${git_dir}/BISECT_LOG")? } catch { _ => "" }
+        write_stdout(txt)
+        return 0u8
+    }
+    if sub == "skip" {
+        let cur: Option<str> = git_core.resolve_revision(git_dir.clone(), "HEAD")
+        if cur is .Some(c) {
+            let _ = try { std.sys.Fs.write("${git_dir}/refs/bisect/skip-${c}", std.bytes.of_str("${c}\n"))?; true } catch { _ => false }
+        }
+        return 0u8
+    }
+    if sub == "bad" || sub == "good" {
+        let target = if args.len() > 1u64 { args[1].clone() } else { "HEAD".clone() }
+        let oid_opt2: Option<str> = git_core.resolve_revision(git_dir.clone(), target.clone())
+        let oid: str = match oid_opt2 { .Some(o) => o.clone(), .None => { write_stderr("error: bad revision\n"); return 1u8 } }
+        if sub == "bad" {
+            let _ = try { std.sys.Fs.write("${git_dir}/refs/bisect/bad", std.bytes.of_str("${oid}\n"))?; true } catch { _ => false }
+        } else {
+            let _ = try { std.sys.Fs.write("${git_dir}/refs/bisect/good-${oid}", std.bytes.of_str("${oid}\n"))?; true } catch { _ => false }
+        }
+        let badp: Option<str> = git_core.resolve_revision(git_dir.clone(), "refs/bisect/bad")
+        let goodp: Option<str> = match badp { .Some(_) => git_core.resolve_revision(git_dir.clone(), "refs/bisect/good-${oid}"), .None => Option.None }
+        if badp is .Some(b) {
+            let chain = bisect_chain(git_dir.clone(), b.clone(), goodp)
+            if chain.len() <= 1u64 { write_stdout("${b} is the first bad commit\n"); return 0u8 }
+            let mid = chain[chain.len() / 2u64].clone()
+            let code = bisect_checkout(git_dir.clone(), work_tree.clone(), Option.Some(mid.clone()), false)
+            if code == 0u8 { write_stdout("Bisecting: ${chain.len() / 2u64} revisions left to test after this (roughly ${chain.len() / 4u64} steps)\n[${mid}] midpoint\n") }
+            return code
+        }
+        write_stdout("status: waiting for bad commit\n")
+        return 0u8
+    }
+    if sub == "visualize" || sub == "view" { write_stdout("~ bisect state at ${git_dir}/refs/bisect\n"); return 0u8 }
+    write_stderr("fatal: unknown bisect subcommand '${sub}'\n")
+    129u8
+}

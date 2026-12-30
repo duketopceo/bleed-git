@@ -29,7 +29,7 @@ pub fn reset_index_to_tree(git_dir: str, work_tree: Option<str>, tree_oid: str) 
         i = i + 1u64
     }
     let sorted = updated
-    sort_index_entries(mut sorted)
+    sort_index_entries(sorted)
 }
 
 pub fn reset_mixed(git_dir: str, work_tree: Option<str>, tree_oid: str) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {

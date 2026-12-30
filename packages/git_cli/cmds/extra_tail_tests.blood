@@ -6,12 +6,12 @@ priv fn et_args(items: [str]) -> Vec<str> {
     out
 }
 
-priv fn et_clear() needs { std.sys.Stdio.CaptureControl, std.sys.Net } {
+priv fn et_clear() needs { std.sys.Process, std.sys.Stdio.CaptureControl, std.sys.Net } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
 }
 
-priv fn et_env() needs { std.sys.Env.TestControl, std.sys.Net } {
+priv fn et_env() needs { std.sys.Process, std.sys.Env.TestControl, std.sys.Net } {
     std.sys.Env.Test.set("HOME", "/home/tester")
     std.sys.Env.Test.set("USER", "tester")
     std.sys.Env.Test.set("GIT_CONFIG_NOSYSTEM", "1")
@@ -23,7 +23,7 @@ priv fn et_env() needs { std.sys.Env.TestControl, std.sys.Net } {
     std.sys.Env.Test.set("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+0000")
 }
 
-priv fn et_repo() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } fails { std.sys.IoError } {
+priv fn et_repo() -> () needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } fails { std.sys.IoError } {
     et_env()
     et_clear()
     assert run_in(et_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
@@ -35,7 +35,7 @@ priv fn et_repo() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.
     et_clear()
 }
 
-priv fn et_rev(rev: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } fails { std.Malformed } {
+priv fn et_rev(rev: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } fails { std.Malformed } {
     et_clear()
     assert run_in(et_args(["-C", "/repo", "rev-parse", rev.clone()]), "/work") == 0
     let out = std.sys.Stdio.Capture.stdout_text()?.trim().clone()
@@ -44,7 +44,7 @@ priv fn et_rev(rev: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, 
 }
 
 test "refs creates updates renames and deletes branches" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         et_repo()?
         let c1 = et_rev("HEAD")?
         et_clear()
@@ -60,7 +60,7 @@ test "refs creates updates renames and deletes branches" {
 }
 
 test "remote add verbose get-url set-url and remove" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         et_repo()?
         et_clear()
         assert run_in(et_args(["-C", "/repo", "remote", "add", "origin", "https://example.com/a.git"]), "/work") == 0
@@ -87,7 +87,7 @@ test "remote add verbose get-url set-url and remove" {
 }
 
 test "credential-store stores retrieves and erases credentials" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         et_env()
         et_clear()
         std.sys.Stdio.Capture.feed_text("protocol=https\nhost=example.com\nusername=me\npassword=secret\n\n")
@@ -105,7 +105,7 @@ test "credential-store stores retrieves and erases credentials" {
 }
 
 test "replace lists formats deletes and refuses duplicate without force" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         et_repo()?
         let c1 = et_rev("HEAD")?
         std.sys.Fs.write("/repo/a.txt", b"one\ntwo\nthree\n")?
@@ -138,7 +138,7 @@ test "replace lists formats deletes and refuses duplicate without force" {
 }
 
 test "graft rejects identical commit and accepts parent removal" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         et_repo()?
         let c1 = et_rev("HEAD")?
         std.sys.Fs.write("/repo/a.txt", b"one\ntwo\nthree\n")?
@@ -159,7 +159,7 @@ test "graft rejects identical commit and accepts parent removal" {
 }
 
 test "blame pads line numbers to width of last line" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         et_repo()?
         let body = ""
         let i = 1u64

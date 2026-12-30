@@ -8,6 +8,7 @@ pub struct ProtocolCaps {
     pub ls_refs_unborn: bool,
     pub fetch: bool,
     pub fetch_ofs_delta: bool,
+    pub fetch_filter: bool,
     pub object_format: str,
     pub agent: str,
     pub unknown: Vec<str>,
@@ -20,6 +21,7 @@ pub fn protocol_v2_caps() -> ProtocolCaps {
         ls_refs_unborn: true,
         fetch: true,
         fetch_ofs_delta: true,
+        fetch_filter: true,
         object_format: "sha1",
         agent: PROTOCOL_V2_AGENT,
         unknown: [],
@@ -31,7 +33,7 @@ pub fn protocol_v2_advertisement() -> Vec<u8> {
     pkt_append_text(mut out, "version 2\n")
     pkt_append_text(mut out, "agent=${PROTOCOL_V2_AGENT}\n")
     pkt_append_text(mut out, "ls-refs=unborn\n")
-    pkt_append_text(mut out, "fetch=ofs-delta\n")
+    pkt_append_text(mut out, "fetch=filter ofs-delta\n")
     pkt_append_text(mut out, "object-format=sha1\n")
     pkt_flush_into(mut out)
     out.into_vec()
@@ -44,6 +46,7 @@ pub fn protocol_parse_caps(payloads: Vec<Vec<u8>>) -> ProtocolCaps {
         ls_refs_unborn: false,
         fetch: false,
         fetch_ofs_delta: false,
+        fetch_filter: false,
         object_format: "sha1",
         agent: "",
         unknown: [],
@@ -64,6 +67,9 @@ pub fn protocol_parse_caps(payloads: Vec<Vec<u8>>) -> ProtocolCaps {
             caps.fetch = true
             if line.contains("ofs-delta") {
                 caps.fetch_ofs_delta = true
+            }
+            if line.contains("filter") {
+                caps.fetch_filter = true
             }
         } else if line.starts_with("object-format=") {
             caps.object_format = line[14..line.len()].clone()
@@ -99,7 +105,7 @@ test "protocol v2 advertisement carries only implemented capabilities" {
     assert raw.len() >= 4u64
     assert text.starts_with("000eversion 2\n")
     assert text.contains("ls-refs=unborn\n")
-    assert text.contains("fetch=ofs-delta\n")
+    assert text.contains("fetch=filter ofs-delta\n")
     assert text.contains("object-format=sha1\n")
     assert text.ends_with("0000")
 }

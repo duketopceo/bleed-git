@@ -1,0 +1,74 @@
+namespace git_core
+
+pub struct SubmoduleSpec {
+    pub name: str,
+    pub path: str,
+    pub url: str,
+    pub branch: str,
+}
+
+pub fn read_gitmodules(work_tree: str) -> Vec<SubmoduleSpec> needs { std.sys.Fs } {
+    let path = std.path.join(work_tree, ".gitmodules")
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return [] }
+    let cfg = try { parse_config(text)? } catch { _ => return [] }
+    let out: Vec<SubmoduleSpec> = []
+    for entry in cfg.entries.clone() {
+        if entry.key.starts_with("submodule.") && entry.key.ends_with(".path") {
+            let stem = entry.key[10..entry.key.len() - 5u64].clone()
+            let url = config_get(cfg.clone(), "submodule.${stem}.url") ?? ""
+            let branch = config_get(cfg.clone(), "submodule.${stem}.branch") ?? ""
+            out.push(SubmoduleSpec { name: stem, path: entry.value.clone(), url: url, branch: branch })
+        }
+    }
+    out
+}
+
+pub fn submodule_by_path(specs: Vec<SubmoduleSpec>, path: str) -> Option<SubmoduleSpec> {
+    for spec in specs {
+        if spec.path == path {
+            return Option.Some(spec.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn submodule_gitlink_oid(git_dir: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let idx = try { read_index(git_dir)? } catch { _ => return Option.None }
+    for entry in idx.entries {
+        if entry.name == path && entry.mode == MODE_GITLINK {
+            return Option.Some(entry.oid.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn submodule_subrepo_head(git_dir: str, work_tree: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let abs = std.path.join(work_tree, path)
+    let dotgit = std.path.join(abs.clone(), ".git")
+    let exists = try { std.sys.Fs.exists(dotgit.clone())? } catch { _ => false }
+    if !exists {
+        return Option.None
+    }
+    let is_dir = try {
+        let st = std.sys.Fs.lstat(dotgit)? 
+        st.kind is .Dir
+    } catch { _ => false }
+    if is_dir {
+        let in_dir: Option<str> = try { resolve_ref(dotgit, "HEAD")? } catch { _ => Option.None }
+        return in_dir
+    }
+    let target = try { std.sys.Fs.read_text(dotgit)? } catch { _ => "" }
+    let trimmed = target.trim()
+    if trimmed.starts_with("gitdir:") {
+        let raw = trimmed[8..trimmed.len()].trim()
+        let sub_git = if std.path.is_abs(raw.clone()) { raw.clone() } else { std.path.join(abs.clone(), raw.clone()) }
+        let resolved = std.path.normalize(sub_git)
+        let head: Option<str> = try { read_symbolic_ref(resolved.clone(), "HEAD")? } catch { _ => Option.None }
+        let _ = head
+        let resolved_head: Option<str> = try { resolve_ref(resolved, "HEAD")? } catch { _ => Option.None }
+        resolved_head
+    } else {
+        let _ = git_dir
+        Option.None
+    }
+}

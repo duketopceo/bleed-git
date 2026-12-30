@@ -6,6 +6,8 @@ pub struct InitRequest {
     pub branch: str
     pub shared: i64
     pub quiet: bool
+    pub object_format: str
+    pub ref_format: str
 }
 
 pub struct InitResult {
@@ -57,8 +59,9 @@ fn repo_make_dir_all(path: str) -> () needs { std.sys.Fs } fails { GitError } {
     }
 }
 
-fn repo_config_text(bare: bool, shared: i64) -> str {
-    let out = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n"
+fn repo_config_text(bare: bool, shared: i64, object_format: str, ref_format: str) -> str {
+    let version = if object_format == "sha256" || ref_format == "reftable" { 1i64 } else { 0i64 }
+    let out = "[core]\n\trepositoryformatversion = ${version}\n\tfilemode = true\n"
     if bare {
         out = "${out}\tbare = true\n"
     } else {
@@ -68,7 +71,34 @@ fn repo_config_text(bare: bool, shared: i64) -> str {
     if shared > 0i64 {
         out = "${out}\tsharedrepository = ${shared}\n[receive]\n\tdenyNonFastforwards = true\n"
     }
+    if object_format == "sha256" || ref_format == "reftable" {
+        out = "${out}[extensions]\n"
+        if object_format == "sha256" {
+            out = "${out}\tobjectformat = sha256\n"
+        }
+        if ref_format == "reftable" {
+            out = "${out}\trefstorage = reftable\n"
+        }
+    }
     out
+}
+
+pub fn repo_object_len(git_dir: str) -> u64 needs { std.sys.Fs } {
+    let path = std.path.join(git_dir, "config")
+    let raw = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return 20u64, std.Malformed { .. } => return 20u64 }
+    if !raw.contains("objectformat") { return 20u64 }
+    let cfg = try { load_config(std.path.join(git_dir, "config"))? } catch { ConfigError.Message(_) => return 20u64 }
+    match config_get(cfg, "extensions.objectformat") {
+        .Some(value) => if value == "sha256" { 32u64 } else { 20u64 },
+        .None => 20u64,
+    }
+}
+
+pub fn repo_ref_storage(git_dir: str) -> str needs { std.sys.Fs } {
+    let tables = std.path.join(std.path.join(git_dir, "reftable"), "tables.list")
+    let has_tables = try { std.sys.Fs.exists(tables)? } catch { std.sys.IoError { .. } => false }
+    if has_tables { return "reftable" }
+    "files"
 }
 
 pub fn init_repository(req: InitRequest) -> InitResult needs { std.sys.Fs } fails { GitError } {
@@ -80,28 +110,30 @@ pub fn init_repository(req: InitRequest) -> InitResult needs { std.sys.Fs } fail
     }
     repo_make_dir_all(git_dir)?
     let already = try { std.sys.Fs.exists(std.path.join(git_dir, "config"))? } catch { std.sys.IoError { .. } => false }
-    let dirs = [
-        "objects",
-        "objects/info",
-        "objects/pack",
-        "refs",
-        "refs/heads",
-        "refs/tags",
-        "hooks",
-        "info",
-    ]
+    let dirs: Vec<str> = ["objects", "objects/info", "objects/pack", "refs", "hooks", "info"]
+    if req.ref_format != "reftable" {
+        dirs.push("refs/heads")
+        dirs.push("refs/tags")
+    }
     for sub in dirs {
         repo_make_dir_all(std.path.join(git_dir, sub))?
     }
     let config_path = std.path.join(git_dir, "config")
     if !already {
-        repo_write_text(config_path, repo_config_text(req.bare, req.shared))?
+        repo_write_text(config_path, repo_config_text(req.bare, req.shared, req.object_format, req.ref_format))?
         let desc = "Unnamed repository; edit this file 'description' to name the repository.\n"
         repo_write_text(std.path.join(git_dir, "description"), desc)?
         let exclude = "# git ls-files --others --exclude-from=.git/info/exclude\n# Lines that start with '#' are comments.\n# For a project mostly in C, the following would be a good set of\n# exclude patterns (uncomment them if you want to use them):\n# *.[oa]\n# *~\n"
         repo_write_text(std.path.join(std.path.join(git_dir, "info"), "exclude"), exclude)?
-        let head = "ref: refs/heads/${req.branch}\n"
-        repo_write_text(std.path.join(git_dir, "HEAD"), head)?
+        if req.ref_format == "reftable" {
+            let _ = try { std.sys.Fs.create_dir_mode(std.path.join(git_dir, "refs"), 493u32)?; true } catch { std.sys.IoError { .. } => false }
+            repo_write_text(std.path.join(git_dir, "HEAD"), "ref: refs/heads/.invalid\n")?
+            repo_write_text(std.path.join(git_dir, "refs/heads"), "this repository uses the reftable format.\n")?
+            reftable_init(git_dir, req.branch.clone())?
+        } else {
+            let head = "ref: refs/heads/${req.branch}\n"
+            repo_write_text(std.path.join(git_dir, "HEAD"), head)?
+        }
     }
     let existing_shared = false
     if already {
@@ -180,13 +212,13 @@ pub fn resolve_revision(git_dir: str, name: str) -> Option<str> needs { std.sys.
             .None => (),
         }
     }
-    if name.len() == 40u64 && repo_is_hex(name) {
+    if is_hex_oid(name) {
         if object_exists(git_dir, name) {
             return .Some(name.clone())
         }
         return .None
     }
-    if name.len() >= 4u64 && name.len() < 40u64 && repo_is_hex(name) {
+    if name.len() >= 4u64 && name.len() < 64u64 && repo_is_hex(name) {
         return resolve_object_prefix(git_dir, name)
     }
     .None
@@ -209,7 +241,7 @@ pub fn resolve_object_prefix(git_dir: str, prefix: str) -> Option<str> needs { s
     let fanout = std.path.join(std.path.join(git_dir, "objects"), prefix[0..2].clone())
     let files = try { std.sys.Fs.list(fanout)? } catch { std.sys.IoError { .. } => [] }
     for child in files {
-        if child.hidden || !(child.kind is .File) || child.name.len() != 38u64 {
+        if child.hidden || !(child.kind is .File) || (child.name.len() != 38u64 && child.name.len() != 62u64) {
             continue
         }
         let full = "${prefix[0..2]}${child.name}"

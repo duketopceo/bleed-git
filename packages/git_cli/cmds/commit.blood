@@ -214,6 +214,7 @@ fn commit_stage_all(git_dir: str, work_tree: str) -> Vec<git_core.IndexEntry> ne
                         file_size: 0u32,
                         oid: oid.clone(),
                         flags: flags,
+                        ext_flags: entry.ext_flags,
                         name: entry.name.clone(),
                     })
                 } else {
@@ -255,7 +256,7 @@ fn commit_read_message(opts: CommitCliOptions, amend_message: Option<str>) -> st
     };
 }
 
-pub fn run_commit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+pub fn run_commit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let parsed = try { commit_parse(opts.command_args)? } catch { err => {
         report_error(err)
         return exit_code(err)
@@ -323,6 +324,18 @@ pub fn run_commit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
                 .None => write_stdout("nothing to commit, working tree clean\n"),
             },
         }
+        return 1
+    }
+    let hc = invoke_hook(git_dir.clone(), "pre-commit", [], work_tree.clone())
+    if hc != 0u8 { return hc }
+    let msg_path = "${git_dir}/COMMIT_EDITMSG"
+    let _ = try { std.sys.Fs.write(msg_path.clone(), std.bytes.of_str(message.clone()))?; true } catch { _ => false }
+    let mc = invoke_hook(git_dir.clone(), "commit-msg", [msg_path.clone()], work_tree.clone())
+    if mc != 0u8 { return mc }
+    let revised = try { std.sys.Fs.read_text(msg_path.clone())? } catch { _ => message.clone() }
+    message = git_core.cleanup_commit_message(revised)
+    if message.len() == 0u64 && !parsed.allow_empty_message {
+        write_stderr("Aborting commit due to empty commit message.\n")
         return 1
     }
     let author = resolve_identity(opts, Option.Some(repo.clone()), "author")
@@ -410,5 +423,6 @@ pub fn run_commit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         let root_tag = if parents.len() == 0u64 && !parsed.amend { " (root-commit)" } else { "" }
         write_stderr("[${branch_name}${root_tag} ${short}] ${subject}\n")
     }
+    let _ = invoke_hook(git_dir.clone(), "post-commit", [], work_tree.clone())
     0u8
 }

@@ -5,12 +5,20 @@ built with Blood 0.0.23 and no FFI, shims, or shelling out.
 
 ## Status
 
+U16 command sweep, U15 process integration, U14 collaboration features, and U13 extended formats are implemented.
+
+- U13 adds SHA-256 repositories, reftable refs, commit-graph, multi-pack-index, split index, bundles, promisor partial clone, backfill, and maintenance tasks. Known limits: reverse reftable-to-files migration, partial-clone historical blob fsck handling, and maintenance scheduler start/stop/register/unregister.
+- U14 adds submodule administration, worktree administration, sparse checkout cone and no-cone rules, and fsmonitor query/version responses. Known limits: fsmonitor has no OS watcher, sparse index writes a normal index, submodule recursion is partial, and submodule set-branch prints unsupported.
+- U15 adds `git_ext` as the only package with `.Process`, commit pre-commit/commit-msg/post-commit hooks, credential helpers, `help`, `for-each-repo`, `difftool`, and `remote`. Known limit: credential-cache socket daemon protocol and bidirectional `remote-ext`/`remote-fd` transports are deferred.
+- U16 adds notes, bisect, diagnose, bugreport, rerere, range-diff, fast-export, fast-import, merge-index, linear replay, last-modified, archive, and the remaining inspection commands. Known limits: fast-import handles a practical subset, archive writes tar only, replay does not replay merges without linearization, and two remote transport helpers remain deferred.
+- Blood unit tests pass 174 tests, including notes, rerere, diagnose, and range-diff coverage. The full 21-case stock comparison passes the wall-time and peak-RSS gates for every case; results are in `bench/results/parity-blood.json`.
+
 U12 core implements three-way merge, `merge-file`, non-interactive rebase, `cherry-pick`, `revert`, and `stash`.
 
 - Clean rebase matches stock stdout, stderr, exit code, rebased OIDs, parent chain, worktree, index, and HEAD attachment. `--onto`, conflicts, `--continue`, `--abort`, and `--skip` match stock on linear fixtures.
 - Clean merge, fast-forward, conflict state, abort, and continue match stock on tested fixtures.
-- Unmerged status codes now appear without a false staged deletion alongside `UU`.
-- Known U12 core limits: octopus and recursive criss-cross merges, rename and modify/delete conflict edge cases, positional rebase branch selection, `pull`, `apply`, `am`, `format-patch`, `mailinfo`, `mailsplit`, `patch-id`, `fmt-merge-msg`, `interpret-trailers`, `rerere`, `cherry`, and remaining merge helper commands stay deferred.
+- Unmerged status codes appear without a false staged deletion alongside `UU`.
+- Known U12 core limits: octopus and recursive criss-cross merges, rename and modify/delete conflicts, positional rebase branch selection, `pull --rebase`, `apply --3way`, and some conflict-renaming and merge-helper edge cases remain. `--graph` stays deferred.
 
 U11 implements local and smart HTTP push, `receive-pack`, `send-pack`, `http-backend`, `update-server-info`, and `url-parse`.
 
@@ -49,12 +57,12 @@ U8 remains in place: pack v2 reads, idx v2, deltas, and pack verification.
 
 U7 remains in place: commits, history, diff, and local branch operations.
 
-- `commit`: `-m`, `-F`, `-a`, `--allow-empty`, `--amend`, `--author`, `--date`, `-q`, stock nothing-to-commit output, ref updates, and reflogs. Hooks wait for U15.
+- `commit`: `-m`, `-F`, `-a`, `--allow-empty`, `--amend`, `--author`, `--date`, `-q`, stock nothing-to-commit output, ref updates, and reflogs. Commit runs pre-commit, commit-msg, and post-commit hooks through git_ext.
 - `commit-tree`, `log`, `show`, `rev-list`, `merge-base`, `show-branch`, and `rev-parse` revision operators including `~N`, `^N`, `^{type}`, `^{}`, `:path`, and ranges.
 - `diff`, `diff-files`, `diff-index`, `diff-tree`, and `diff-pairs`: Myers patches, `--name-status`, `--name-only`, `--stat`, `-U<n>`, `-M` rename detection, `--diff-filter`, `-z`, `--cached`, and `--staged`.
 - `branch`, `tag`, `mktag`, `verify-tag`, `verify-commit`, `checkout`, `switch`, `restore`, `reset`, `reflog`, `checkout-index`, `checkout--worker`, `stripspace`, and `whatchanged`.
-- Local `clone` with hardlink or copy checkout and `--bare`; `--no-local` waits for U9.
-- Known U7 limits: `--graph` waits for U16; checkout hooks wait for U15; worktree `--no-local` pack writing waits for U9.
+- Local `clone` with hardlink or copy checkout and `--bare`; `--no-local` is implemented in U9.
+- Known U7 limits: `--graph` and checkout hooks remain deferred; editor flows remain deferred.
 
 The three U7 benchmark cases pass functional parity and the strict wall-time and
 peak-RSS gate against the stock baseline. See `bench/results/u7-blood.json`.
@@ -90,8 +98,7 @@ peak-RSS gate against the stock baseline. See `bench/results/u4-blood.json`.
 The three U3 object cases remain recorded in `bench/results/u3-blood.json`.
 
 U1 and U2 remain in place: the benchmark harness, workspace, global option
-parsing, help, version, and error contract. Commands outside the shipped units
-exit 129 as unimplemented. See `docs/parity/command-matrix.md` and
+parsing, help, version, and error contract. Deferred commands and flags exit 129. See `docs/parity/command-matrix.md` and
 `docs/plans/2026-12-29-001-feat-git-in-blood-plan.md`.
 
 ## Build

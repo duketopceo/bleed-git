@@ -42,12 +42,49 @@ fn resolve_existing_dir(path: str) -> Option<str> needs { std.sys.Fs } {
 
 fn repo_config_bare(git_dir: str) -> Option<bool> needs { std.sys.Fs } {
     let config_path = std.path.join(git_dir, "config")
+    let raw = try {
+        std.sys.Fs.read_text(config_path.clone())?
+    } catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    if !raw.lower().contains("bare") {
+        return .None
+    }
     let cfg = try {
         load_config(config_path)?
     } catch {
         ConfigError.Message(_) => return .None
     }
     config_bool(cfg, "core.bare")
+}
+
+fn ensure_linked_worktree_links(admin_dir: str) -> () needs { std.sys.Fs } {
+    let commondir_file = std.path.join(admin_dir, "commondir")
+    let raw = try { std.sys.Fs.read_text(commondir_file)? } catch { _ => return () }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return () }
+    let candidate = if std.path.is_abs(trimmed) { trimmed.clone() } else { std.path.join(admin_dir, trimmed) }
+    let common = try { std.sys.Fs.resolve(candidate)? } catch { _ => candidate.clone() }
+    let names = ["config", "objects", "refs", "packed-refs", "reftable", "logs"]
+    for name in names {
+        let target = std.path.join(common, name)
+        let link = std.path.join(admin_dir, name)
+        let target_exists = try { std.sys.Fs.exists(target.clone())? } catch { _ => false }
+        if !target_exists { continue }
+        let link_exists = try { std.sys.Fs.exists(link.clone())? } catch { _ => false }
+        if link_exists {
+            if name == "refs" {
+                let children = try { std.sys.Fs.list(link.clone())? } catch { _ => [] }
+                if children.len() == 0u64 {
+                    let _ = try { std.sys.Fs.remove_tree(link.clone())?; true } catch { _ => false }
+                    let _ = try { std.sys.Fs.symlink(target, link)?; true } catch { _ => false }
+                }
+            }
+            continue
+        }
+        let _ = try { std.sys.Fs.symlink(target, link)?; true } catch { _ => false }
+    }
 }
 
 fn pointer_target(dir: str, dot_git_path: str) -> Option<str> needs { std.sys.Fs } {
@@ -66,7 +103,13 @@ fn pointer_target(dir: str, dot_git_path: str) -> Option<str> needs { std.sys.Fs
         return .None
     }
     let candidate = if std.path.is_abs(raw) { raw.clone() } else { std.path.join(dir, raw) }
-    resolve_existing_dir(candidate)
+    match resolve_existing_dir(candidate) {
+        .Some(admin) => {
+            ensure_linked_worktree_links(admin.clone())
+            .Some(admin.clone())
+        }
+        .None => .None,
+    }
 }
 
 pub fn discover_repo(cwd: str, git_dir_override: Option<str>, work_tree_override: Option<str>) -> Option<Repo> needs { std.sys.Fs } {

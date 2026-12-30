@@ -1,0 +1,416 @@
+namespace git_core
+
+pub struct MidxObject {
+    pub oid: str,
+    pub pack_id: u32,
+    pub offset: u64,
+}
+
+struct MidxPack {
+    name: str,
+    idx_path: str,
+    index: PackIndex,
+}
+
+struct MidxChunk {
+    id: str,
+    offset: u64,
+}
+
+fn midx_align4(n: u64) -> u64 {
+    let rem = n % 4u64
+    if rem == 0u64 { n } else { n + (4u64 - rem) }
+}
+
+fn midx_hexval(c: u8) -> u64 {
+    if c >= 48u8 && c <= 57u8 { return (c - 48u8).to_u64() }
+    if c >= 97u8 && c <= 102u8 { return (c - 87u8).to_u64() }
+    if c >= 65u8 && c <= 70u8 { return (c - 55u8).to_u64() }
+    0u64
+}
+
+fn midx_basename(path: str) -> str {
+    let idx = -1i64
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == 47u8 { idx = i.to_i64() }
+        i = i + 1u64
+    }
+    if idx >= 0i64 { return path[idx.to_u64() + 1u64..path.len()].clone() }
+    path.clone()
+}
+
+fn midx_load_packs(git_dir: str) -> Vec<MidxPack> needs { std.sys.Fs } fails { GitError } {
+    let packs: Vec<MidxPack> = []
+    let paths = pack_idx_paths(git_dir)
+    for idx_path in paths.clone() {
+        let raw = try {
+            std.sys.Fs.read(idx_path.clone())?
+        } catch {
+            std.sys.IoError { .. } => fail .Message("could not read pack index '${idx_path}'")
+        }
+        let index = pack_parse_index(raw)?
+        packs.push(MidxPack { name: midx_basename(idx_path.clone()), idx_path: idx_path.clone(), index: index })
+    }
+    packs.sort_by { a, b => a.name.cmp(b.name) }
+    packs
+}
+
+pub fn midx_path(git_dir: str) -> str {
+    std.path.join(std.path.join(git_dir, "objects"), "pack/multi-pack-index")
+}
+
+pub fn midx_write(git_dir: str) -> u64 needs { std.sys.Fs } fails { GitError } {
+    let packs = midx_load_packs(git_dir)?
+    if packs.len() == 0u64 {
+        fail .Message("no packfiles found")
+    }
+    let all: Vec<MidxObject> = []
+    let pi = 0u64
+    while pi < packs.len() {
+        let p = packs[pi].clone()
+        for e in p.index.entries.clone() {
+            all.push(MidxObject { oid: e.oid.clone(), pack_id: pi.to_u32(), offset: e.offset })
+        }
+        pi = pi + 1u64
+    }
+    all.sort_by { a, b => {
+        let c = a.oid.cmp(b.oid)
+        if c != .Equal { return c }
+        if a.pack_id < b.pack_id { return .Less }
+        if a.pack_id > b.pack_id { return .Greater }
+        if a.offset < b.offset { return .Less }
+        if a.offset > b.offset { return .Greater }
+        .Equal
+    } }
+    let objects: Vec<MidxObject> = []
+    for obj in all.clone() {
+        if objects.len() == 0u64 || objects[objects.len() - 1u64].oid != obj.oid {
+            objects.push(obj.clone())
+        }
+    }
+    let n = objects.len()
+    let mut_uses_large = false
+    for obj in objects.clone() {
+        if obj.offset >= 2147483648u64 { mut_uses_large = true }
+    }
+    let pnam_len = 0u64
+    for p in packs.clone() { pnam_len = pnam_len + p.name.len() + 1u64 }
+    let num_chunks = if mut_uses_large { 5u64 } else { 4u64 }
+    let header_len = 12u64
+    let table_len = (num_chunks + 1u64) * 12u64
+    let pnam_off = header_len + table_len
+    let oidf_off = midx_align4(pnam_off + pnam_len)
+    let oidl_off = oidf_off + 1024u64
+    let ooff_off = oidl_off + n * 20u64
+    let loff_off = midx_align4(ooff_off + n * 8u64)
+    let body_end = if mut_uses_large { loff_off + n * 8u64 } else { ooff_off + n * 8u64 }
+    let total = body_end + 20u64
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_str("MIDX")
+    out.push_byte(1u8)
+    out.push_byte(1u8)
+    out.push_byte(num_chunks.to_u8())
+    out.push_byte(0u8)
+    out.push_u32_be(packs.len().to_u32())
+    let chunks: Vec<MidxChunk> = []
+    chunks.push(MidxChunk { id: "PNAM", offset: pnam_off })
+    chunks.push(MidxChunk { id: "OIDF", offset: oidf_off })
+    chunks.push(MidxChunk { id: "OIDL", offset: oidl_off })
+    chunks.push(MidxChunk { id: "OOFF", offset: ooff_off })
+    if mut_uses_large { chunks.push(MidxChunk { id: "LOFF", offset: loff_off }) }
+    for c in chunks.clone() {
+        out.push_str(c.id.clone())
+        out.push_u64_be(c.offset)
+    }
+    out.push_u32_be(0u32)
+    out.push_u64_be(body_end)
+    for p in packs.clone() {
+        out.push_str(p.name.clone())
+        out.push_byte(0u8)
+    }
+    while out.len() < oidf_off { out.push_byte(0u8) }
+    let buckets: Vec<u64> = []
+    let bi0 = 0u64
+    while bi0 < 256u64 { buckets.push(0u64); bi0 = bi0 + 1u64 }
+    for obj in objects.clone() {
+        let first_byte = midx_hexval(obj.oid.byte(0)) * 16u64 + midx_hexval(obj.oid.byte(1))
+        buckets[first_byte] = buckets[first_byte] + 1u64
+    }
+    let running = 0u64
+    let bi1 = 0u64
+    while bi1 < 256u64 {
+        running = running + buckets[bi1]
+        out.push_u32_be(running.to_u32())
+        bi1 = bi1 + 1u64
+    }
+    let oid_raw = objects.clone()
+    for obj in oid_raw.clone() {
+        let bytes = try {
+            std.enc.hex_decode_vec(obj.oid.clone())?
+        } catch {
+            std.Malformed { .. } => fail .Message("invalid object id '${obj.oid}'")
+        }
+        out.push_bytes(bytes)
+    }
+    let large_idx = 0u64
+    for obj in objects.clone() {
+        out.push_u32_be(obj.pack_id)
+        if obj.offset >= 2147483648u64 {
+            out.push_u32_be((2147483648u32 | large_idx.to_u32()))
+            large_idx = large_idx + 1u64
+        } else {
+            out.push_u32_be(obj.offset.to_u32())
+        }
+    }
+    if mut_uses_large {
+        while out.len() < loff_off { out.push_byte(0u8) }
+        for obj in objects.clone() {
+            if obj.offset >= 2147483648u64 {
+                out.push_u64_be(obj.offset)
+            }
+        }
+    }
+    let body = out.into_vec()
+    let hasher = std.crypto.Sha1.new()
+    hasher.update(body.clone())
+    let digest = hasher.finish()
+    let final_out = std.bytes.Bytes.with_capacity(body.len() + 20u64)
+    final_out.push_bytes(body.clone())
+    final_out.push_bytes(digest)
+    let path = midx_path(git_dir.clone())
+    try {
+        std.sys.Fs.write(path, final_out.into_vec())?
+    } catch {
+        std.sys.IoError { .. } => fail .Message("unable to write multi-pack-index")
+    }
+    n
+}
+
+struct MidxParsed {
+    object_count: u64,
+    pack_names: Vec<str>,
+    oids: Vec<str>,
+    pack_ids: Vec<u32>,
+    offsets: Vec<u64>,
+}
+
+fn midx_parse(git_dir: str) -> Option<MidxParsed> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read(midx_path(git_dir.clone()))? } catch { _ => return Option.None }
+    if raw.len() < 32u64 { return Option.None }
+    if raw[0] != 77u8 || raw[1] != 73u8 || raw[2] != 68u8 || raw[3] != 88u8 { return Option.None }
+    if raw[4] != 1u8 || raw[5] != 1u8 { return Option.None }
+    let chunks = raw[6].to_u64()
+    if chunks < 4u64 || raw.len() < 12u64 + (chunks + 1u64) * 12u64 + 20u64 { return Option.None }
+    let pack_count = std.bytes.load_u32_be(raw.clone(), 8u64)
+    let pnam_off = 0u64
+    let oidf_off = 0u64
+    let oidl_off = 0u64
+    let ooff_off = 0u64
+    let loff_off = 0u64
+    let ci = 0u64
+    while ci < chunks {
+        let base = 12u64 + ci * 12u64
+        let id = std.text.from_utf8_slice(raw[base..base + 4u64].clone()) ?? ""
+        let off = std.bytes.load_u64_be(raw.clone(), base + 4u64)
+        if id == "PNAM" { pnam_off = off }
+        else if id == "OIDF" { oidf_off = off }
+        else if id == "OIDL" { oidl_off = off }
+        else if id == "OOFF" { ooff_off = off }
+        else if id == "LOFF" { loff_off = off }
+        ci = ci + 1u64
+    }
+    if oidf_off < 12u64 || oidl_off <= oidf_off || ooff_off <= oidl_off { return Option.None }
+    if oidf_off + 1024u64 > raw.len() || oidl_off + 20u64 > raw.len() { return Option.None }
+    let n = std.bytes.load_u32_be(raw.clone(), oidl_off - 4u64).to_u64()
+    if oidl_off + n * 20u64 != ooff_off { return Option.None }
+    if ooff_off + n * 8u64 > raw.len() - 20u64 { return Option.None }
+    let pack_names: Vec<str> = []
+    let pn_end = oidf_off
+    let mut_pos = pnam_off
+    while mut_pos < pn_end && pack_names.len() < pack_count.to_u64() {
+        let start = mut_pos
+        while mut_pos < pn_end && raw[mut_pos] != 0u8 { mut_pos = mut_pos + 1u64 }
+        if mut_pos >= pn_end { return Option.None }
+        pack_names.push(std.text.from_utf8_slice(raw[start..mut_pos].clone()) ?? "")
+        mut_pos = mut_pos + 1u64
+    }
+    if pack_names.len() != pack_count.to_u64() { return Option.None }
+    let oids: Vec<str> = []
+    let oi = 0u64
+    while oi < n {
+        let pos = oidl_off + oi * 20u64
+        oids.push(std.enc.hex_str(raw[pos..pos + 20u64]))
+        oi = oi + 1u64
+    }
+    let pack_ids: Vec<u32> = []
+    let offsets: Vec<u64> = []
+    let mut_li = 0u64
+    let ei = 0u64
+    while ei < n {
+        let pos = ooff_off + ei * 8u64
+        let pid = std.bytes.load_u32_be(raw.clone(), pos)
+        let off32 = std.bytes.load_u32_be(raw.clone(), pos + 4u64)
+        let mut_off: u64 = off32.to_u64()
+        if (off32 & 2147483648u32) != 0u32 {
+            if loff_off == 0u64 { return Option.None }
+            let lp = loff_off + mut_li * 8u64
+            if lp + 8u64 > raw.len() - 20u64 { return Option.None }
+            mut_off = std.bytes.load_u64_be(raw.clone(), lp)
+            mut_li = mut_li + 1u64
+        }
+        pack_ids.push(pid)
+        offsets.push(mut_off)
+        ei = ei + 1u64
+    }
+    Option.Some(MidxParsed { object_count: n, pack_names: pack_names, oids: oids, pack_ids: pack_ids, offsets: offsets })
+}
+
+pub fn midx_verify(git_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let raw_opt: Option<Vec<u8>> = try { Option.Some(std.sys.Fs.read(midx_path(git_dir.clone()))?) } catch { _ => Option.None }
+    let raw = match raw_opt {
+        .Some(v) => v,
+        .None => return Option.Some("multi-pack-index file is missing"),
+    }
+    if raw.len() < 32u64 { return Option.Some("multi-pack-index file is too small") }
+    let body_len = raw.len() - 20u64
+    let hasher = std.crypto.Sha1.new()
+    hasher.update(raw[0..body_len].clone())
+    let digest = hasher.finish()
+    let mut_chk = 0u64
+    while mut_chk < 20u64 {
+        if raw[body_len + mut_chk] != digest[mut_chk] { return Option.Some("checksum mismatch") }
+        mut_chk = mut_chk + 1u64
+    }
+    let parsed = match midx_parse(git_dir.clone()) { .Some(p) => p, .None => return Option.Some("malformed multi-pack-index") }
+    let n = parsed.object_count
+    if n == 0u64 { return Option.Some("multi-pack-index has no objects") }
+    let prev = ""
+    let i = 0u64
+    while i < n {
+        if i > 0u64 && parsed.oids[i - 1u64] >= parsed.oids[i] {
+            return Option.Some("object names are not sorted")
+        }
+        if parsed.pack_ids[i].to_u64() >= parsed.pack_names.len() {
+            return Option.Some("object refers to a missing pack")
+        }
+        i = i + 1u64
+    }
+    let _ = prev
+    let packs = try {
+        midx_load_packs(git_dir.clone())?
+    } catch {
+        GitError.Message(text) => return Option.Some(text)
+    }
+    if packs.len() != parsed.pack_names.len() {
+        return Option.Some("pack names do not match packed objects")
+    }
+    let pi = 0u64
+    while pi < packs.len() {
+        if packs[pi].name != parsed.pack_names[pi] {
+            return Option.Some("pack names are not sorted or do not match")
+        }
+        pi = pi + 1u64
+    }
+    let idx_map: Vec<PackIndex> = []
+    for p in packs.clone() { idx_map.push(p.index.clone()) }
+    let oi = 0u64
+    while oi < n {
+        let pid = parsed.pack_ids[oi].to_u64()
+        if pid >= idx_map.len() { return Option.Some("object refers to a missing pack") }
+        let found = pack_index_find(idx_map[pid].clone(), parsed.oids[oi].clone())
+        match found {
+            .Some(entry) => if entry.offset != parsed.offsets[oi] {
+                return Option.Some("object offset does not match pack index")
+            },
+            .None => return Option.Some("object missing from pack index"),
+        }
+        oi = oi + 1u64
+    }
+    Option.None
+}
+
+pub fn midx_objects(git_dir: str) -> Vec<MidxObject> needs { std.sys.Fs } {
+    let result: Vec<MidxObject> = []
+    match midx_parse(git_dir) {
+        .Some(p) => {
+            let i = 0u64
+            while i < p.object_count {
+                result.push(MidxObject { oid: p.oids[i].clone(), pack_id: p.pack_ids[i], offset: p.offsets[i] })
+                i = i + 1u64
+            }
+        },
+        .None => (),
+    }
+    result
+}
+
+pub fn midx_expire(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let removed: Vec<str> = []
+    let packs = try { midx_load_packs(git_dir.clone())? } catch { _ => return removed }
+    if packs.len() < 2u64 { return removed }
+    let counts: Vec<u64> = []
+    let bi = 0u64
+    while bi < packs.len() { counts.push(0u64); bi = bi + 1u64 }
+    let owner: Vec<(str, u64, u64)> = []
+    let all_oids: Vec<str> = []
+    let ai = 0u64
+    while ai < packs.len() {
+        for e in packs[ai].index.entries.clone() { all_oids.push(e.oid.clone()) }
+        ai = ai + 1u64
+    }
+    for oid in all_oids.clone() {
+        let mut_first = 0u64
+        let mut_total = 0u64
+        let ai2 = 0u64
+        while ai2 < packs.len() {
+            if pack_index_find(packs[ai2].index.clone(), oid.clone()).is_some() {
+                if mut_total == 0u64 { mut_first = ai2 }
+                mut_total = mut_total + 1u64
+            }
+            ai2 = ai2 + 1u64
+        }
+        if mut_total > 1u64 {
+            counts[mut_first] = counts[mut_first] + 1u64
+        }
+    }
+    let unique_in_pack: Vec<bool> = []
+    let ui = 0u64
+    while ui < packs.len() { unique_in_pack.push(false); ui = ui + 1u64 }
+    let ai3 = 0u64
+    while ai3 < packs.len() {
+        for e in packs[ai3].index.entries.clone() {
+            let mut_total = 0u64
+            let aj = 0u64
+            while aj < packs.len() {
+                if pack_index_find(packs[aj].index.clone(), e.oid.clone()).is_some() { mut_total = mut_total + 1u64 }
+                aj = aj + 1u64
+            }
+            if mut_total <= 1u64 { unique_in_pack[ai3] = true }
+        }
+        ai3 = ai3 + 1u64
+    }
+    let pack_dir = std.path.join(std.path.join(git_dir.clone(), "objects"), "pack")
+    let pi = 0u64
+    while pi < packs.len() {
+        let p = packs[pi].clone()
+        if unique_in_pack[pi] { pi = pi + 1u64; continue }
+        let keep = "${pack_dir}/${p.idx_path[0..0]}"
+        let _ = keep
+        let stem = if p.name.ends_with(".idx") { p.name[0..p.name.len() - 4u64].clone() } else { p.name.clone() }
+        let keep_path = "${pack_dir}/${stem}.keep"
+        let has_keep = try { std.sys.Fs.exists(keep_path)? } catch { _ => false }
+        if has_keep { pi = pi + 1u64; continue }
+        let exts = [".pack", ".idx", ".rev", ".bitmap"]
+        for ext in exts {
+            let path = "${pack_dir}/${stem}${ext}"
+            let _ = try { std.sys.Fs.remove(path)?; true } catch { _ => false }
+        }
+        removed.push(stem.clone())
+        pi = pi + 1u64
+    }
+    if removed.len() > 0u64 {
+        let _ = try { midx_write(git_dir)?; true } catch { _ => false }
+    }
+    removed
+}

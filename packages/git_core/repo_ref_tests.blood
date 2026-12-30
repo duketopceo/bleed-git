@@ -103,7 +103,7 @@ test "refnames accept normal refs and reject stock invalid patterns" {
 
 test "init repository layout and discovery work for normal bare and shared" {
     provide { std.sys.MemFs } {
-        let normal = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let normal = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true, object_format: "sha1", ref_format: "files" })?
         assert normal.git_dir == "/repo/.git"
         assert !normal.reinitialized
         assert std.sys.Fs.read_text("/repo/.git/HEAD")? == "ref: refs/heads/main\n"
@@ -128,16 +128,16 @@ test "init repository layout and discovery work for normal bare and shared" {
             .None => assert false,
         }
 
-        let bare = init_repository(InitRequest { work_dir: "/bare.git", bare: true, branch: "trunk", shared: 0i64, quiet: true })?
+        let bare = init_repository(InitRequest { work_dir: "/bare.git", bare: true, branch: "trunk", shared: 0i64, quiet: true, object_format: "sha1", ref_format: "files" })?
         assert bare.git_dir == "/bare.git"
         assert std.sys.Fs.read_text("/bare.git/HEAD")? == "ref: refs/heads/trunk\n"
         assert std.sys.Fs.read_text("/bare.git/config")?.contains("bare = true")
 
-        let shared = init_repository(InitRequest { work_dir: "/shared", bare: false, branch: "main", shared: 1i64, quiet: true })?
+        let shared = init_repository(InitRequest { work_dir: "/shared", bare: false, branch: "main", shared: 1i64, quiet: true, object_format: "sha1", ref_format: "files" })?
         assert shared.shared
         assert std.sys.Fs.read_text("/shared/.git/config")?.contains("sharedrepository = 1")
 
-        let again = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let again = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true, object_format: "sha1", ref_format: "files" })?
         assert again.reinitialized
         assert std.sys.Fs.read_text("/repo/.git/HEAD")? == "ref: refs/heads/main\n"
     }
@@ -174,7 +174,7 @@ test "packed refs reject malformed peeled and ref lines" {
 
 test "loose and symbolic refs update resolve list and write reflogs" {
     provide { std.sys.MemFs } {
-        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true, object_format: "sha1", ref_format: "files" })?
         let git_dir = "/repo/.git"
         let oid = write(git_dir, "blob", b"hello\n")?
         let first_logs = repo_test_vec(["refs/heads/main"])
@@ -218,7 +218,7 @@ test "loose and symbolic refs update resolve list and write reflogs" {
 
 test "deleting ref removes its reflog and appends zero to related logs" {
     provide { std.sys.MemFs } {
-        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true })?
+        let _ = init_repository(InitRequest { work_dir: "/repo", bare: false, branch: "main", shared: 0i64, quiet: true, object_format: "sha1", ref_format: "files" })?
         let git_dir = "/repo/.git"
         let oid = write(git_dir, "blob", b"hello\n")?
         let logs = repo_test_vec(["refs/heads/main", "refs/heads/alias", "HEAD"])

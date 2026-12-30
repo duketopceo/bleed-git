@@ -32,6 +32,10 @@ fn bundle_parse(raw: [u8]) -> Option<BundleHeader> {
     while i < lines.len() {
         let line = lines[i].trim()
         if line.len() == 0u64 { i = i + 1u64; continue }
+        if line.starts_with("@") {
+            i = i + 1u64
+            continue
+        }
         if line.starts_with("-") {
             let rest = line[1..line.len()].clone()
             let parts = std.text.split(rest, " ")
@@ -121,17 +125,31 @@ pub fn run_bundle(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, st
         return 129
     }
     if opts.command_args.len() < 2u64 { write_stderr("error: missing bundle file\n"); return 129 }
-    let file = opts.command_args[1].clone()
+    let file = ""
+    let have_file = false
     let all = false
+    let bundle_version = 2u64
     let tips: Vec<str> = []
     let excludes: Vec<str> = []
     let refs_out: Vec<str> = []
     let oids_out: Vec<str> = []
-    let ai = 2u64
+    let ai = 1u64
     while ai < opts.command_args.len() {
         let arg = opts.command_args[ai].clone()
         if arg == "--all" {
             all = true
+        } else if arg == "--version=3" || arg == "--version" && ai + 1u64 < opts.command_args.len() && opts.command_args[ai + 1u64] == "3" {
+            bundle_version = 3u64
+            if arg == "--version" { ai = ai + 1u64 }
+        } else if arg.starts_with("--version=") {
+            let v = arg[10..arg.len()].clone()
+            if v == "2" { bundle_version = 2u64 }
+            else if v == "3" { bundle_version = 3u64 }
+            else { write_stderr("fatal: unsupported bundle version '${v}'\n"); return 128 }
+        } else if arg == "-q" || arg == "--quiet" || arg == "--progress" {
+        } else if !have_file && !arg.starts_with("^") && !arg.starts_with("-") {
+            file = arg.clone()
+            have_file = true
         } else if arg.starts_with("^") {
             match git_core.parse_revision(git_dir.clone(), arg[1..arg.len()].clone()) {
                 .Some(oid) => excludes.push(oid.clone()),
@@ -151,6 +169,10 @@ pub fn run_bundle(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, st
         }
         ai = ai + 1u64
     }
+    if !have_file {
+        write_stderr("error: missing bundle file\n")
+        return 129
+    }
     if all {
         let refs = try { git_core.list_refs(git_dir.clone())? } catch { _ => [] }
         for entry in refs.clone() {
@@ -163,7 +185,10 @@ pub fn run_bundle(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, st
     }
     let pack_opt = bundle_pack_bytes(git_dir.clone(), tips, excludes)
     let pack = match pack_opt { .Some(p) => p, .None => { write_stderr("fatal: could not create pack\n"); return 128 } }
-    let header = "# v2 git bundle\n"
+    let header = if bundle_version == 3u64 {
+        let fmt = if git_core.repo_object_len(git_dir.clone()) == 32u64 { "sha256" } else { "sha1" }
+        "# v3 git bundle\n@object-format=${fmt}\n"
+    } else { "# v2 git bundle\n" }
     let seen: Set<str> = Set.new<str>()
     let i = 0u64
     while i < refs_out.len() {

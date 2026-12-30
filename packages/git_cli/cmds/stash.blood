@@ -356,7 +356,7 @@ fn stash_apply(opts: GlobalOptions, git_dir: str, work_tree: str, parsed: StashO
                     final_entries.push(entry.clone())
                 }
             }
-            let sorted = git_core.sort_index_entries(mut final_entries)
+            let sorted = git_core.sort_index_entries(final_entries)
             final_entries = sorted
         }
     } else {

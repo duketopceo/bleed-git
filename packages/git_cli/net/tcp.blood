@@ -332,7 +332,11 @@ pub fn v2_ls_refs(mut io: PktIo, prefixes: Vec<str>, symrefs: bool, peel: bool, 
 }
 
 pub fn v2_send_fetch_request(mut io: PktIo, wants: Vec<str>, haves: Vec<str>, ofs_delta: bool, no_progress: bool) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
-    let request = git_core.fetch_request_v2(wants, haves, true, ofs_delta, no_progress)
+    v2_send_fetch_request_filter(mut io, wants, haves, ofs_delta, no_progress, "")?
+}
+
+pub fn v2_send_fetch_request_filter(mut io: PktIo, wants: Vec<str>, haves: Vec<str>, ofs_delta: bool, no_progress: bool, filter: str) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+    let request = git_core.fetch_request_v2_filter(wants, haves, true, ofs_delta, no_progress, filter)
     pktio_write_bytes(mut io, request)?
 }
 

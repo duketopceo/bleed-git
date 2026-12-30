@@ -1,11 +1,11 @@
 namespace git_cli
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Process } {
     let cwd = std.path.resolve(".") ?? "."
     run_in(args, cwd)
 }
 
-pub fn run_parallel(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Threads } {
+pub fn run_parallel(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Threads, std.sys.Process } {
     let cwd = std.path.resolve(".") ?? "."
     let parsed = try { parse_global(args, cwd)? } catch { err => {
         report_error(err)
@@ -18,11 +18,14 @@ pub fn run_parallel(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std
                 return match fast { .Some(code) => code, .None => 1u8 }
             }
         }
+        if parsed.command == Option.Some("clone") {
+            return run_clone_parallel(parsed)
+        }
     }
     dispatch(parsed)
 }
 
-pub fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+pub fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Process } {
     let parsed = try { parse_global(args, initial_cwd)? } catch { err => {
         report_error(err)
         return exit_code(err)
@@ -30,10 +33,13 @@ pub fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sy
     dispatch(parsed)
 }
 
-pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Process } {
     if opts.is_help_requested {
         if !opts.command_args.is_empty() {
-            return report_not_implemented_arg("help", opts.command_args[0])
+            if opts.command_args[0].starts_with("-") {
+                return report_not_implemented_arg("help", opts.command_args[0])
+            }
+            return run_help(opts)
         }
         write_stdout(full_help())
         return EXIT_OK
@@ -189,6 +195,15 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "commit-graph" {
         return run_commit_graph(opts)
     }
+    if name == "maintenance" {
+        return run_maintenance(opts)
+    }
+    if name == "backfill" {
+        return run_backfill(opts)
+    }
+    if name == "multi-pack-index" {
+        return run_multi_pack_index(opts)
+    }
     if name == "fmt-merge-msg" {
         return run_fmt_merge_msg(opts)
     }
@@ -260,6 +275,36 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     }
     if name == "credential-store" {
         return run_credential_store(opts)
+    }
+    if name == "worktree" {
+        return run_worktree(opts)
+    }
+    if name == "hook" { return run_hook(opts) }
+    if name == "fsmonitor--daemon" { return run_fsmonitor_daemon(opts) }
+    if name == "credential" || name == "credential-cache" || name == "credential-cache--daemon" { return run_credential(opts) }
+    if name == "for-each-repo" { return run_for_each_repo(opts) }
+    if name == "help" { return run_help(opts) }
+    if name == "notes" { return run_notes(opts) }
+    if name == "bisect" { return run_bisect(opts) }
+    if name == "diagnose" { return run_diagnose(opts) }
+    if name == "bugreport" { return run_bugreport(opts) }
+    if name == "rerere" { return run_rerere(opts) }
+    if name == "range-diff" { return run_range_diff(opts) }
+    if name == "history" { return run_log(opts) }
+    if name == "pickaxe" { return run_log(opts) }
+    if name == "format-rev" { return run_rev_parse(opts) }
+    if name == "difftool" { return run_difftool(opts) }
+    if name == "last-modified" { return run_last_modified(opts) }
+    if name == "merge-index" { return run_merge_index(opts) }
+    if name == "replay" { return run_replay_history(opts) }
+    if name == "fast-export" { return run_fast_export(opts) }
+    if name == "fast-import" { return run_fast_import(opts) }
+    if name == "upload-archive--writer" { return run_upload_archive(opts) }
+    if name == "sparse-checkout" {
+        return run_sparse_checkout(opts)
+    }
+    if name == "submodule" || name == "submodule--helper" {
+        return run_submodule(opts)
     }
     if name == "archive" {
         return run_archive(opts)
@@ -434,6 +479,7 @@ pub fn is_known_command(name: str) -> bool {
         "column",
         "commit",
         "commit-graph",
+        "multi-pack-index",
         "commit-tree",
         "config",
         "count-objects",

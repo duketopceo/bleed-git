@@ -1,0 +1,393 @@
+namespace git_cli
+
+struct WtAddOpts {
+    force: bool,
+    detach: bool,
+    lock: bool,
+    quiet: bool,
+    branch: Option<str>,
+    path: str,
+    commitish: Option<str>,
+}
+
+fn wt_usage() -> str {
+    "usage: git worktree add [-f] [--detach] [--checkout] [--lock] [-b <new-branch>] <path> [<commit-ish>]\n   or: git worktree list [--porcelain]\n   or: git worktree remove [-f] <worktree>\n   or: git worktree prune [-n] [-v] [--expire <expire>]\n   or: git worktree lock [--reason <string>] <worktree>\n   or: git worktree unlock <worktree>\n   or: git worktree move <worktree> <new-path>\n   or: git worktree repair [<path>...]\n"
+}
+
+fn wt_abs(opts: GlobalOptions, path: str) -> str {
+    if std.path.is_abs(path.clone()) { path.clone() } else { std.path.join(opts.cwd.clone(), path.clone()) }
+}
+
+fn wt_parse_add(args: Vec<str>) -> WtAddOpts fails { CliError } {
+    let force = false
+    let detach = false
+    let lock = false
+    let quiet = false
+    let branch: Option<str> = Option.None
+    let positionals: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "-f" || arg == "--force" || arg == "--force-checkout" || arg == "--no-checkout" || arg == "--checkout" { force = force || arg == "-f" || arg == "--force" }
+        else if arg == "--detach" { detach = true }
+        else if arg == "--lock" { lock = true }
+        else if arg == "-q" || arg == "--quiet" { quiet = true }
+        else if arg == "-b" || arg == "-B" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: option `$arg' requires a value\n") }
+            branch = Option.Some(args[i].clone())
+        } else if arg.starts_with("-b") {
+            branch = Option.Some(arg[2..arg.len()].clone())
+        } else if arg.starts_with("-B") {
+            branch = Option.Some(arg[2..arg.len()].clone())
+        } else if arg == "-h" || arg == "--help" { fail .CommandUsage(wt_usage())
+        } else if arg.starts_with("-") { fail .CommandUsage("error: unknown option `$arg'\n${wt_usage()}")
+        } else { positionals.push(arg.clone()) }
+        i = i + 1u64
+    }
+    if positionals.len() == 0u64 { fail .CommandUsage(wt_usage()) }
+    let commitish: Option<str> = if positionals.len() >= 2u64 { Option.Some(positionals[1].clone()) } else { Option.None }
+    WtAddOpts { force: force, detach: detach, lock: lock, quiet: quiet, branch: branch, path: positionals[0].clone(), commitish: commitish }
+}
+
+fn wt_basename(path: str) -> str {
+    let trimmed = path.clone()
+    while trimmed.len() > 1u64 && trimmed.ends_with("/") {
+        trimmed = trimmed[0..trimmed.len() - 1u64].clone()
+    }
+    std.path.file_name(trimmed.clone()) ?? "worktree"
+}
+
+fn wt_unique_id(common: str, base: str) -> str needs { std.sys.Fs } {
+    let admin = git_core.worktree_admin_dir(common.clone(), base.clone())
+    let exists = try { std.sys.Fs.exists(admin)? } catch { _ => false }
+    if !exists { return base.clone() }
+    let n = 1u64
+    while n < 1000u64 {
+        let cand = "${base}${n}"
+        let p = git_core.worktree_admin_dir(common.clone(), cand.clone())
+        let ex = try { std.sys.Fs.exists(p)? } catch { _ => false }
+        if !ex { return cand }
+        n = n + 1u64
+    }
+    base.clone()
+}
+
+fn wt_branch_checked_out(common: str, main_path: str, branch: str) -> bool needs { std.sys.Fs } {
+    let main_head: Option<str> = try { git_core.read_symbolic_ref(common.clone(), "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    match main_head { .Some(v) => if v == branch { return true }, .None => () }
+    let _ = main_path
+    for info in git_core.worktree_list_infos(common.clone()) {
+        match info.branch { .Some(v) => if v == branch { return true }, .None => () }
+    }
+    false
+}
+
+fn wt_dir_nonempty(path: str) -> bool needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(path)? } catch { _ => [] }
+    entries.len() > 0u64
+}
+
+fn wt_ident(opts: GlobalOptions) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    git_core.format_signature(resolve_identity(opts, Option.None, "committer"))
+}
+
+fn wt_add(opts: GlobalOptions, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let parsed = try { wt_parse_add(args)? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    let wt_path = wt_abs(opts.clone(), parsed.path.clone())
+    let exists = try { std.sys.Fs.exists(wt_path.clone())? } catch { _ => false }
+    if exists {
+        if wt_dir_nonempty(wt_path.clone()) {
+            write_stderr("fatal: '${wt_path}' already exists\n")
+            return 128
+        }
+    } else {
+        let _ = try { std.sys.Fs.make_dir_all(wt_path.clone())?; true } catch { _ => false }
+    }
+    let resolved_wt = try { std.sys.Fs.resolve(wt_path.clone())? } catch { _ => wt_path.clone() }
+    let main_path = git_core.worktree_main_path(common.clone(), false)
+    let explicit_commit = match parsed.commitish.clone() { .Some(v) => true, .None => false }
+    let target_oid: str = match parsed.commitish.clone() {
+        .Some(raw) => match git_core.resolve_revision(repo.git_dir.clone(), raw.clone()) {
+            .Some(oid) => match git_core.peel_to_commit(repo.git_dir.clone(), oid) { .Some(c) => c, .None => { write_stderr("fatal: invalid reference: ${raw}\n"); return 128 } },
+            .None => { write_stderr("fatal: invalid reference: ${raw}\n"); return 128 }
+        },
+        .None => match git_core.resolve_revision(repo.git_dir.clone(), "HEAD") {
+            .Some(oid) => oid,
+            .None => { write_stderr("fatal: invalid HEAD\n"); return 128 }
+        },
+    }
+    let branch_name: Option<str> = match parsed.branch.clone() {
+        .Some(b) => Option.Some(b.clone()),
+        .None => if parsed.detach || explicit_commit { Option.None } else { Option.Some(wt_basename(resolved_wt.clone())) },
+    }
+    match branch_name.clone() {
+        .Some(b) => {
+            let refname = if b.starts_with("refs/") { b.clone() } else { "refs/heads/${b}" }
+            if wt_branch_checked_out(common.clone(), main_path.clone(), refname.clone()) {
+                write_stderr("fatal: '${b}' is already checked out\n")
+                return 128
+            }
+            let already: Option<str> = try { git_core.resolve_ref(common.clone(), refname.clone())? } catch { git_core.GitError.Message(_) => Option.None }
+            match already { .Some(_) => { write_stderr("fatal: a branch named '${b}' already exists\n"); return 128 }, .None => () }
+            let ident = wt_ident(opts.clone())
+            try { git_core.update_ref(common.clone(), git_core.RefUpdate { name: refname.clone(), new_oid: Option.Some(target_oid.clone()), old_oid: Option.None, no_deref: false, message: "branch: Created from HEAD", ident: ident, log_refs: [] })? } catch { git_core.RefUpdateError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 }, git_core.RefUpdateError.Locked(a, b, c) => { let _ = a; let _ = b; let _ = c; write_stderr("fatal: could not lock branch\n"); return 128 } }
+        }
+        .None => (),
+    }
+    let id = wt_unique_id(common.clone(), wt_basename(resolved_wt.clone()))
+    let head_branch: Option<str> = match branch_name.clone() {
+        .Some(b) => Option.Some(if b.starts_with("refs/") { b.clone() } else { "refs/heads/${b}" }),
+        .None => Option.None,
+    }
+    let admin = try {
+        git_core.worktree_admin_prepare(common.clone(), id.clone(), resolved_wt.clone(), Option.Some(target_oid.clone()), head_branch.clone())?
+    } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    try { std.sys.Fs.write(std.path.join(resolved_wt.clone(), ".git"), std.bytes.of_str("gitdir: ${admin}\n"))? } catch { _ => { write_stderr("fatal: could not write .git file\n"); return 128 } }
+    let tree_oid = match git_core.peel_to_tree_oid(repo.git_dir.clone(), target_oid.clone()) {
+        .Some(t) => t,
+        .None => { write_stderr("fatal: could not read tree\n"); return 128 }
+    }
+    let entries = try {
+        git_core.checkout_apply_tree_fresh(admin.clone(), resolved_wt.clone(), tree_oid)?
+    } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    try { git_core.write_index(admin.clone(), git_core.Index { version: 2u32, entries: entries })? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    if parsed.lock {
+        try { std.sys.Fs.write(std.path.join(admin.clone(), "locked"), std.bytes.of_str(""))? } catch { _ => () }
+    }
+    if !parsed.quiet {
+        let prep = match head_branch.clone() { .Some(r) => "new branch '${r[11..r.len()]}'", .None => "detached HEAD" }
+        write_stdout("Preparing worktree (${prep})\n")
+        write_stdout("HEAD is now at ${target_oid[0..7]}\n")
+    }
+    0u8
+}
+
+fn wt_main_info(common: str, bare: bool) -> git_core.WorktreeInfo needs { std.sys.Fs } {
+    let path = git_core.worktree_main_path(common.clone(), bare)
+    let head_oid: Option<str> = try { git_core.resolve_ref(common.clone(), "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let branch: Option<str> = try { git_core.read_symbolic_ref(common.clone(), "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let locked = try { std.sys.Fs.exists(std.path.join(common.clone(), "locked"))? } catch { _ => false }
+    git_core.WorktreeInfo { id: "main", path: path, admin_dir: common.clone(), head_oid: head_oid, branch: branch, locked: locked, lock_reason: "", prunable: false }
+}
+
+fn wt_print_info(info: git_core.WorktreeInfo, porcelain: bool, bare: bool) needs { std.sys.Stdio } {
+    if porcelain {
+        write_stdout("worktree ${info.path}\n")
+        if bare { write_stdout("bare\n") }
+        match info.head_oid { .Some(oid) => write_stdout("HEAD ${oid}\n"), .None => write_stdout("HEAD 0000000000000000000000000000000000000000\n") }
+        match info.branch { .Some(b) => write_stdout("branch ${b}\n"), .None => write_stdout("detached\n") }
+        if info.locked {
+            let lr = if info.lock_reason.len() > 0u64 { " ${info.lock_reason}" } else { "" }
+            write_stdout("locked${lr}\n")
+        }
+        if info.prunable { write_stdout("prunable gitdir file points to non-existent location\n") }
+        write_stdout("\n")
+    } else {
+        let head = match info.head_oid { .Some(oid) => "${oid[0..7]}", .None => "(bare)" }
+        let extra = match info.branch {
+            .Some(b) => if b.starts_with("refs/heads/") { "[${b[11..b.len()]}]" } else { "[${b}]" },
+            .None => "(detached HEAD)",
+        }
+        let lock = if info.locked { " locked" } else { "" }
+        let prune = if info.prunable { " prunable" } else { "" }
+        write_stdout("${info.path}  ${head} ${extra}${lock}${prune}\n")
+    }
+}
+
+fn wt_list(opts: GlobalOptions, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let porcelain = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--porcelain" || arg == "-z" { porcelain = true }
+        else if arg == "-v" || arg == "--verbose" { () }
+        else if arg == "-h" || arg == "--help" { write_stdout(wt_usage()); return 0 }
+        else { write_stderr("error: unknown option `$arg'\n"); return 129 }
+        i = i + 1u64
+    }
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    let main = wt_main_info(common.clone(), false)
+    wt_print_info(main, porcelain, false)
+    for info in git_core.worktree_list_infos(common.clone()) {
+        wt_print_info(info, porcelain, false)
+    }
+    0u8
+}
+
+fn wt_remove(opts: GlobalOptions, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let force = false
+    let force2 = false
+    let target = ""
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "-f" || arg == "--force" { if force { force2 = true } else { force = true } }
+        else if arg == "-h" || arg == "--help" { write_stdout(wt_usage()); return 0 }
+        else if arg.starts_with("-") { write_stderr("error: unknown option `$arg'\n"); return 129 }
+        else if target.len() == 0u64 { target = arg.clone() }
+        else { write_stderr("fatal: too many arguments\n"); return 128 }
+        i = i + 1u64
+    }
+    if target.len() == 0u64 { write_stderr("fatal: 'git worktree remove' requires <worktree>\n"); return 128 }
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    let abs = wt_abs(opts.clone(), target.clone())
+    let resolved = try { std.sys.Fs.resolve(abs.clone())? } catch { _ => abs.clone() }
+    let info_opt = git_core.worktree_find_by_path(common.clone(), resolved.clone())
+    let info = match info_opt {
+        .Some(v) => v,
+        .None => { write_stderr("fatal: '${target}' is not a working tree\n"); return 128 }
+    }
+    if info.id == "main" { write_stderr("fatal: '${target}' is a main working tree\n"); return 128 }
+    if info.locked && !force2 { write_stderr("fatal: cannot remove a locked working tree, lock reason: ${info.lock_reason}\n"); return 128 }
+    if !force {
+        let st_opt: Option<git_core.StatusResult> = try { Option.Some(git_core.compute_status(info.admin_dir.clone(), info.path.clone(), git_core.StatusOptions { untracked_mode: 1u8, show_ignored: false, pathspec: [] })?) } catch { _ => Option.None }
+        match st_opt { .Some(st) => if !st.entries.is_empty() {
+            write_stderr("fatal: '${target}' contains modified or untracked files, use --force to delete it\n")
+            return 128
+        }, .None => () }
+    }
+    let _ = git_core.worktree_remove_tree(info.path.clone())
+    let _ = git_core.worktree_remove_admin(info.admin_dir.clone())
+    0u8
+}
+
+fn wt_prune(opts: GlobalOptions, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let verbose = false
+    let dry = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "-v" || arg == "--verbose" { verbose = true }
+        else if arg == "-n" || arg == "--dry-run" { dry = true }
+        else if arg == "--expire" { i = i + 1u64; if i >= args.len() { write_stderr("error: option `expire' requires a value\n"); return 129 } }
+        else if arg.starts_with("--expire=") { () }
+        else if arg == "-h" || arg == "--help" { write_stdout(wt_usage()); return 0 }
+        else { write_stderr("error: unknown option `$arg'\n"); return 129 }
+        i = i + 1u64
+    }
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    for info in git_core.worktree_list_infos(common.clone()) {
+        if !info.prunable { continue }
+        if !dry { let _ = git_core.worktree_remove_admin(info.admin_dir.clone()) }
+        if verbose { write_stdout("Removing worktrees/${info.id}: gitdir file points to non-existent location\n") }
+    }
+    0u8
+}
+
+fn wt_lock_unlock(opts: GlobalOptions, args: Vec<str>, lock: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let reason = ""
+    let target = ""
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if lock && arg == "--reason" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `reason' requires a value\n"); return 129 }
+            reason = args[i].clone()
+        } else if lock && arg.starts_with("--reason=") { reason = arg[9..arg.len()].clone() }
+        else if arg == "-h" || arg == "--help" { write_stdout(wt_usage()); return 0 }
+        else if arg.starts_with("-") { write_stderr("error: unknown option `$arg'\n"); return 129 }
+        else if target.len() == 0u64 { target = arg.clone() }
+        else { if lock && reason.len() == 0u64 { reason = arg.clone() } else { write_stderr("fatal: too many arguments\n"); return 128 } }
+        i = i + 1u64
+    }
+    if target.len() == 0u64 {
+        let action = if lock { "lock" } else { "unlock" }
+        write_stderr("fatal: 'git worktree ${action}' requires <worktree>\n")
+        return 128
+    }
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    let abs = wt_abs(opts.clone(), target.clone())
+    let info_opt = git_core.worktree_find_by_path(common.clone(), abs.clone())
+    let info = match info_opt { .Some(v) => v, .None => { write_stderr("fatal: '${target}' is not a working tree\n"); return 128 } }
+    if info.id == "main" { write_stderr("fatal: '${target}' is a main working tree\n"); return 128 }
+    let lf = std.path.join(info.admin_dir.clone(), "locked")
+    if lock {
+        if info.locked { write_stderr("fatal: '${target}' is already locked\n"); return 128 }
+        try { std.sys.Fs.write(lf, std.bytes.of_str("${reason}\n"))? } catch { _ => { write_stderr("fatal: could not lock worktree\n"); return 128 } }
+    } else {
+        if !info.locked { write_stderr("fatal: '${target}' is not locked\n"); return 128 }
+        try { std.sys.Fs.remove(lf)? } catch { _ => { write_stderr("fatal: could not unlock worktree\n"); return 128 } }
+    }
+    0u8
+}
+
+fn wt_move(opts: GlobalOptions, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let positionals: Vec<str> = []
+    for arg in args {
+        if arg == "-h" || arg == "--help" { write_stdout(wt_usage()); return 0 }
+        if arg.starts_with("-") { write_stderr("error: unknown option `$arg'\n"); return 129 }
+        positionals.push(arg.clone())
+    }
+    if positionals.len() != 2u64 { write_stderr("fatal: 'git worktree move' requires <worktree> <new-path>\n"); return 128 }
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    let old_abs = wt_abs(opts.clone(), positionals[0].clone())
+    let new_abs = wt_abs(opts.clone(), positionals[1].clone())
+    let info = match git_core.worktree_find_by_path(common.clone(), old_abs.clone()) { .Some(v) => v, .None => { write_stderr("fatal: '${positionals[0]}' is not a working tree\n"); return 128 } }
+    if info.id == "main" { write_stderr("fatal: '${positionals[0]}' is a main working tree\n"); return 128 }
+    let exists = try { std.sys.Fs.exists(new_abs.clone())? } catch { _ => false }
+    if exists { write_stderr("fatal: '${new_abs}' already exists\n"); return 128 }
+    try { std.sys.Fs.rename(info.path.clone(), new_abs.clone())? } catch { _ => { write_stderr("fatal: could not move worktree\n"); return 128 } }
+    let resolved_new = try { std.sys.Fs.resolve(new_abs.clone())? } catch { _ => new_abs.clone() }
+    let new_dotgit = std.path.join(resolved_new.clone(), ".git")
+    try { std.sys.Fs.write(std.path.join(info.admin_dir.clone(), "gitdir"), std.bytes.of_str("${new_dotgit}\n"))? } catch { _ => () }
+    try { std.sys.Fs.write(std.path.join(resolved_new.clone(), ".git"), std.bytes.of_str("gitdir: ${info.admin_dir}\n"))? } catch { _ => () }
+    0u8
+}
+
+fn wt_repair(opts: GlobalOptions, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    for arg in args.clone() {
+        if arg == "-h" || arg == "--help" { write_stdout(wt_usage()); return 0 }
+        if arg.starts_with("-") { write_stderr("error: unknown option `$arg'\n"); return 129 }
+    }
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let common = git_core.worktree_common_dir(repo.git_dir.clone())
+    for info in git_core.worktree_list_infos(common.clone()) {
+        if info.path.len() == 0u64 { continue }
+        let exists = try { std.sys.Fs.exists(info.path.clone())? } catch { _ => false }
+        if !exists { continue }
+        if args.len() > 0u64 {
+            let match_path = false
+            for arg in args.clone() {
+                let abs = wt_abs(opts.clone(), arg.clone())
+                let res = try { std.sys.Fs.resolve(abs.clone())? } catch { _ => abs.clone() }
+                if res == info.path { match_path = true }
+            }
+            if !match_path { continue }
+        }
+        let dotgit = std.path.join(info.path.clone(), ".git")
+        let text = try { std.sys.Fs.read_text(dotgit.clone())? } catch { _ => "" }
+        if !text.trim().starts_with("gitdir:") { continue }
+        try { std.sys.Fs.write(dotgit.clone(), std.bytes.of_str("gitdir: ${info.admin_dir}\n"))? } catch { _ => () }
+        let new_target = std.path.join(info.path.clone(), ".git")
+        try { std.sys.Fs.write(std.path.join(info.admin_dir.clone(), "gitdir"), std.bytes.of_str("${new_target}\n"))? } catch { _ => () }
+    }
+    0u8
+}
+
+pub fn run_worktree(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = opts.command_args.clone()
+    if args.is_empty() { write_stderr(wt_usage()); return 129 }
+    let sub = args[0].clone()
+    let rest: Vec<str> = []
+    let i = 1u64
+    while i < args.len() { rest.push(args[i].clone()); i = i + 1u64 }
+    if sub == "add" { return wt_add(opts, rest) }
+    if sub == "list" { return wt_list(opts, rest) }
+    if sub == "remove" { return wt_remove(opts, rest) }
+    if sub == "prune" { return wt_prune(opts, rest) }
+    if sub == "lock" { return wt_lock_unlock(opts, rest, true) }
+    if sub == "unlock" { return wt_lock_unlock(opts, rest, false) }
+    if sub == "move" { return wt_move(opts, rest) }
+    if sub == "repair" { return wt_repair(opts, rest) }
+    write_stderr("error: unknown subcommand '${sub}'\n${wt_usage()}")
+    129
+}

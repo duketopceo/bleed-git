@@ -1,4 +1,4 @@
 Workspace {
-    members: ["packages/git_core", "packages/git_cli"]
+    members: ["packages/git_core", "packages/git_ext", "packages/git_cli"]
     toolchain: "0.0.23"
 }

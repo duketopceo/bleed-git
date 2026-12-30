@@ -8,12 +8,12 @@ priv fn transport_args(items: [str]) -> Vec<str> {
     out
 }
 
-priv fn transport_clear() needs { std.sys.Stdio.CaptureControl, std.sys.Net } {
+priv fn transport_clear() needs { std.sys.Process, std.sys.Stdio.CaptureControl, std.sys.Net } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
 }
 
-priv fn transport_env() needs { std.sys.Env.TestControl, std.sys.Net } {
+priv fn transport_env() needs { std.sys.Process, std.sys.Env.TestControl, std.sys.Net } {
     std.sys.Env.Test.set("HOME", "/home/tester")
     std.sys.Env.Test.set("USER", "tester")
     std.sys.Env.Test.set("GIT_CONFIG_NOSYSTEM", "1")
@@ -26,7 +26,7 @@ priv fn transport_env() needs { std.sys.Env.TestControl, std.sys.Net } {
 }
 
 test "update-server-info lists peeled annotated tags and empty pack list" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         transport_env()
         transport_clear()
         assert run_in(transport_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
@@ -51,7 +51,7 @@ test "update-server-info lists peeled annotated tags and empty pack list" {
 }
 
 test "url-parse command prints normalized components" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
         transport_env()
         transport_clear()
         assert run_in(transport_args(["url-parse", "-c", "path", "git@example.com:repo.git"]), "/work") == 0

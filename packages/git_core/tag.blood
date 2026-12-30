@@ -26,8 +26,8 @@ pub fn parse_tag(data: [u8]) -> Option<Tag> fails { GitError } {
     let tagger: Option<Signature> = Option.None
     let saw_object = false
     for line in headers {
-        if line.starts_with("object ") && line.len() >= 47u64 {
-            object = line[7..47].clone()
+        if line.starts_with("object ") && is_hex_oid(line[7..line.len()].trim()) {
+            object = line[7..line.len()].trim().clone()
             saw_object = true
         } else if line.starts_with("type ") {
             kind = line[5..line.len()].clone()

@@ -45,15 +45,18 @@ pub fn fill_entry_stat(entry: IndexEntry, st: std.sys.Stat, mode: u32) -> IndexE
         file_size: st.len.to_u32(),
         oid: entry.oid.clone(),
         flags: entry.flags,
+        ext_flags: entry.ext_flags,
         name: entry.name.clone(),
     }
 }
 
 pub fn entry_stat_matches(entry: IndexEntry, st: std.sys.Stat, mode: u32) -> bool {
-    entry.ctime_sec == timestamp_sec(st.changed)
-        && entry.ctime_nsec == timestamp_nsec(st.changed)
-        && entry.mtime_sec == timestamp_sec(st.modified)
-        && entry.mtime_nsec == timestamp_nsec(st.modified)
+    let ctime_ns = entry.ctime_sec.to_i64() * 1_000_000_000i64 + entry.ctime_nsec.to_i64()
+    let mtime_ns = entry.mtime_sec.to_i64() * 1_000_000_000i64 + entry.mtime_nsec.to_i64()
+    let changed_ns = if st.changed.ns <= 0i64 { 0i64 } else { st.changed.ns }
+    let modified_ns = if st.modified.ns <= 0i64 { 0i64 } else { st.modified.ns }
+    ctime_ns == changed_ns
+        && mtime_ns == modified_ns
         && entry.dev == st.dev.to_u32()
         && entry.ino == st.inode.to_u32()
         && entry.mode == mode

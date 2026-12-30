@@ -1,6 +1,6 @@
 namespace git_core
 
-pub fn worktree_blob_oid(work_tree: str, rel_path: str) -> Option<str> needs { std.sys.Fs } {
+pub fn worktree_blob_oid(work_tree: str, rel_path: str, oid_len: u64) -> Option<str> needs { std.sys.Fs } {
     let abs = std.path.join(work_tree, rel_path)
     let st = try {
         std.sys.Fs.lstat(abs)?
@@ -23,7 +23,7 @@ pub fn worktree_blob_oid(work_tree: str, rel_path: str) -> Option<str> needs { s
     } else {
         return Option.None
     }
-    Option.Some(object_id("blob", data))
+    Option.Some(object_id_with_len("blob", data, oid_len))
 }
 
 pub fn worktree_entry_modified(work_tree: str, entry: IndexEntry) -> bool needs { std.sys.Fs } {
@@ -40,7 +40,8 @@ pub fn worktree_entry_modified(work_tree: str, entry: IndexEntry) -> bool needs 
     if entry.mode != mode {
         return true
     }
-    match worktree_blob_oid(work_tree, entry.name) {
+    let oid_len = if entry.oid.len() == 64u64 { 32u64 } else { 20u64 }
+    match worktree_blob_oid(work_tree, entry.name, oid_len) {
         .Some(oid) => oid != entry.oid,
         .None => true,
     }

@@ -272,7 +272,7 @@ fn apply_remove_index(entries: Vec<git_core.IndexEntry>, name: str) -> Vec<git_c
 fn apply_set_index(entries: Vec<git_core.IndexEntry>, name: str, oid: str, mode: u32) -> Vec<git_core.IndexEntry> {
     let out = apply_remove_index(entries, name.clone())
     out.push(git_core.zero_stat_entry(name, oid, mode, 0u8))
-    git_core.sort_index_entries(mut out)
+    git_core.sort_index_entries(out)
 }
 
 pub fn run_apply(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
@@ -360,7 +360,7 @@ pub fn run_apply(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std
         }
     }
     if !check && index_mode {
-        let new_index = git_core.Index { version: 2u32, entries: git_core.sort_index_entries(mut new_entries) }
+        let new_index = git_core.Index { version: 2u32, entries: git_core.sort_index_entries(new_entries) }
         let _ = try { git_core.write_index(repo.git_dir.clone(), new_index)?; true } catch { _ => { write_stderr("error: cannot write index\n"); return 1 } }
     }
     0u8

@@ -120,7 +120,7 @@ pub fn run_restore(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                 return 1
             }
         }
-        let sorted = git_core.sort_index_entries(mut updated)
+        let sorted = git_core.sort_index_entries(updated)
         try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: sorted.clone() })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
         if parsed.worktree {
             for entry in sorted.clone() {
@@ -225,7 +225,7 @@ pub fn run_reset(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
                 updated.push(git_core.zero_stat_entry(entry.name, entry.oid, entry.mode, 0u8))
             }
         }
-        let sorted = git_core.sort_index_entries(mut updated)
+        let sorted = git_core.sort_index_entries(updated)
         try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: sorted })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
         return 0u8
     }

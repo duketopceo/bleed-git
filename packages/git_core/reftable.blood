@@ -1,0 +1,449 @@
+namespace git_core
+
+pub struct RtRef {
+    pub name: str
+    pub kind: str
+    pub oid: str
+    pub peeled: Option<str>
+}
+
+fn rt_read_varint(raw: [u8], pos_start: u64, end: u64) -> (u64, u64) fails { GitError } {
+    let pos = pos_start
+    if pos >= end {
+        fail .Message("truncated reftable varint")
+    }
+    let value = (raw[pos] & 127u8).to_u64()
+    while (raw[pos] & 128u8) != 0u8 {
+        pos = pos + 1u64
+        if pos >= end {
+            fail .Message("truncated reftable varint")
+        }
+        value = ((value + 1u64) << 7u64) | (raw[pos] & 127u8).to_u64()
+    }
+    (value, pos + 1u64)
+}
+
+fn rt_hex(raw: [u8], start: u64, len: u64) -> str {
+    std.enc.hex_str(raw[start..start + len])
+}
+
+fn rt_apply(map: Vec<RtRef>, rec: RtRef) -> Vec<RtRef> {
+    let out: Vec<RtRef> = []
+    let replaced = false
+    for existing in map {
+        if existing.name == rec.name {
+            replaced = true
+            if rec.kind != "delete" {
+                out.push(rec.clone())
+            }
+        } else {
+            out.push(existing.clone())
+        }
+    }
+    if !replaced && rec.kind != "delete" {
+        out.push(rec.clone())
+    }
+    out
+}
+
+fn rt_parse_table(raw: [u8]) -> Vec<RtRef> fails { GitError } {
+    let records: Vec<RtRef> = []
+    if raw.len() < 28u64 {
+        fail .Message("reftable too small")
+    }
+    let magic = rt_hex(raw, 0u64, 4u64)
+    if magic != "52454654" {
+        fail .Message("invalid reftable magic")
+    }
+    let version = raw[4].to_u64()
+    let oid_len = if version == 2u64 && raw.len() >= 28u64 && raw[24] == 115u8 && raw[25] == 50u8 && raw[26] == 53u8 && raw[27] == 54u8 {
+        32u64
+    } else {
+        20u64
+    }
+    let offset = if version == 2u64 { 28u64 } else { 24u64 }
+    let header_size = offset
+    let guard = 0u64
+    while offset + 4u64 <= raw.len() && raw[offset] == 114u8 && guard < 100000u64 {
+        guard = guard + 1u64
+        let b0 = raw[offset + 1u64].to_u64()
+        let b1 = raw[offset + 2u64].to_u64()
+        let b2 = raw[offset + 3u64].to_u64()
+        let block_len = (b0 << 16u64) | (b1 << 8u64) | b2
+        let block_end = if offset == header_size {
+            offset + block_len - header_size
+        } else {
+            offset + block_len
+        }
+        if block_end > raw.len() || block_end < offset + 6u64 {
+            block_end = raw.len()
+        }
+        let rc_pos = block_end - 2u64
+        let rc_hi = raw[rc_pos].to_u64()
+        let rc_lo = raw[rc_pos + 1u64].to_u64()
+        let restart_count = (rc_hi << 8u64) | rc_lo
+        let restart_bytes = restart_count * 3u64
+        let restart_start = rc_pos - restart_bytes
+        if restart_start < offset + 4u64 {
+            restart_start = block_end - 2u64
+        }
+        let pos = offset + 4u64
+        let prev_name = ""
+        let rec_guard = 0u64
+        while pos < restart_start && rec_guard < 2000000u64 {
+            rec_guard = rec_guard + 1u64
+            let pv = rt_read_varint(raw, pos, restart_start)?
+            let prefix_len = pv.0
+            pos = pv.1
+            let hv = rt_read_varint(raw, pos, restart_start)?
+            let header = hv.0
+            pos = hv.1
+            let suffix_len = header >> 3u64
+            let value_type = header & 7u64
+            if pos + suffix_len > restart_start {
+                fail .Message("truncated reftable record")
+            }
+            let suffix = try {
+                std.text.from_utf8_slice(raw[pos..pos + suffix_len])?
+            } catch {
+                std.Malformed { .. } => fail .Message("invalid reftable ref name")
+            }
+            pos = pos + suffix_len
+            let name = if prefix_len == 0u64 {
+                suffix.clone()
+            } else if prefix_len <= prev_name.len() {
+                "${prev_name[0..prefix_len]}${suffix}"
+            } else {
+                suffix.clone()
+            }
+            prev_name = name.clone()
+            let dv = rt_read_varint(raw, pos, restart_start)?
+            pos = dv.1
+            if value_type == 0u64 {
+                records.push(RtRef { name: name.clone(), kind: "delete", oid: "".clone(), peeled: .None })
+            } else if value_type == 1u64 {
+                if pos + oid_len > restart_start {
+                    fail .Message("truncated reftable oid")
+                }
+                let oid = rt_hex(raw, pos, oid_len)
+                pos = pos + oid_len
+                records.push(RtRef { name: name.clone(), kind: "direct", oid: oid.clone(), peeled: .None })
+            } else if value_type == 2u64 {
+                if pos + oid_len * 2u64 > restart_start {
+                    fail .Message("truncated reftable oid")
+                }
+                let oid = rt_hex(raw, pos, oid_len)
+                let peeled = rt_hex(raw, pos + oid_len, oid_len)
+                pos = pos + oid_len * 2u64
+                records.push(RtRef { name: name.clone(), kind: "direct", oid: oid.clone(), peeled: .Some(peeled) })
+            } else if value_type == 3u64 {
+                let tv = rt_read_varint(raw, pos, restart_start)?
+                let target_len = tv.0
+                pos = tv.1
+                if pos + target_len > restart_start {
+                    fail .Message("truncated reftable symref")
+                }
+                let target = try {
+                    std.text.from_utf8_slice(raw[pos..pos + target_len])?
+                } catch {
+                    std.Malformed { .. } => fail .Message("invalid reftable symref")
+                }
+                pos = pos + target_len
+                records.push(RtRef { name: name.clone(), kind: "symbolic", oid: target.clone(), peeled: .None })
+            } else {
+                fail .Message("unknown reftable value type")
+            }
+        }
+        offset = block_end
+    }
+    records
+}
+
+pub fn reftable_load(git_dir: str) -> Vec<RtRef> needs { std.sys.Fs } fails { GitError } {
+    let base = std.path.join(git_dir, "reftable")
+    let list_path = std.path.join(base, "tables.list")
+    let exists = try { std.sys.Fs.exists(list_path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return []
+    }
+    let text = try {
+        std.sys.Fs.read_text(list_path)?
+    } catch {
+        std.sys.IoError { .. } => fail .Message("could not read reftable list")
+        std.Malformed { .. } => fail .Message("invalid reftable list")
+    }
+    let live: Vec<RtRef> = []
+    for raw_name in std.text.lines(text) {
+        let file_name = raw_name.trim()
+        if file_name.len() == 0u64 {
+            continue
+        }
+        let path = std.path.join(base, file_name)
+        let raw = try {
+            std.sys.Fs.read(path)?
+        } catch {
+            std.sys.IoError { .. } => continue
+        }
+        let recs = rt_parse_table(raw)?
+        for rec in recs {
+            live = rt_apply(live, rec)
+        }
+    }
+    live
+}
+
+pub fn reftable_lookup(git_dir: str, name: str) -> Option<RtRef> needs { std.sys.Fs } fails { GitError } {
+    for rec in reftable_load(git_dir)? {
+        if rec.name == name {
+            return .Some(rec.clone())
+        }
+    }
+    .None
+}
+
+fn rt_push_u24(mut out: std.bytes.Bytes, value: u64) {
+    out.push_byte(((value >> 16u64) & 255u64).to_u8())
+    out.push_byte(((value >> 8u64) & 255u64).to_u8())
+    out.push_byte((value & 255u64).to_u8())
+}
+
+fn rt_push_varint(mut out: std.bytes.Bytes, value: u64) {
+    let tmp: Vec<u8> = []
+    let n = value
+    tmp.push((n & 127u64).to_u8())
+    let high = n >> 7u64
+    let cur = high
+    let more = high != 0u64
+    while more {
+        let dec = cur - 1u64
+        tmp.push(0x80u8 | (dec & 127u64).to_u8())
+        cur = dec >> 7u64
+        more = cur != 0u64
+    }
+    let i = tmp.len()
+    while i > 0u64 {
+        i = i - 1u64
+        out.push_byte(tmp[i])
+    }
+}
+
+fn rt_header(oid_len: u64, min_upd: u64, max_upd: u64) -> std.bytes.Bytes {
+    let h = std.bytes.Bytes.new()
+    h.push_str("REFT")
+    if oid_len == 32u64 {
+        h.push_byte(2u8)
+        rt_push_u24(mut h, 0u64)
+        h.push_u64_be(min_upd)
+        h.push_u64_be(max_upd)
+        h.push_str("s256")
+    } else {
+        h.push_byte(1u8)
+        rt_push_u24(mut h, 0u64)
+        h.push_u64_be(min_upd)
+        h.push_u64_be(max_upd)
+    }
+    h
+}
+
+fn rt_hex_low(value: u64) -> str {
+    if value == 0u64 { return "0" }
+    let digits = "0123456789abcdef"
+    let n = value
+    let out = ""
+    while n > 0u64 {
+        let d = n & 15u64
+        let ch = digits[d..d + 1u64]
+        out = "${ch}${out}"
+        n = n >> 4u64
+    }
+    out
+}
+
+fn rt_pad_hex(value: u64, width: u64) -> str {
+    let s = rt_hex_low(value)
+    while s.len() < width {
+        s = "0${s}"
+    }
+    s
+}
+
+fn rt_common_prefix(a: str, b: str) -> u64 {
+    let limit = if a.len() < b.len() { a.len() } else { b.len() }
+    let i = 0u64
+    while i < limit && a.byte(i) == b.byte(i) {
+        i = i + 1u64
+    }
+    i
+}
+
+fn rt_build_table(refs: Vec<RtRef>, min_upd: u64, max_upd: u64, oid_len: u64) -> Vec<u8> fails { GitError } {
+    let sorted = refs.clone()
+    sorted.sort_by { a, b => a.name.cmp(b.name) }
+    let body = std.bytes.Bytes.new()
+    let restarts = std.bytes.Bytes.new()
+    let restart_count = 0u64
+    let prev_name = ""
+    let idx = 0u64
+    let count = 0u64
+    for rec0 in sorted {
+        let rec = rec0.clone()
+        let prefix = if idx % 16u64 == 0u64 { 0u64 } else { rt_common_prefix(prev_name.clone(), rec.name.clone()) }
+        if idx % 16u64 == 0u64 {
+            rt_push_u24(mut restarts, (if oid_len == 32u64 { 28u64 } else { 24u64 }) + 4u64 + body.len())
+            restart_count = restart_count + 1u64
+        }
+        let suffix = rec.name[prefix..rec.name.len()]
+        rt_push_varint(mut body, prefix)
+        let vtype = if rec.kind == "symbolic" { 3u64 } else if rec.peeled is .Some(_) { 2u64 } else { 1u64 }
+        rt_push_varint(mut body, (suffix.len() << 3u64) | vtype)
+        body.push_str(suffix)
+        rt_push_varint(mut body, 0u64)
+        if rec.kind == "symbolic" {
+            rt_push_varint(mut body, rec.oid.len())
+            body.push_str(rec.oid)
+        } else {
+            let oid_bytes = try {
+                std.enc.hex_decode_vec(rec.oid)?
+            } catch {
+                std.Malformed { .. } => fail .Message("invalid ref oid")
+            }
+            body.push_bytes(oid_bytes)
+            if rec.peeled is .Some(p) {
+                let pbytes = try {
+                    std.enc.hex_decode_vec(p)?
+                } catch {
+                    std.Malformed { .. } => fail .Message("invalid peeled oid")
+                }
+                body.push_bytes(pbytes)
+            }
+        }
+        prev_name = rec.name.clone()
+        idx = idx + 1u64
+        count = count + 1u64
+    }
+    if count == 0u64 {
+        rt_push_u24(mut restarts, (if oid_len == 32u64 { 28u64 } else { 24u64 }) + 4u64 + body.len())
+        restart_count = 1u64
+    }
+    let body_len = body.len()
+    let header_size = if oid_len == 32u64 { 28u64 } else { 24u64 }
+    let total_len = header_size + 4u64 + body_len + restarts.len() + 2u64
+    let block = std.bytes.Bytes.new()
+    block.push_byte(114u8)
+    rt_push_u24(mut block, total_len)
+    block.push_bytes(body.view_of())
+    block.push_bytes(restarts.view_of())
+    block.push_u16_be(restart_count.to_u16())
+    let header = rt_header(oid_len, min_upd, max_upd)
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(header.view_of())
+    out.push_bytes(block.view_of())
+    let footer = std.bytes.Bytes.new()
+    footer.push_bytes(header.view_of())
+    footer.push_u64_be(0u64)
+    footer.push_u64_be(0u64)
+    footer.push_u64_be(0u64)
+    footer.push_u64_be(0u64)
+    footer.push_u64_be(0u64)
+    let footer_bytes = footer.view_of()
+    let crc = std.hash.crc32(footer_bytes)
+    footer.push_u32_be(crc)
+    out.push_bytes(footer.view_of())
+    out.into_vec()
+}
+
+fn rt_last_update(git_dir: str) -> u64 needs { std.sys.Fs } {
+    let base = std.path.join(git_dir, "reftable")
+    let list_path = std.path.join(base, "tables.list")
+    let text = try { std.sys.Fs.read_text(list_path)? } catch { std.sys.IoError { .. } => return 0u64, std.Malformed { .. } => return 0u64 }
+    let maxv = 0u64
+    for raw_name in std.text.lines(text) {
+        let file_name = raw_name.trim()
+        if file_name.len() == 0u64 { continue }
+        let path = std.path.join(base, file_name)
+        let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => continue }
+        if raw.len() >= 24u64 {
+            let off = if raw[4].to_u64() == 2u64 { 16u64 } else { 16u64 }
+            if off + 8u64 <= raw.len() {
+                let max_upd = std.bytes.load_u64_be(raw, off)
+                if max_upd > maxv { maxv = max_upd }
+            }
+        }
+    }
+    maxv
+}
+
+fn rt_write_snapshot(git_dir: str, refs: Vec<RtRef>) -> () needs { std.sys.Fs } fails { GitError } {
+    let base = std.path.join(git_dir, "reftable")
+    let _ = try { std.sys.Fs.make_dir_all(base)?; true } catch { std.sys.IoError { .. } => false }
+    let next = rt_last_update(git_dir) + 1u64
+    let oid_len = repo_object_len(git_dir)
+    let bytes = rt_build_table(refs, next, next, oid_len)?
+    let seed = std.sys.Fs.temp_seed(std.path.join(base, "rt"))
+    let suffix = rt_hex_low(seed.1)
+    let nonce = suffix
+    while nonce.len() < 8u64 { nonce = "0${nonce}" }
+    let name = "0x${rt_pad_hex(next, 12u64)}-0x${rt_pad_hex(next, 12u64)}-${nonce[0..8u64]}.ref"
+    let path = std.path.join(base, name.clone())
+    let fd = try {
+        std.sys.Fs.open_os(std.path.OsPath.from_str(path), .ReadWriteCreateTrunc)?
+    } catch {
+        std.sys.IoError { .. } => fail .Message("could not write reftable")
+    }
+    let ok = try {
+        std.sys.Fs.write_all(fd, bytes)?;
+        true
+    } catch { std.sys.IoError { .. } => false }
+    std.sys.Fs.close_quiet(move fd)
+    if !ok { fail .Message("could not write reftable") }
+    let list_path = std.path.join(base, "tables.list")
+    try {
+        write_locked(list_path, std.bytes.of_str("${name}\n"))?
+    } catch {
+        LockError.Busy(_) => fail .Message("could not lock reftable list")
+        LockError.Io(_) => fail .Message("could not update reftable list")
+    }
+}
+
+pub fn reftable_init(git_dir: str, branch: str) -> () needs { std.sys.Fs } fails { GitError } {
+    let refs: Vec<RtRef> = [
+        RtRef { name: "HEAD", kind: "symbolic", oid: "refs/heads/${branch}", peeled: .None },
+    ]
+    rt_write_snapshot(git_dir, refs)?
+}
+
+pub fn reftable_update_direct(git_dir: str, name: str, oid: str) -> () needs { std.sys.Fs } fails { GitError } {
+    let live = reftable_load(git_dir)?
+    let rec = RtRef { name: name.clone(), kind: "direct", oid: oid.clone(), peeled: .None }
+    let updated = rt_apply(live, rec)
+    let peeled = rt_peel_if_tag(git_dir, oid.clone())?
+    let with_peel: Vec<RtRef> = []
+    for item in updated {
+        if item.name == name {
+            with_peel.push(RtRef { name: item.name.clone(), kind: "direct", oid: item.oid.clone(), peeled: peeled.clone() })
+        } else {
+            with_peel.push(item.clone())
+        }
+    }
+    rt_write_snapshot(git_dir, with_peel)?
+}
+
+fn rt_peel_if_tag(git_dir: str, oid: str) -> Option<str> needs { std.sys.Fs } fails { GitError } {
+    let obj = read(git_dir, oid)?
+    if obj.kind != "tag" { return .None }
+    peel_once(git_dir, oid)?
+}
+
+pub fn reftable_set_symbolic(git_dir: str, name: str, target: str) -> () needs { std.sys.Fs } fails { GitError } {
+    let live = reftable_load(git_dir)?
+    let rec = RtRef { name: name.clone(), kind: "symbolic", oid: target.clone(), peeled: .None }
+    let updated = rt_apply(live, rec)
+    rt_write_snapshot(git_dir, updated)?
+}
+
+pub fn reftable_delete(git_dir: str, name: str) -> () needs { std.sys.Fs } fails { GitError } {
+    let live = reftable_load(git_dir)?
+    let rec = RtRef { name: name.clone(), kind: "delete", oid: "", peeled: .None }
+    let updated = rt_apply(live, rec)
+    rt_write_snapshot(git_dir, updated)?
+}
