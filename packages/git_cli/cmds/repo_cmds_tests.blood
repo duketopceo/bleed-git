@@ -8,7 +8,7 @@ priv fn repo_cli_args(items: [str]) -> Vec<str> {
     out
 }
 
-priv fn repo_cli_hash(text: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } fails { std.Malformed } {
+priv fn repo_cli_hash(text: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { std.Malformed } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
     std.sys.Stdio.Capture.feed_text(text)
@@ -19,7 +19,7 @@ priv fn repo_cli_hash(text: str) -> str needs { std.sys.Process, std.sys.Fs, std
 }
 
 test "init CLI layouts honor quiet bare branch and shared" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         assert run_in(repo_cli_args(["init", "-q", "-b", "main", "repo"]), "/work") == 0
         assert std.sys.Stdio.Capture.stdout_text()? == ""
         assert std.sys.Stdio.Capture.stderr_text()? == ""
@@ -50,7 +50,7 @@ test "init CLI layouts honor quiet bare branch and shared" {
 }
 
 test "default branch env override and invalid name error match stock" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         assert run_in(repo_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
         std.sys.Stdio.Capture.clear_stdout()
         std.sys.Stdio.Capture.clear_stderr()
@@ -70,7 +70,7 @@ test "default branch env override and invalid name error match stock" {
 }
 
 test "config CLI parses writes types paths lists and multiple-value errors" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         assert run_in(repo_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
         std.sys.Env.Test.set("HOME", "/home/tester")
 
@@ -133,7 +133,7 @@ test "config CLI parses writes types paths lists and multiple-value errors" {
 }
 
 test "refs CLI creates updates symbolic reads lists and resolves revisions" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         assert run_in(repo_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
         assert run_in(repo_cli_args(["-C", "/repo", "config", "user.name", "A U Thor"]), "/work") == 0
         assert run_in(repo_cli_args(["-C", "/repo", "config", "user.email", "a@example.com"]), "/work") == 0
@@ -191,7 +191,7 @@ test "refs CLI creates updates symbolic reads lists and resolves revisions" {
 }
 
 test "refs CLI transactions duplicate prepare errors and lock busy errors" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         assert run_in(repo_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
         let oid = repo_cli_hash("one\n")?
         std.sys.Stdio.Capture.clear_stdout()
@@ -221,7 +221,7 @@ test "refs CLI transactions duplicate prepare errors and lock busy errors" {
 }
 
 test "symbolic-ref CLI rejects invalid names and busy locks" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         assert run_in(repo_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
         assert run_in(repo_cli_args(["-C", "/repo", "symbolic-ref", "HEAD", "refs/heads/../bad"]), "/work") == 128
         assert std.sys.Stdio.Capture.stderr_text()? == "fatal: Refusing to set 'HEAD' to invalid ref 'refs/heads/../bad'\n"
@@ -241,7 +241,7 @@ test "symbolic-ref CLI rejects invalid names and busy locks" {
 }
 
 test "check-ref-format var and repo commands cover baseline behavior" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         assert run_in(repo_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
         assert run_in(repo_cli_args(["-C", "/repo", "config", "user.name", "A U Thor"]), "/work") == 0
         assert run_in(repo_cli_args(["-C", "/repo", "config", "user.email", "a@example.com"]), "/work") == 0

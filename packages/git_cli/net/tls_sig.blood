@@ -1,0 +1,429 @@
+namespace git_cli
+
+// Signature algorithm identifiers shared by X.509 and TLS 1.3 CertificateVerify.
+const SIG_RSA_PKCS1_SHA256: u16 = 0x0401u16
+const SIG_RSA_PKCS1_SHA384: u16 = 0x0501u16
+const SIG_RSA_PKCS1_SHA512: u16 = 0x0601u16
+const SIG_ECDSA_P256_SHA256: u16 = 0x0403u16
+const SIG_ECDSA_P384_SHA384: u16 = 0x0503u16
+const SIG_ECDSA_SHA512: u16 = 0x0603u16
+const SIG_RSA_PSS_SHA256: u16 = 0x0804u16
+const SIG_RSA_PSS_SHA384: u16 = 0x0805u16
+const SIG_RSA_PSS_SHA512: u16 = 0x0806u16
+const SIG_ED25519: u16 = 0x0807u16
+
+const PUBKEY_UNKNOWN: u8 = 0u8
+const PUBKEY_RSA: u8 = 1u8
+const PUBKEY_P256: u8 = 2u8
+const PUBKEY_P384: u8 = 3u8
+const PUBKEY_ED25519: u8 = 4u8
+
+const HASH_SHA256: u8 = 1u8
+const HASH_SHA384: u8 = 2u8
+const HASH_SHA512: u8 = 3u8
+
+struct TlsPubKey {
+    kind: u8
+    rsa_n: Vec<u8>
+    rsa_e: Vec<u8>
+    raw_key: Vec<u8>
+}
+
+priv fn tls_hash_bytes(hash_id: u8, data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if hash_id == HASH_SHA256 {
+        let h = std.crypto.sha256(data)
+        let i = 0u64
+        while i < 32u64 { out.push(h[i]); i = i + 1u64 }
+        return out
+    }
+    if hash_id == HASH_SHA384 {
+        let h = std.crypto.sha384(data)
+        let i = 0u64
+        while i < 48u64 { out.push(h[i]); i = i + 1u64 }
+        return out
+    }
+    let h = std.crypto.sha512(data)
+    let i = 0u64
+    while i < 64u64 { out.push(h[i]); i = i + 1u64 }
+    out
+}
+
+priv fn tls_hash_len(hash_id: u8) -> u64 {
+    if hash_id == HASH_SHA256 { return 32u64 }
+    if hash_id == HASH_SHA384 { return 48u64 }
+    64u64
+}
+
+priv fn tls_mgf1(hash_id: u8, seed: [u8], mask_len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(mask_len)
+    let counter = 0u32
+    while out.len() < mask_len {
+        let buf: Vec<u8> = Vec.with_capacity(seed.len() + 4u64)
+        for b in seed { buf.push(b) }
+        buf.push(((counter >> 24u32) & 255u32).to_u8())
+        buf.push(((counter >> 16u32) & 255u32).to_u8())
+        buf.push(((counter >> 8u32) & 255u32).to_u8())
+        buf.push((counter & 255u32).to_u8())
+        let digest = tls_hash_bytes(hash_id, buf.view_of())
+        let i = 0u64
+        while i < digest.len() && out.len() < mask_len {
+            out.push(digest[i])
+            i = i + 1u64
+        }
+        counter = counter + 1u32
+    }
+    out
+}
+
+priv fn tls_rsa_digest_info_prefix(hash_id: u8) -> Vec<u8> {
+    if hash_id == HASH_SHA256 {
+        return [
+            0x30u8, 0x31u8, 0x30u8, 0x0du8, 0x06u8, 0x09u8, 0x60u8, 0x86u8, 0x48u8, 0x01u8,
+            0x65u8, 0x03u8, 0x04u8, 0x02u8, 0x01u8, 0x05u8, 0x00u8, 0x04u8, 0x20u8,
+        ]
+    }
+    if hash_id == HASH_SHA384 {
+        return [
+            0x30u8, 0x41u8, 0x30u8, 0x0du8, 0x06u8, 0x09u8, 0x60u8, 0x86u8, 0x48u8, 0x01u8,
+            0x65u8, 0x03u8, 0x04u8, 0x02u8, 0x02u8, 0x05u8, 0x00u8, 0x04u8, 0x30u8,
+        ]
+    }
+    [
+        0x30u8, 0x51u8, 0x30u8, 0x0du8, 0x06u8, 0x09u8, 0x60u8, 0x86u8, 0x48u8, 0x01u8,
+        0x65u8, 0x03u8, 0x04u8, 0x02u8, 0x03u8, 0x05u8, 0x00u8, 0x04u8, 0x40u8,
+    ]
+}
+
+priv fn tls_verify_rsa_pkcs1(n_bytes: [u8], e_bytes: [u8], hash_id: u8, msg: [u8], sig: [u8]) -> bool {
+    let n = bu_from_be(n_bytes)
+    let e = bu_from_be(e_bytes)
+    if bu_is_zero(n) || bu_is_zero(e) { return false }
+    if (n.limbs[0] & 1u32) == 0u32 { return false }
+    let mod_bits = bu_bit_len(n)
+    if mod_bits < 1024u64 { return false }
+    let k = (mod_bits + 7u64) / 8u64
+    if sig.len() != k { return false }
+    let s = bu_from_be(sig)
+    if bu_cmp(s, n) >= 0i8 { return false }
+    let em = bu_to_be(bu_pow_mod(s, e, n), k)
+    let prefix = tls_rsa_digest_info_prefix(hash_id)
+    let digest = tls_hash_bytes(hash_id, msg)
+    let t_len = prefix.len() + digest.len()
+    if k < t_len + 11u64 { return false }
+    if em[0] != 0x00u8 || em[1] != 0x01u8 { return false }
+    let sep_pos = k - t_len - 1u64
+    let i = 2u64
+    while i < sep_pos {
+        if em[i] != 0xffu8 { return false }
+        i = i + 1u64
+    }
+    if em[sep_pos] != 0x00u8 { return false }
+    let pi = 0u64
+    while pi < prefix.len() {
+        if em[sep_pos + 1u64 + pi] != prefix[pi] { return false }
+        pi = pi + 1u64
+    }
+    let di = 0u64
+    while di < digest.len() {
+        if em[sep_pos + 1u64 + prefix.len() + di] != digest[di] { return false }
+        di = di + 1u64
+    }
+    true
+}
+
+priv fn tls_verify_rsa_pss(n_bytes: [u8], e_bytes: [u8], hash_id: u8, msg: [u8], sig: [u8]) -> bool {
+    let n = bu_from_be(n_bytes)
+    let e = bu_from_be(e_bytes)
+    if bu_is_zero(n) || bu_is_zero(e) { return false }
+    if (n.limbs[0] & 1u32) == 0u32 { return false }
+    let mod_bits = bu_bit_len(n)
+    if mod_bits < 1024u64 { return false }
+    let k = (mod_bits + 7u64) / 8u64
+    if sig.len() != k { return false }
+    let s = bu_from_be(sig)
+    if bu_cmp(s, n) >= 0i8 { return false }
+
+    let em_bits = mod_bits - 1u64
+    let em_len = (em_bits + 7u64) / 8u64
+    let h_len = tls_hash_len(hash_id)
+    if em_len < h_len + 2u64 { return false }
+    let em = bu_to_be(bu_pow_mod(s, e, n), em_len)
+    if em[em_len - 1u64] != 0xbcu8 { return false }
+
+    let top_zero_bits = 8u64 * em_len - em_bits
+    let top_mask = if top_zero_bits == 0u64 { 0u8 } else { ((255u64 << (8u64 - top_zero_bits)) & 255u64).to_u8() }
+    if (em[0] & top_mask) != 0u8 { return false }
+
+    let db_len = em_len - h_len - 1u64
+    let h_slice: Vec<u8> = Vec.with_capacity(h_len)
+    let hi = 0u64
+    while hi < h_len {
+        h_slice.push(em[db_len + hi])
+        hi = hi + 1u64
+    }
+    let db_mask = tls_mgf1(hash_id, h_slice.view_of(), db_len)
+    let db: Vec<u8> = Vec.with_capacity(db_len)
+    let bi = 0u64
+    while bi < db_len {
+        db.push(em[bi] ^ db_mask[bi])
+        bi = bi + 1u64
+    }
+    let keep_mask = (255u8 ^ top_mask)
+    db[0] = db[0] & keep_mask
+
+    // Locate 0x01 delimiter after zero padding.
+    let pos = 0u64
+    while pos < db_len && db[pos] == 0x00u8 {
+        pos = pos + 1u64
+    }
+    if pos >= db_len || db[pos] != 0x01u8 { return false }
+    let salt_start = pos + 1u64
+    let salt_len = db_len - salt_start
+    // RFC 8446 requires salt length == hash length (accept >= h_len only when strictly equal).
+    if salt_len != h_len { return false }
+
+    let m_hash = tls_hash_bytes(hash_id, msg)
+    let m_prime: Vec<u8> = Vec.with_capacity(8u64 + h_len + salt_len)
+    let zi = 0u64
+    while zi < 8u64 { m_prime.push(0u8); zi = zi + 1u64 }
+    for b in m_hash { m_prime.push(b) }
+    let si = salt_start
+    while si < db_len {
+        m_prime.push(db[si])
+        si = si + 1u64
+    }
+    let h_prime = tls_hash_bytes(hash_id, m_prime.view_of())
+    std.crypto.ct_eq(h_prime.view_of(), h_slice.view_of())
+}
+
+// ---- Elliptic Curve Arithmetic (NIST P-256 and P-384, a = -3) in Jacobian Montgomery form ----
+
+struct EcPoint {
+    x: BigU
+    y: BigU
+    z: BigU
+    inf: bool
+}
+
+struct EcCurve {
+    ctx: MontCtx
+    b_mont: BigU
+    n: BigU
+    gx_mont: BigU
+    gy_mont: BigU
+    coord_len: u64
+}
+
+priv fn ec_inf() -> EcPoint {
+    EcPoint { x: bu_zero(), y: bu_zero(), z: bu_zero(), inf: true }
+}
+
+priv fn ec_p256() -> EcCurve {
+    let p = bu_from_hex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
+    let b = bu_from_hex("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b")
+    let n = bu_from_hex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
+    let gx = bu_from_hex("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")
+    let gy = bu_from_hex("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+    let ctx = mont_ctx_new(p)
+    let b_mont = mont_to(ctx, b)
+    let gx_mont = mont_to(ctx, gx)
+    let gy_mont = mont_to(ctx, gy)
+    EcCurve { ctx, b_mont, n, gx_mont, gy_mont, coord_len: 32u64 }
+}
+
+priv fn ec_p384() -> EcCurve {
+    let p = bu_from_hex("fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff")
+    let b = bu_from_hex("b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef")
+    let n = bu_from_hex("ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973")
+    let gx = bu_from_hex("aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7")
+    let gy = bu_from_hex("3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
+    let ctx = mont_ctx_new(p)
+    let b_mont = mont_to(ctx, b)
+    let gx_mont = mont_to(ctx, gx)
+    let gy_mont = mont_to(ctx, gy)
+    EcCurve { ctx, b_mont, n, gx_mont, gy_mont, coord_len: 48u64 }
+}
+
+priv fn ec_double(c: EcCurve, pt: EcPoint) -> EcPoint {
+    if pt.inf || bu_is_zero(pt.y) { return ec_inf() }
+    let p = c.ctx.m
+    let delta = mont_mul(c.ctx, pt.z, pt.z)
+    let gamma = mont_mul(c.ctx, pt.y, pt.y)
+    let beta = mont_mul(c.ctx, pt.x, gamma)
+    let x_minus_d = bu_sub_mod(pt.x, delta, p)
+    let x_plus_d = bu_add_mod(pt.x, delta, p)
+    let prod = mont_mul(c.ctx, x_minus_d, x_plus_d)
+    let alpha = bu_add_mod(bu_add_mod(prod, prod, p), prod, p)
+    let beta2 = bu_add_mod(beta, beta, p)
+    let beta4 = bu_add_mod(beta2, beta2, p)
+    let beta8 = bu_add_mod(beta4, beta4, p)
+    let x3 = bu_sub_mod(mont_mul(c.ctx, alpha, alpha), beta8, p)
+    let y_plus_z = bu_add_mod(pt.y, pt.z, p)
+    let z3 = bu_sub_mod(bu_sub_mod(mont_mul(c.ctx, y_plus_z, y_plus_z), gamma, p), delta, p)
+    let gamma2 = mont_mul(c.ctx, gamma, gamma)
+    let g2 = bu_add_mod(gamma2, gamma2, p)
+    let g4 = bu_add_mod(g2, g2, p)
+    let g8 = bu_add_mod(g4, g4, p)
+    let y3 = bu_sub_mod(mont_mul(c.ctx, alpha, bu_sub_mod(beta4, x3, p)), g8, p)
+    EcPoint { x: x3, y: y3, z: z3, inf: false }
+}
+
+priv fn ec_add(c: EcCurve, p1: EcPoint, p2: EcPoint) -> EcPoint {
+    if p1.inf { return p2.clone() }
+    if p2.inf { return p1.clone() }
+    let p = c.ctx.m
+    let z1z1 = mont_mul(c.ctx, p1.z, p1.z)
+    let z2z2 = mont_mul(c.ctx, p2.z, p2.z)
+    let u1 = mont_mul(c.ctx, p1.x, z2z2)
+    let u2 = mont_mul(c.ctx, p2.x, z1z1)
+    let s1 = mont_mul(c.ctx, p1.y, mont_mul(c.ctx, p2.z, z2z2))
+    let s2 = mont_mul(c.ctx, p2.y, mont_mul(c.ctx, p1.z, z1z1))
+    if bu_cmp(u1, u2) == 0i8 {
+        if bu_cmp(s1, s2) == 0i8 {
+            return ec_double(c, p1)
+        }
+        return ec_inf()
+    }
+    let h = bu_sub_mod(u2, u1, p)
+    let r = bu_sub_mod(s2, s1, p)
+    let hh = mont_mul(c.ctx, h, h)
+    let hhh = mont_mul(c.ctx, h, hh)
+    let v = mont_mul(c.ctx, u1, hh)
+    let v2 = bu_add_mod(v, v, p)
+    let x3 = bu_sub_mod(bu_sub_mod(mont_mul(c.ctx, r, r), hhh, p), v2, p)
+    let y3 = bu_sub_mod(mont_mul(c.ctx, r, bu_sub_mod(v, x3, p)), mont_mul(c.ctx, s1, hhh), p)
+    let z3 = mont_mul(c.ctx, h, mont_mul(c.ctx, p1.z, p2.z))
+    EcPoint { x: x3, y: y3, z: z3, inf: false }
+}
+
+// Shamir's trick: compute u1*G + u2*Q in a single doubling pass.
+priv fn ec_shamir_mul(c: EcCurve, u1: BigU, g: EcPoint, u2: BigU, q: EcPoint) -> EcPoint {
+    let g_plus_q = ec_add(c, g, q)
+    let b1 = bu_bit_len(u1)
+    let b2 = bu_bit_len(u2)
+    let top = if b1 > b2 { b1 } else { b2 }
+    let acc = ec_inf()
+    let i = top
+    while i > 0u64 {
+        i = i - 1u64
+        acc = ec_double(c, acc)
+        let bit1 = bu_get_bit(u1, i)
+        let bit2 = bu_get_bit(u2, i)
+        if bit1 && bit2 {
+            acc = ec_add(c, acc, g_plus_q)
+        } else if bit1 {
+            acc = ec_add(c, acc, g)
+        } else if bit2 {
+            acc = ec_add(c, acc, q)
+        }
+    }
+    acc
+}
+
+// Parse DER SEQUENCE { INTEGER r, INTEGER s } strictly.
+priv fn ec_parse_der_sig(sig: [u8]) -> Option<(BigU, BigU)> {
+    let seq = match der_read(sig, 0u64) { .Some(e) => e, .None => return Option.None }
+    if seq.tag != 0x30u8 || seq.end != sig.len() { return Option.None }
+    let r_el = match der_read(sig, seq.content_start) { .Some(e) => e, .None => return Option.None }
+    if r_el.tag != 0x02u8 { return Option.None }
+    let s_el = match der_read(sig, r_el.end) { .Some(e) => e, .None => return Option.None }
+    if s_el.tag != 0x02u8 || s_el.end != seq.end { return Option.None }
+    let r_bytes = sig[r_el.content_start..r_el.end]
+    let s_bytes = sig[s_el.content_start..s_el.end]
+    if r_bytes.len() == 0u64 || s_bytes.len() == 0u64 { return Option.None }
+    // Reject negative integers
+    if (r_bytes[0] & 0x80u8) != 0u8 || (s_bytes[0] & 0x80u8) != 0u8 { return Option.None }
+    Option.Some((bu_from_be(r_bytes), bu_from_be(s_bytes)))
+}
+
+priv fn tls_verify_ecdsa(curve: EcCurve, pub_bytes: [u8], hash_id: u8, msg: [u8], sig: [u8]) -> bool {
+    let clen = curve.coord_len
+    if pub_bytes.len() != 1u64 + 2u64 * clen || pub_bytes[0] != 0x04u8 {
+        return false
+    }
+    let qx = bu_from_be(pub_bytes[1u64..1u64 + clen])
+    let qy = bu_from_be(pub_bytes[1u64 + clen..1u64 + 2u64 * clen])
+    let p = curve.ctx.m
+    if bu_cmp(qx, p) >= 0i8 || bu_cmp(qy, p) >= 0i8 { return false }
+
+    // Validate Q lies on y^2 = x^3 - 3x + b (mod p)
+    let qx_m = mont_to(curve.ctx, qx)
+    let qy_m = mont_to(curve.ctx, qy)
+    let lhs = mont_mul(curve.ctx, qy_m, qy_m)
+    let qx2 = mont_mul(curve.ctx, qx_m, qx_m)
+    let qx3 = mont_mul(curve.ctx, qx2, qx_m)
+    let three_x = bu_add_mod(bu_add_mod(qx_m, qx_m, p), qx_m, p)
+    let rhs = bu_add_mod(bu_sub_mod(qx3, three_x, p), curve.b_mont, p)
+    if bu_cmp(lhs, rhs) != 0i8 { return false }
+
+    let (r, s) = match ec_parse_der_sig(sig) {
+        .Some(pair) => pair,
+        .None => return false,
+    }
+    if bu_is_zero(r) || bu_cmp(r, curve.n) >= 0i8 { return false }
+    if bu_is_zero(s) || bu_cmp(s, curve.n) >= 0i8 { return false }
+
+    let digest = tls_hash_bytes(hash_id, msg)
+    // FIPS 186-4: take leftmost min(digest_bits, n_bits) bits
+    let z = if digest.len() > clen {
+        bu_from_be(digest[0u64..clen])
+    } else {
+        bu_from_be(digest.view_of())
+    }
+    let z_mod = bu_mod(z, curve.n)
+    let w = bu_inv_mod_prime(s, curve.n)
+    let u1 = bu_mul_mod_odd(z_mod, w, curve.n)
+    let u2 = bu_mul_mod_odd(r, w, curve.n)
+
+    let g_pt = EcPoint { x: curve.gx_mont.clone(), y: curve.gy_mont.clone(), z: curve.ctx.r_mod.clone(), inf: false }
+    let q_pt = EcPoint { x: qx_m, y: qy_m, z: curve.ctx.r_mod.clone(), inf: false }
+    let r_pt = ec_shamir_mul(curve, u1, g_pt, u2, q_pt)
+    if r_pt.inf || bu_is_zero(r_pt.z) { return false }
+
+    // Convert Jacobian X to affine x = (X / Z^2) mod p
+    let z_aff = mont_from(curve.ctx, r_pt.z)
+    let z_inv = bu_inv_mod_prime(z_aff, p)
+    let z_inv_m = mont_to(curve.ctx, z_inv)
+    let z_inv2_m = mont_mul(curve.ctx, z_inv_m, z_inv_m)
+    let x_aff = mont_from(curve.ctx, mont_mul(curve.ctx, r_pt.x, z_inv2_m))
+    let v = bu_mod(x_aff, curve.n)
+    bu_cmp(v, r) == 0i8
+}
+
+priv fn tls_verify_signature(pub_key: TlsPubKey, sig_alg: u16, msg: [u8], sig: [u8]) -> bool {
+    if pub_key.kind == PUBKEY_RSA {
+        if sig_alg == SIG_RSA_PKCS1_SHA256 { return tls_verify_rsa_pkcs1(pub_key.rsa_n.view_of(), pub_key.rsa_e.view_of(), HASH_SHA256, msg, sig) }
+        if sig_alg == SIG_RSA_PKCS1_SHA384 { return tls_verify_rsa_pkcs1(pub_key.rsa_n.view_of(), pub_key.rsa_e.view_of(), HASH_SHA384, msg, sig) }
+        if sig_alg == SIG_RSA_PKCS1_SHA512 { return tls_verify_rsa_pkcs1(pub_key.rsa_n.view_of(), pub_key.rsa_e.view_of(), HASH_SHA512, msg, sig) }
+        if sig_alg == SIG_RSA_PSS_SHA256 { return tls_verify_rsa_pss(pub_key.rsa_n.view_of(), pub_key.rsa_e.view_of(), HASH_SHA256, msg, sig) }
+        if sig_alg == SIG_RSA_PSS_SHA384 { return tls_verify_rsa_pss(pub_key.rsa_n.view_of(), pub_key.rsa_e.view_of(), HASH_SHA384, msg, sig) }
+        if sig_alg == SIG_RSA_PSS_SHA512 { return tls_verify_rsa_pss(pub_key.rsa_n.view_of(), pub_key.rsa_e.view_of(), HASH_SHA512, msg, sig) }
+        return false
+    }
+    if pub_key.kind == PUBKEY_P256 {
+        let hash_id = if sig_alg == SIG_ECDSA_P256_SHA256 { HASH_SHA256 }
+            else if sig_alg == SIG_ECDSA_P384_SHA384 { HASH_SHA384 }
+            else if sig_alg == SIG_ECDSA_SHA512 { HASH_SHA512 }
+            else { return false }
+        return tls_verify_ecdsa(ec_p256(), pub_key.raw_key.view_of(), hash_id, msg, sig)
+    }
+    if pub_key.kind == PUBKEY_P384 {
+        let hash_id = if sig_alg == SIG_ECDSA_P256_SHA256 { HASH_SHA256 }
+            else if sig_alg == SIG_ECDSA_P384_SHA384 { HASH_SHA384 }
+            else if sig_alg == SIG_ECDSA_SHA512 { HASH_SHA512 }
+            else { return false }
+        return tls_verify_ecdsa(ec_p384(), pub_key.raw_key.view_of(), hash_id, msg, sig)
+    }
+    if pub_key.kind == PUBKEY_ED25519 && sig_alg == SIG_ED25519 {
+        if pub_key.raw_key.len() != 32u64 || sig.len() != 64u64 { return false }
+        let key_arr: [u8; 32] = [0u8; 32]
+        let i = 0u64
+        while i < 32u64 { key_arr[i] = pub_key.raw_key[i]; i = i + 1u64 }
+        return match std.crypto.ed25519_verify_bytes(key_arr, msg, sig) {
+            .Valid => true,
+            _ => false,
+        }
+    }
+    false
+}

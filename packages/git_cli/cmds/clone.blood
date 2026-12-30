@@ -84,15 +84,15 @@ fn clone_checkout_parallel(git_dir: str, work_tree: str, target_tree: str) -> Cl
     CloneCheckoutResult { entries: entries, failed: false, error: "" }
 }
 
-pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+pub fn run_clone(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     run_clone_with(opts, { git_dir, work_tree, target_tree => clone_checkout_sequential(git_dir, work_tree, target_tree) })
 }
 
-pub fn run_clone_parallel(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Threads } {
+pub fn run_clone_parallel(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Threads, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     run_clone_with(opts, { git_dir, work_tree, target_tree => clone_checkout_parallel(git_dir, work_tree, target_tree) })
 }
 
-fn run_clone_with(opts: GlobalOptions, checkout: (str, str, str) -> CloneCheckoutResult) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+fn run_clone_with(opts: GlobalOptions, checkout: (str, str, str) -> CloneCheckoutResult) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let bare = false
     let quiet = false
     let no_local = false
@@ -310,7 +310,7 @@ fn clone_git_name_from_http_source(source: str) -> str {
     clone_git_default_name_path(u.path)
 }
 
-fn run_clone_git(opts: GlobalOptions, source: str, dest_arg: Option<str>, bare: bool, branch_arg: Option<str>, quiet: bool, object_format_arg: Option<str>, ref_format_arg: Option<str>, filter_arg: Option<str>, checkout: (str, str, str) -> CloneCheckoutResult) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+fn run_clone_git(opts: GlobalOptions, source: str, dest_arg: Option<str>, bare: bool, branch_arg: Option<str>, quiet: bool, object_format_arg: Option<str>, ref_format_arg: Option<str>, filter_arg: Option<str>, checkout: (str, str, str) -> CloneCheckoutResult) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let is_http = source.starts_with("http://") || source.starts_with("https://")
     let mut_io_opt: Option<PktIo> = Option.None
     let connect_error = ""

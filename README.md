@@ -2,7 +2,7 @@
 
 An experimental clean-room Git engine and CLI written in pure [Blood](https://blood-lang.org) 0.0.23.
 
-> **Experimental developer preview (v0.2.0).** Bleed-Git is not a drop-in production replacement for stock Git. HTTPS transport is unsupported because Blood 0.0.23 lacks a native TLS 1.3 and X.509 certificate verification stack. Two commands are partial (`rebase`, `submodule--helper`) and four are deferred. Keep backups of repositories you cannot afford to lose.
+> **Experimental developer preview (v0.3.0).** Bleed-Git is not a drop-in production replacement for stock Git. HTTPS (`https://`) works via a pure-Blood TLS 1.3 + X.509 certificate verification stack with zero FFI/OpenSSL; SSH (`ssh://`) remains unsupported. Two commands are partial (`rebase`, `submodule--helper`) and four are deferred. Keep backups of repositories you cannot afford to lose.
 
 - **Zero FFI, zero C shims, zero shelling out to stock Git.** Only `packages/git_ext` uses `.Process` for user-configured hooks, credential helpers, and difftools.
 - **Compatibility target:** Stock Git 2.56.1.
@@ -23,12 +23,12 @@ Measured on one Apple M1 Max host (5 runs after 1 warmup run) against Stock Git 
 | Tightest case (`refs_read_medium`) | 33.74 ms / 3.9 MiB | 34.28 ms / 8.2 MiB | 1.02x faster / 2.10x lower RSS |
 | R12 gate (every case <= stock wall and RSS) | 21 / 21 pass | baseline | 0 waivers |
 
-## Known Limitations (v0.1.0)
+## Known Limitations (v0.3.0)
 
-| Area | Status in v0.1.0 | Reference |
+| Area | Status in v0.3.0 | Reference |
 |---|---|---|
-| HTTPS (`https://`) remotes | **Unsupported.** Refuses explicitly with an error; no insecure skip-verify fallback. Plain HTTP smart transport and `git://` work. | [`docs/blood-gaps.md`](docs/blood-gaps.md) |
-| SSH (`ssh://`, `git@...`) remotes | **Unsupported** in v0.1.0. | [`docs/compatibility.md`](docs/compatibility.md) |
+| HTTPS (`https://`) remotes | **Supported (pure-Blood TLS 1.3 + X.509).** Verifies X.509 chains, validity, RFC 6125 hostnames, and TLS 1.3 `CertificateVerify` (ECDSA P-256/P-384, RSA PKCS#1 v1.5, RSA-PSS, Ed25519) against OS trust roots or `GIT_SSL_CAINFO`. No skip-verify fallback. | [`docs/blood-gaps.md`](docs/blood-gaps.md) |
+| SSH (`ssh://`, `git@...`) remotes | **Unsupported** (Blood 0.0.23 `std.sys.Process` lacks streaming child pipes). | [`docs/compatibility.md`](docs/compatibility.md) |
 | Partial commands (2 of 152) | `rebase` (non-interactive `<branch>`, `--onto`, `--keep-base`, `--root` complete; interactive `-i` deferred), `submodule--helper` (internal protocol parity incomplete). | [`docs/parity/command-matrix.md`](docs/parity/command-matrix.md) |
 | Deferred commands (4 of 152) | `remote-ext`, `remote-fd`, `upload-archive`, `upload-archive--writer` exit 129. | [`docs/parity/command-matrix.md`](docs/parity/command-matrix.md) |
 | Other limits | Protocol v2 only; IPv4 sequential daemon; `archive` writes tar only; `--graph` deferred; macOS arm64 and Linux x86_64 verified in CI (Windows unsupported). | [`docs/compatibility.md`](docs/compatibility.md) |
@@ -86,7 +86,7 @@ python3 bench/parity.py --impl blood --binary ./bin/git --compare bench/results/
 ## Documentation
 
 - [`docs/install.md`](docs/install.md) — Pinned Blood 0.0.23 install, build, and local showcase steps.
-- [`docs/compatibility.md`](docs/compatibility.md) — Supported surface (142 implemented, 6 partial, 4 deferred) and non-goals.
+- [`docs/compatibility.md`](docs/compatibility.md) — Supported surface (146 implemented, 2 partial, 4 deferred) and non-goals.
 - [`docs/architecture.md`](docs/architecture.md) — Package layout (`git_core`, `git_cli`, `git_ext`), capabilities, and storage engine.
 - [`docs/benchmark-method.md`](docs/benchmark-method.md) — Fixture specs, sanitized env, R12 rules, and reproducibility caveats.
 - [`docs/blood-gaps.md`](docs/blood-gaps.md) — Upstream Blood 0.0.23 std gaps (TLS 1.3 + X.509).

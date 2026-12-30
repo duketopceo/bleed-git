@@ -20,6 +20,7 @@ pub struct HttpResponse {
     pub headers: str,
     pub body: std.bytes.Bytes,
     pub temp_path: str,
+    pub final_url: HttpUrl,
 }
 
 fn http_find_ci(hay: str, needle: str) -> Option<u64> {
@@ -271,13 +272,20 @@ fn http_dns_query(host: str, server_bits: u32) -> Option<u32> needs { std.sys.Ne
     Option.None
 }
 
-fn http_resolve_host(host: str) -> Option<u32> needs { std.sys.Net, std.sys.Fs } {
+fn http_resolve_host(host: str) -> Option<u32> needs { std.sys.Net, std.sys.Fs, std.sys.Dns } {
     if host == "localhost" {
         return Option.Some(2130706433u32)
     }
     match http_parse_ipv4(host) {
         .Some(bits) => return Option.Some(bits),
         .None => (),
+    }
+    let resolved: Vec<str> = try { std.sys.Dns.resolve(host)? } catch { _ => [] }
+    for ip_str in resolved {
+        match http_parse_ipv4(ip_str) {
+            .Some(bits) => return Option.Some(bits),
+            .None => (),
+        }
     }
     match http_hosts_lookup(host) {
         .Some(bits) => return Option.Some(bits),
@@ -361,6 +369,28 @@ fn http_find_bytes(data: [u8], start: u64, end: u64, needle: [u8]) -> Option<u64
     Option.None
 }
 
+fn http_parse_hex_u64(text: str) -> Option<u64> {
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() == 0u64 { return Option.None }
+    let val = 0u64
+    let i = 0u64
+    while i < bytes.len() {
+        let b = bytes[i]
+        let d = if b >= 48u8 && b <= 57u8 {
+            (b - 48u8).to_u64()
+        } else if b >= 97u8 && b <= 102u8 {
+            (b - 97u8 + 10u8).to_u64()
+        } else if b >= 65u8 && b <= 70u8 {
+            (b - 65u8 + 10u8).to_u64()
+        } else {
+            return Option.None
+        }
+        val = val * 16u64 + d
+        i = i + 1u64
+    }
+    Option.Some(val)
+}
+
 fn http_decode_chunked(raw: [u8]) -> Option<Vec<u8>> {
     let out: Vec<u8> = []
     let at = 0u64
@@ -372,7 +402,10 @@ fn http_decode_chunked(raw: [u8]) -> Option<Vec<u8>> {
         let size_text = try { std.text.from_utf8_slice(raw[at..line_end].clone())? } catch { std.Malformed { .. } => return Option.None }
         let semi = std.text.find_sub_in(size_text, 0u64, size_text.len(), ";")
         let clean = match semi { .Some(p) => size_text[0..p].clone(), .None => size_text.clone() }.trim()
-        let size = try { std.num.parse_u64(clean)? } catch { std.Malformed { .. } => return Option.None, std.Overflow { .. } => return Option.None }
+        let size = match http_parse_hex_u64(clean) {
+            .Some(v) => v,
+            .None => return Option.None,
+        }
         at = line_end + 2u64
         if size == 0u64 {
             return Option.Some(out)
@@ -403,10 +436,7 @@ fn http_send_all(raw_fd: i32, data: Vec<u8>) -> bool needs { std.sys.Net } {
     true
 }
 
-pub fn http_request(method: str, url: HttpUrl, suffix: str, content_type: str, protocol_header: Option<str>, body: Vec<u8>) -> HttpResponse needs { std.sys.Net, std.sys.Fs } fails { HttpError } {
-    if url.scheme == "https" {
-        fail .Message("HTTPS is not supported in this build (TLS certificate verification is unavailable); refusing to connect without verification")
-    }
+priv fn http_request_once(method: str, url: HttpUrl, suffix: str, content_type: str, protocol_header: Option<str>, body: Vec<u8>) -> HttpResponse needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { HttpError } {
     let bits = match http_resolve_host(url.host) {
         .Some(value) => value,
         .None => fail .Message("could not resolve host '${url.host}'"),
@@ -414,8 +444,27 @@ pub fn http_request(method: str, url: HttpUrl, suffix: str, content_type: str, p
     let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(bits), url.port)
     let fd_raw = try { std.sys.Net.connect(addr, Option.None)? } catch { std.sys.IoError { .. } => fail .Message("could not connect to ${url.host}:${url.port}") }
     let raw_fd = std.os.into_raw(move fd_raw)
-    let path = "${url.path}${suffix}"
-    let host_header = if url.port == 80u16 { url.host.clone() } else { "${url.host}:${url.port}" }
+    let use_tls = url.scheme == "https"
+    let tls_opt: Option<TlsConn> = if use_tls {
+        let conn = try { tls13_connect(raw_fd, url.host)? } catch {
+            HttpError.Message(text) => {
+                let cfd = std.os.from_raw(raw_fd)
+                std.sys.Net.close_quiet(move cfd)
+                fail .Message(text)
+            }
+        }
+        Option.Some(conn)
+    } else {
+        Option.None
+    }
+    let base_path = if url.path.len() > 1u64 && url.path.ends_with("/") {
+        url.path[0..url.path.len() - 1u64].clone()
+    } else {
+        url.path.clone()
+    }
+    let path = "${base_path}${suffix}"
+    let default_port = (url.scheme == "http" && url.port == 80u16) || (url.scheme == "https" && url.port == 443u16)
+    let host_header = if default_port { url.host.clone() } else { "${url.host}:${url.port}" }
     let auth = if url.user.len() > 0u64 { "Authorization: Basic ${http_b64("${url.user}:${url.password}")}\r\n" } else { "" }
     let proto = match protocol_header {
         .Some(value) => "Git-Protocol: ${value}\r\n",
@@ -432,13 +481,34 @@ pub fn http_request(method: str, url: HttpUrl, suffix: str, content_type: str, p
         } else { false }
     } else { false }
     let _ = encoded
-    let req = "${method} ${path} HTTP/1.1\r\nHost: ${host_header}\r\nUser-Agent: git/bleed-git-0.1\r\n${auth}${proto}${encoding}Content-Type: ${content_type}\r\nContent-Length: ${send_body.len()}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+    let ct_hdr = if content_type.len() > 0u64 { "Content-Type: ${content_type}\r\n" } else { "" }
+    let cl_hdr = if method == "POST" || send_body.len() > 0u64 { "Content-Length: ${send_body.len()}\r\n" } else { "" }
+    let req = "${method} ${path} HTTP/1.1\r\nHost: ${host_header}\r\nUser-Agent: git/bleed-git-0.2\r\n${auth}${proto}${encoding}${ct_hdr}${cl_hdr}Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
     let req_bytes = std.bytes.of_str(req)
     let all = std.bytes.Bytes.with_capacity(req_bytes.len() + send_body.len())
     all.push_bytes(req_bytes)
     all.push_bytes(send_body)
-    if !http_send_all(raw_fd, all.into_vec()) {
-        fail .Message("network write failed")
+    let all_vec = all.into_vec()
+    match move tls_opt {
+        .Some(conn) => {
+            let c = conn
+            try { tls13_write(mut c, all_vec.view_of())? } catch {
+                HttpError.Message(text) => {
+                    let cfd = std.os.from_raw(raw_fd)
+                    std.sys.Net.close_quiet(move cfd)
+                    fail .Message(text)
+                }
+            }
+            tls_opt = Option.Some(c)
+        }
+        .None => {
+            tls_opt = Option.None
+            if !http_send_all(raw_fd, all_vec) {
+                let cfd = std.os.from_raw(raw_fd)
+                std.sys.Net.close_quiet(move cfd)
+                fail .Message("network write failed")
+            }
+        }
     }
     let raw = std.bytes.Bytes.with_capacity(65536u64)
     let chunk = std.bytes.Bytes.with_capacity(65536u64)
@@ -452,16 +522,36 @@ pub fn http_request(method: str, url: HttpUrl, suffix: str, content_type: str, p
     let stream_written: u64 = 0u64
     let stream_raw_fd: i32 = -1i32
     loop {
-        let fd = std.os.from_raw(raw_fd)
-        let n = try {
-            if streaming || accumulating {
-                chunk.clear()
-                std.sys.Net.recv_upto(fd, mut chunk, 65536u64)?
-            } else {
-                std.sys.Net.recv_upto(fd, mut raw, 65536u64)?
+        let n = 0u64
+        match move tls_opt {
+            .Some(conn) => {
+                let c = conn
+                let piece = try { tls13_read_chunk(mut c)? } catch { HttpError.Message(_) => [] }
+                tls_opt = Option.Some(c)
+                n = piece.len()
+                if n > 0u64 {
+                    if streaming || accumulating {
+                        chunk.clear()
+                        chunk.push_bytes(piece.view_of())
+                    } else {
+                        raw.push_bytes(piece.view_of())
+                    }
+                }
             }
-        } catch { std.sys.IoError { .. } => { let _ = std.os.into_raw(move fd); break } }
-        let _ = std.os.into_raw(move fd)
+            .None => {
+                tls_opt = Option.None
+                let fd = std.os.from_raw(raw_fd)
+                n = try {
+                    if streaming || accumulating {
+                        chunk.clear()
+                        std.sys.Net.recv_upto(fd, mut chunk, 65536u64)?
+                    } else {
+                        std.sys.Net.recv_upto(fd, mut raw, 65536u64)?
+                    }
+                } catch { std.sys.IoError { .. } => { let _ = std.os.into_raw(move fd); break } }
+                let _ = std.os.into_raw(move fd)
+            }
+        }
         if n == 0u64 { break }
         if accumulating {
             accum.push_bytes(chunk.view_of())
@@ -552,7 +642,7 @@ pub fn http_request(method: str, url: HttpUrl, suffix: str, content_type: str, p
     if stream_path.len() > 0u64 {
         let file_fd = std.os.from_raw(stream_raw_fd)
         std.sys.Fs.close_quiet(move file_fd)
-        return HttpResponse { status: status, headers: header_text.clone(), body: std.bytes.Bytes.new(), temp_path: stream_path.clone() }
+        return HttpResponse { status: status, headers: header_text.clone(), body: std.bytes.Bytes.new(), temp_path: stream_path.clone(), final_url: url.clone() }
     }
     let body_out: std.bytes.Bytes = if chunked {
         let decoded_raw: Vec<u8> = match http_decode_chunked(view[body_offset..view.len()]) { .Some(v) => v, .None => fail .Message("invalid chunked HTTP response") }
@@ -568,7 +658,76 @@ pub fn http_request(method: str, url: HttpUrl, suffix: str, content_type: str, p
         raw.consume(body_offset)
         raw
     }
-    HttpResponse { status: status, headers: header_text.clone(), body: body_out, temp_path: "" }
+    HttpResponse { status: status, headers: header_text.clone(), body: body_out, temp_path: "", final_url: url.clone() }
+}
+
+pub fn http_strip_info_refs(url: HttpUrl) -> HttpUrl {
+    match std.text.find_sub_in(url.path, 0u64, url.path.len(), "/info/refs") {
+        .Some(pos) => HttpUrl {
+            raw: url.raw.clone(),
+            scheme: url.scheme.clone(),
+            host: url.host.clone(),
+            port: url.port,
+            path: url.path[0..pos].clone(),
+            user: url.user.clone(),
+            password: url.password.clone(),
+            ip_bits: url.ip_bits,
+        },
+        .None => url.clone(),
+    }
+}
+
+pub fn http_request(method: str, url: HttpUrl, suffix: str, content_type: str, protocol_header: Option<str>, body: Vec<u8>) -> HttpResponse needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { HttpError } {
+    let cur_url = url.clone()
+    let cur_suffix = suffix.clone()
+    let hops = 0u64
+    while hops < 5u64 {
+        let resp = http_request_once(method, cur_url, cur_suffix, content_type, protocol_header, body)?
+        if resp.status == 301u64 || resp.status == 302u64 || resp.status == 307u64 || resp.status == 308u64 {
+            match http_header_value(resp.headers, "Location") {
+                .Some(loc) => {
+                    let target = loc.trim()
+                    if target.starts_with("http://") || target.starts_with("https://") {
+                        let next_url = parse_http_url(target)?
+                        if next_url.user.len() == 0u64 && next_url.scheme == cur_url.scheme && next_url.host == cur_url.host && next_url.port == cur_url.port {
+                            cur_url = HttpUrl {
+                                raw: next_url.raw.clone(),
+                                scheme: next_url.scheme.clone(),
+                                host: next_url.host.clone(),
+                                port: next_url.port,
+                                path: next_url.path.clone(),
+                                user: cur_url.user.clone(),
+                                password: cur_url.password.clone(),
+                                ip_bits: next_url.ip_bits,
+                            }
+                        } else {
+                            cur_url = next_url
+                        }
+                        cur_suffix = ""
+                        hops = hops + 1u64
+                        continue
+                    } else if target.starts_with("/") {
+                        cur_url = HttpUrl {
+                            raw: cur_url.raw.clone(),
+                            scheme: cur_url.scheme.clone(),
+                            host: cur_url.host.clone(),
+                            port: cur_url.port,
+                            path: target.clone(),
+                            user: cur_url.user.clone(),
+                            password: cur_url.password.clone(),
+                            ip_bits: cur_url.ip_bits,
+                        }
+                        cur_suffix = ""
+                        hops = hops + 1u64
+                        continue
+                    }
+                }
+                .None => (),
+            }
+        }
+        return resp
+    }
+    fail .Message("too many HTTP redirects")
 }
 
 test "http url parse and base64" {

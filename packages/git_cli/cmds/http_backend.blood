@@ -226,7 +226,7 @@ fn hb_handle_info_refs(git_dir: str, query: str) needs { std.sys.Fs, std.sys.Std
     hb_error("403 Forbidden", "Unsupported service")
 }
 
-fn hb_handle_upload(git_dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net } {
+fn hb_handle_upload(git_dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     if !hb_export_ok(git_dir) {
         hb_error("403 Forbidden", "Repository not exported")
         return ()
@@ -275,7 +275,7 @@ fn hb_handle_receive(git_dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.En
     write_stdout_bytes(report_bytes)
 }
 
-pub fn run_http_backend(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+pub fn run_http_backend(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let _ = opts
     let method = hb_env_or("REQUEST_METHOD", "GET").upper()
     let root = match hb_env("GIT_PROJECT_ROOT") {

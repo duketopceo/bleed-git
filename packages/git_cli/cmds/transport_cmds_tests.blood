@@ -26,7 +26,7 @@ priv fn transport_env() needs { std.sys.Env.TestControl } {
 }
 
 test "update-server-info lists peeled annotated tags and empty pack list" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         transport_env()
         transport_clear()
         assert run_in(transport_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
@@ -51,7 +51,7 @@ test "update-server-info lists peeled annotated tags and empty pack list" {
 }
 
 test "url-parse command prints normalized components" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         transport_env()
         transport_clear()
         assert run_in(transport_args(["url-parse", "-c", "path", "git@example.com:repo.git"]), "/work") == 0

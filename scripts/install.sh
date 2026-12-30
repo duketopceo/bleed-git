@@ -6,7 +6,7 @@
 set -eu
 
 REPO="${BLEED_GIT_REPO:-duketopceo/bleed-git}"
-VERSION="${BLEED_GIT_VERSION:-v0.2.0}"
+VERSION="${BLEED_GIT_VERSION:-v0.3.0}"
 PREFIX="${BLEED_GIT_PREFIX:-$HOME/.local/bin}"
 BLOOD_BIN="${BLOOD_BIN:-$HOME/.blood/bin/blood}"
 FROM_SOURCE=0

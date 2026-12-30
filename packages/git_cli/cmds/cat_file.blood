@@ -193,7 +193,7 @@ fn cat_emit_missing(name: str, nul: bool) needs { std.sys.Stdio } {
     cat_term(nul)
 }
 
-fn cat_single(parsed: CatOptions, git_dir: str) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Net } fails { CliError } {
+fn cat_single(parsed: CatOptions, git_dir: str) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { CliError } {
     let raw_name = match parsed.object { .Some(v) => v, .None => "" }
     if parsed.mode == "exists" {
         match cat_resolve_name(git_dir, raw_name) {
@@ -267,7 +267,7 @@ fn cat_batch(parsed: CatOptions, git_dir: str) -> () needs { std.sys.Fs, std.sys
     }
 }
 
-fn cat_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Net } fails { CliError } {
+fn cat_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { CliError } {
     let parsed = cat_parse(opts.command_args)?
     let git_dir = cat_require_git_dir(opts)?
     if parsed.batch || parsed.batch_check {
@@ -277,7 +277,7 @@ fn cat_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Stdio, std
     }
 }
 
-pub fn run_cat_file(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Net } {
+pub fn run_cat_file(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     try {
         cat_execute(opts)?
         EXIT_OK

@@ -112,7 +112,7 @@ fn fetch_pack_find_ref(refs: Vec<git_core.RemoteRef>, name: str) -> Option<git_c
     Option.None
 }
 
-pub fn run_fetch_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+pub fn run_fetch_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let parsed = try {
         fetch_pack_parse(opts.command_args)?
     } catch {

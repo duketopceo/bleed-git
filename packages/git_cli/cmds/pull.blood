@@ -35,7 +35,7 @@ fn pull_fetch_head_targets(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
-pub fn run_pull(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+pub fn run_pull(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let fetch_args: Vec<str> = []
     let rebase = false
     let ff_only = false

@@ -107,7 +107,7 @@ fn daemon_log(verbose: bool, text: str) needs { std.sys.Stdio } {
     }
 }
 
-pub fn run_daemon(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+pub fn run_daemon(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let parsed = try {
         daemon_parse(opts.command_args)?
     } catch {

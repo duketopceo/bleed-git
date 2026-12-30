@@ -147,9 +147,10 @@ fn checkout_flatten_store(git_dir: str, store: PackedStore, has_store: bool, fas
     sort_index_entries(sorted)
 }
 
-fn checkout_write_file_stat(path: str, data: Vec<u8>) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+fn checkout_write_file_stat(path: str, data: Vec<u8>, mode: u32) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let perm = if mode == 33261u32 { 493u32 } else { 420u32 }
     let fd = try {
-        std.sys.Fs.open_os(std.path.OsPath.from_str(path), .ReadWriteCreateTrunc)?
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateTrunc, perm)?
     } catch {
         std.sys.IoError { .. } => return Option.None
     }
@@ -215,7 +216,7 @@ fn checkout_fresh_chunk_body(job: CheckoutFreshJob, store: PackedStore, fast_fd:
             let link_target = try { std.text.from_utf8_slice(obj.data)? } catch { std.Malformed { .. } => fail .Message("invalid symlink target") }
             try { std.sys.Fs.symlink(link_target, abs)? } catch { std.sys.IoError { .. } => fail .Message("could not create symlink '${abs}'") }
         } else {
-            match checkout_write_file_stat(abs, obj.data) {
+            match checkout_write_file_stat(abs, obj.data, entry.mode) {
                 .Some(found) => { st_opt = Option.Some(found) }
                 .None => fail .Message("could not write '${abs}'"),
             }
@@ -428,7 +429,7 @@ fn checkout_apply_tree_body(git_dir: str, work_tree: str, current_tree: Option<s
                     checkout_remove_path(abs)
                 }
             }
-            match checkout_write_file_stat(abs, obj.data) {
+            match checkout_write_file_stat(abs, obj.data, entry.mode) {
                 .Some(found) => { st_opt = Option.Some(found) }
                 .None => fail .Message("could not write '${abs}'"),
             }

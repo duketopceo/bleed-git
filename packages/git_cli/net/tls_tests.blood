@@ -1,0 +1,100 @@
+namespace git_cli
+
+priv fn tls_test_hex(hex: str) -> Vec<u8> {
+    let raw = std.bytes.of_str(hex)
+    let out: Vec<u8> = []
+    let i = 0u64
+    while i + 1u64 < raw.len() {
+        let hi = match http_parse_hex_u64(hex[i..i + 1u64]) { .Some(v) => v, .None => 0u64 }
+        let lo = match http_parse_hex_u64(hex[i + 1u64..i + 2u64]) { .Some(v) => v, .None => 0u64 }
+        out.push(((hi << 4u64) | lo).to_u8())
+        i = i + 2u64
+    }
+    out
+}
+
+test "tls bigint montgomery modpow and inverse" {
+    let base = bu_from_u32(7u32)
+    let exp = bu_from_u32(13u32)
+    let m19 = bu_from_u32(19u32)
+    let r = bu_pow_mod(base, exp, m19)
+    assert bu_cmp(r, bu_from_u32(7u32)) == 0i8
+
+    let p = bu_from_u32(1000000007u32)
+    let a = bu_from_u32(123456789u32)
+    let inv = bu_inv_mod_prime(a, p)
+    let prod = bu_mul_mod_odd(a, inv, p)
+    assert bu_cmp(prod, bu_from_u32(1u32)) == 0i8
+
+    let p256_p = bu_from_be(tls_test_hex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff").view_of())
+    let x = bu_from_be(tls_test_hex("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296").view_of())
+    let x_inv = bu_inv_mod_prime(x, p256_p)
+    let one = bu_mul_mod_odd(x, x_inv, p256_p)
+    assert bu_cmp(one, bu_from_u32(1u32)) == 0i8
+}
+
+test "tls x509 hostname wildcard and ip matching" {
+    assert x509_match_dns_pattern("github.com", "github.com")
+    assert x509_match_dns_pattern("GITHUB.COM", "github.com")
+    assert x509_match_dns_pattern("*.github.com", "api.github.com")
+    assert !x509_match_dns_pattern("*.github.com", "github.com")
+    assert !x509_match_dns_pattern("*.github.com", "a.b.github.com")
+    assert !x509_match_dns_pattern("*.com", "github.com")
+
+    let cert = X509Cert {
+        tbs_raw: [],
+        issuer_raw: [],
+        subject_raw: [],
+        subject_cn: "fallback.invalid",
+        san_dns: ["*.example.org", "localhost"],
+        san_ips: [[127u8, 0u8, 0u8, 1u8]],
+        not_before: 0i64,
+        not_after: 0i64,
+        is_ca: false,
+        pub_key: TlsPubKey { kind: PUBKEY_UNKNOWN, rsa_n: [], rsa_e: [], raw_key: [] },
+        sig_alg: 0u16,
+        sig_bytes: [],
+    }
+    assert x509_match_host(cert, "git.example.org")
+    assert x509_match_host(cert, "localhost")
+    assert x509_match_host(cert, "127.0.0.1")
+    assert !x509_match_host(cert, "127.0.0.2")
+    assert !x509_match_host(cert, "fallback.invalid")
+}
+
+test "tls x509 time and der parsing" {
+    let utc_raw: Vec<u8> = [0x17u8, 13u8]
+    for b in std.bytes.of_str("260101000000Z") { utc_raw.push(b) }
+    let utc_el = match der_read(utc_raw.view_of(), 0u64) {
+        .Some(e) => e,
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    assert x509_parse_time(utc_raw.view_of(), utc_el) == Option.Some(1767225600i64)
+
+    let gen_raw: Vec<u8> = [0x18u8, 15u8]
+    for b in std.bytes.of_str("20260101000000Z") { gen_raw.push(b) }
+    let gen_el = match der_read(gen_raw.view_of(), 0u64) {
+        .Some(e) => e,
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    assert x509_parse_time(gen_raw.view_of(), gen_el) == Option.Some(1767225600i64)
+}
+
+test "http hex chunked decoding and info refs strip" {
+    assert http_parse_hex_u64("a") == Option.Some(10u64)
+    assert http_parse_hex_u64("1F") == Option.Some(31u64)
+    assert http_parse_hex_u64("0") == Option.Some(0u64)
+    assert http_parse_hex_u64("zz") == Option.None
+
+    let chunked = std.bytes.of_str("a;ext=1\r\n0123456789\r\n2\r\nok\r\n0\r\n\r\n")
+    let decoded = match http_decode_chunked(chunked) {
+        .Some(v) => v,
+        .None => fail std.Malformed { at: 0u64 },
+    }
+    let text = std.text.from_utf8_slice(decoded.view_of())?
+    assert text == "0123456789ok"
+
+    let u = try { parse_http_url("https://github.com/duketopceo/bleed-git.git/info/refs?service=git-upload-pack")? } catch { HttpError.Message(_) => fail std.Malformed { at: 0u64 } }
+    let stripped = http_strip_info_refs(u)
+    assert stripped.path == "/duketopceo/bleed-git.git"
+}

@@ -1,11 +1,11 @@
 namespace git_cli
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Process } {
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let cwd = std.path.resolve(".") ?? "."
     run_in(args, cwd)
 }
 
-pub fn run_parallel(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Threads, std.sys.Process } {
+pub fn run_parallel(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Threads, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let cwd = std.path.resolve(".") ?? "."
     let maybe_parallel = false
     for a in args {
@@ -35,7 +35,7 @@ pub fn run_parallel(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std
     dispatch(parsed)
 }
 
-fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Process } {
+fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let parsed = try { parse_global(args, initial_cwd)? } catch { err => {
         report_error(err)
         return exit_code(err)
@@ -43,7 +43,7 @@ fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sys.St
     dispatch(parsed)
 }
 
-pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Process } {
+pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     if opts.is_help_requested {
         if !opts.command_args.is_empty() {
             if opts.command_args[0].starts_with("-") {

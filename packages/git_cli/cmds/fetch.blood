@@ -230,7 +230,7 @@ fn fetch_update_tracking_ref(git_dir: str, name: str, oid: str, ident: str, mess
     true
 }
 
-pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw: str, refs: Vec<git_core.RemoteRef>, quiet: bool, clone_mode: bool, clone_branch: Option<str>, merge_ref: Option<str>, write_fetch_head: bool, ident: str, filter: str) -> SyncOutcome needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { CliError } {
+pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw: str, refs: Vec<git_core.RemoteRef>, quiet: bool, clone_mode: bool, clone_branch: Option<str>, merge_ref: Option<str>, write_fetch_head: bool, ident: str, filter: str) -> SyncOutcome needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { CliError } {
     let head_oid = fetch_ref_oid(refs, "HEAD")
     let head_target = git_core.refs_head_target(refs)
     let effective_head: Option<str> = match head_oid.clone() {
@@ -600,7 +600,7 @@ fn fetch_local_run(
     0u8
 }
 
-pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let args = opts.command_args
     let quiet = false
     let no_tags = false
@@ -774,7 +774,7 @@ pub fn promisor_active(git_dir: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-pub fn promisor_fetch_oids(git_dir: str, oids: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+pub fn promisor_fetch_oids(git_dir: str, oids: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     if oids.len() == 0u64 {
         return true
     }
@@ -854,7 +854,7 @@ pub fn promisor_fetch_oids(git_dir: str, oids: Vec<str>) -> bool needs { std.sys
     installed
 }
 
-pub fn promisor_ensure_tree(git_dir: str, tree_oid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+pub fn promisor_ensure_tree(git_dir: str, tree_oid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     if !promisor_active(git_dir) {
         return true
     }
@@ -876,7 +876,7 @@ pub fn promisor_ensure_tree(git_dir: str, tree_oid: str) -> bool needs { std.sys
     promisor_fetch_oids(git_dir, missing)
 }
 
-pub fn promisor_ensure_oid(git_dir: str, oid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+pub fn promisor_ensure_oid(git_dir: str, oid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     if git_core.object_exists(git_dir, oid) {
         return true
     }

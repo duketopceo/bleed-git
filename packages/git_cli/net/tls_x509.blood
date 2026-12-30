@@ -1,0 +1,598 @@
+namespace git_cli
+
+@derive(Copy)
+struct DerElem {
+    tag: u8
+    start: u64
+    content_start: u64
+    end: u64
+}
+
+priv fn der_read(data: [u8], pos: u64) -> Option<DerElem> {
+    if pos + 2u64 > data.len() { return Option.None }
+    let tag = data[pos]
+    let len_byte = data[pos + 1u64]
+    let content_start = pos + 2u64
+    let length = 0u64
+    if (len_byte & 0x80u8) == 0u8 {
+        length = len_byte.to_u64()
+    } else {
+        let num_octets = (len_byte & 0x7fu8).to_u64()
+        if num_octets == 0u64 || num_octets > 4u64 || pos + 2u64 + num_octets > data.len() {
+            return Option.None
+        }
+        content_start = pos + 2u64 + num_octets
+        let i = 0u64
+        while i < num_octets {
+            length = (length << 8u64) | data[pos + 2u64 + i].to_u64()
+            i = i + 1u64
+        }
+    }
+    let end = content_start + length
+    if end > data.len() { return Option.None }
+    Option.Some(DerElem { tag, start: pos, content_start, end })
+}
+
+priv fn bytes_eq_slice(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn copy_slice(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    for b in s { out.push(b) }
+    out
+}
+
+priv fn x509_sig_alg_from_oid(data: [u8], alg_seq: DerElem) -> u16 {
+    let oid_el = match der_read(data, alg_seq.content_start) { .Some(e) => e, .None => return 0u16 }
+    if oid_el.tag != 0x06u8 { return 0u16 }
+    let oid = data[oid_el.content_start..oid_el.end]
+    // sha256WithRSAEncryption: 1.2.840.113549.1.1.11
+    if bytes_eq_slice(oid, [0x2au8, 0x86u8, 0x48u8, 0x86u8, 0xf7u8, 0x0du8, 0x01u8, 0x01u8, 0x0bu8]) { return SIG_RSA_PKCS1_SHA256 }
+    // sha384WithRSAEncryption: 1.2.840.113549.1.1.12
+    if bytes_eq_slice(oid, [0x2au8, 0x86u8, 0x48u8, 0x86u8, 0xf7u8, 0x0du8, 0x01u8, 0x01u8, 0x0cu8]) { return SIG_RSA_PKCS1_SHA384 }
+    // sha512WithRSAEncryption: 1.2.840.113549.1.1.13
+    if bytes_eq_slice(oid, [0x2au8, 0x86u8, 0x48u8, 0x86u8, 0xf7u8, 0x0du8, 0x01u8, 0x01u8, 0x0du8]) { return SIG_RSA_PKCS1_SHA512 }
+    // ecdsa-with-SHA256: 1.2.840.10045.4.3.2
+    if bytes_eq_slice(oid, [0x2au8, 0x86u8, 0x48u8, 0xceu8, 0x3du8, 0x04u8, 0x03u8, 0x02u8]) { return SIG_ECDSA_P256_SHA256 }
+    // ecdsa-with-SHA384: 1.2.840.10045.4.3.3
+    if bytes_eq_slice(oid, [0x2au8, 0x86u8, 0x48u8, 0xceu8, 0x3du8, 0x04u8, 0x03u8, 0x03u8]) { return SIG_ECDSA_P384_SHA384 }
+    // ecdsa-with-SHA512: 1.2.840.10045.4.3.4
+    if bytes_eq_slice(oid, [0x2au8, 0x86u8, 0x48u8, 0xceu8, 0x3du8, 0x04u8, 0x03u8, 0x04u8]) { return SIG_ECDSA_SHA512 }
+    // id-Ed25519: 1.3.101.112
+    if bytes_eq_slice(oid, [0x2bu8, 0x65u8, 0x70u8]) { return SIG_ED25519 }
+    // id-RSASSA-PSS: 1.2.840.113549.1.1.10
+    if bytes_eq_slice(oid, [0x2au8, 0x86u8, 0x48u8, 0x86u8, 0xf7u8, 0x0du8, 0x01u8, 0x01u8, 0x0au8]) {
+        if oid_el.end < alg_seq.end {
+            match der_read(data, oid_el.end) {
+                .Some(params) => if params.tag == 0x30u8 {
+                    match der_read(data, params.content_start) {
+                        .Some(ctx0) => if ctx0.tag == 0xa0u8 {
+                            match der_read(data, ctx0.content_start) {
+                                .Some(hseq) => match der_read(data, hseq.content_start) {
+                                    .Some(hoid) => {
+                                        let hb = data[hoid.content_start..hoid.end]
+                                        // SHA-256: 2.16.840.1.101.3.4.2.1
+                                        if bytes_eq_slice(hb, [0x60u8, 0x86u8, 0x48u8, 0x01u8, 0x65u8, 0x03u8, 0x04u8, 0x02u8, 0x01u8]) { return SIG_RSA_PSS_SHA256 }
+                                        // SHA-384: 2.16.840.1.101.3.4.2.2
+                                        if bytes_eq_slice(hb, [0x60u8, 0x86u8, 0x48u8, 0x01u8, 0x65u8, 0x03u8, 0x04u8, 0x02u8, 0x02u8]) { return SIG_RSA_PSS_SHA384 }
+                                        // SHA-512: 2.16.840.1.101.3.4.2.3
+                                        if bytes_eq_slice(hb, [0x60u8, 0x86u8, 0x48u8, 0x01u8, 0x65u8, 0x03u8, 0x04u8, 0x02u8, 0x03u8]) { return SIG_RSA_PSS_SHA512 }
+                                    }
+                                    .None => (),
+                                }
+                                .None => (),
+                            }
+                        }
+                        .None => (),
+                    }
+                }
+                .None => (),
+            }
+        }
+        return SIG_RSA_PSS_SHA256
+    }
+    0u16
+}
+
+priv fn x509_parse_spki(data: [u8], spki_seq: DerElem) -> TlsPubKey {
+    let unknown = TlsPubKey { kind: PUBKEY_UNKNOWN, rsa_n: [], rsa_e: [], raw_key: [] }
+    let alg_seq = match der_read(data, spki_seq.content_start) { .Some(e) => e, .None => return unknown }
+    if alg_seq.tag != 0x30u8 { return unknown }
+    let oid_el = match der_read(data, alg_seq.content_start) { .Some(e) => e, .None => return unknown }
+    if oid_el.tag != 0x06u8 { return unknown }
+    let oid = data[oid_el.content_start..oid_el.end]
+    let bits_el = match der_read(data, alg_seq.end) { .Some(e) => e, .None => return unknown }
+    if bits_el.tag != 0x03u8 || bits_el.content_start >= bits_el.end { return unknown }
+    if data[bits_el.content_start] != 0u8 { return unknown }
+    let key_bytes = data[bits_el.content_start + 1u64..bits_el.end]
+
+    // rsaEncryption: 1.2.840.113549.1.1.1
+    if bytes_eq_slice(oid, [0x2au8, 0x86u8, 0x48u8, 0x86u8, 0xf7u8, 0x0du8, 0x01u8, 0x01u8, 0x01u8]) {
+        let rsa_seq = match der_read(key_bytes, 0u64) { .Some(e) => e, .None => return unknown }
+        if rsa_seq.tag != 0x30u8 { return unknown }
+        let n_el = match der_read(key_bytes, rsa_seq.content_start) { .Some(e) => e, .None => return unknown }
+        let e_el = match der_read(key_bytes, n_el.end) { .Some(e) => e, .None => return unknown }
+        if n_el.tag != 0x02u8 || e_el.tag != 0x02u8 { return unknown }
+        return TlsPubKey {
+            kind: PUBKEY_RSA,
+            rsa_n: copy_slice(key_bytes[n_el.content_start..n_el.end]),
+            rsa_e: copy_slice(key_bytes[e_el.content_start..e_el.end]),
+            raw_key: [],
+        }
+    }
+    // id-ecPublicKey: 1.2.840.10045.2.1
+    if bytes_eq_slice(oid, [0x2au8, 0x86u8, 0x48u8, 0xceu8, 0x3du8, 0x02u8, 0x01u8]) {
+        let curve_el = match der_read(data, oid_el.end) { .Some(e) => e, .None => return unknown }
+        if curve_el.tag != 0x06u8 { return unknown }
+        let curve_oid = data[curve_el.content_start..curve_el.end]
+        // prime256v1 (P-256): 1.2.840.10045.3.1.7
+        if bytes_eq_slice(curve_oid, [0x2au8, 0x86u8, 0x48u8, 0xceu8, 0x3du8, 0x03u8, 0x01u8, 0x07u8]) {
+            return TlsPubKey { kind: PUBKEY_P256, rsa_n: [], rsa_e: [], raw_key: copy_slice(key_bytes) }
+        }
+        // secp384r1 (P-384): 1.3.132.0.34
+        if bytes_eq_slice(curve_oid, [0x2bu8, 0x81u8, 0x04u8, 0x00u8, 0x22u8]) {
+            return TlsPubKey { kind: PUBKEY_P384, rsa_n: [], rsa_e: [], raw_key: copy_slice(key_bytes) }
+        }
+        return unknown
+    }
+    // id-Ed25519: 1.3.101.112
+    if bytes_eq_slice(oid, [0x2bu8, 0x65u8, 0x70u8]) {
+        return TlsPubKey { kind: PUBKEY_ED25519, rsa_n: [], rsa_e: [], raw_key: copy_slice(key_bytes) }
+    }
+    unknown
+}
+
+priv fn x509_parse_digits(s: [u8], pos: u64, count: u64) -> Option<i64> {
+    if pos + count > s.len() { return Option.None }
+    let val = 0i64
+    let i = 0u64
+    while i < count {
+        let b = s[pos + i]
+        if b < 48u8 || b > 57u8 { return Option.None }
+        val = val * 10i64 + (b - 48u8).to_i64()
+        i = i + 1u64
+    }
+    Option.Some(val)
+}
+
+// Convert Gregorian UTC date/time to Unix seconds (Howard Hinnant civil-from-days formula).
+priv fn x509_civil_to_unix(year: i64, month: i64, day: i64, hour: i64, minute: i64, sec: i64) -> i64 {
+    let y = if month <= 2i64 { year - 1i64 } else { year }
+    let era = if y >= 0i64 { y / 400i64 } else { (y - 399i64) / 400i64 }
+    let yoe = y - era * 400i64
+    let mp = if month > 2i64 { month - 3i64 } else { month + 9i64 }
+    let doy = (153i64 * mp + 2i64) / 5i64 + day - 1i64
+    let doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    let days = era * 146097i64 + doe - 719468i64
+    days * 86400i64 + hour * 3600i64 + minute * 60i64 + sec
+}
+
+priv fn x509_parse_time(data: [u8], el: DerElem) -> Option<i64> {
+    let raw = data[el.content_start..el.end]
+    if el.tag == 0x17u8 {
+        // UTCTime: YYMMDDHHMMSSZ
+        if raw.len() < 13u64 { return Option.None }
+        let yy = match x509_parse_digits(raw, 0u64, 2u64) { .Some(v) => v, .None => return Option.None }
+        let year = if yy >= 50i64 { 1900i64 + yy } else { 2000i64 + yy }
+        let mo = match x509_parse_digits(raw, 2u64, 2u64) { .Some(v) => v, .None => return Option.None }
+        let dy = match x509_parse_digits(raw, 4u64, 2u64) { .Some(v) => v, .None => return Option.None }
+        let hr = match x509_parse_digits(raw, 6u64, 2u64) { .Some(v) => v, .None => return Option.None }
+        let mn = match x509_parse_digits(raw, 8u64, 2u64) { .Some(v) => v, .None => return Option.None }
+        let sc = match x509_parse_digits(raw, 10u64, 2u64) { .Some(v) => v, .None => return Option.None }
+        return Option.Some(x509_civil_to_unix(year, mo, dy, hr, mn, sc))
+    }
+    if el.tag == 0x18u8 {
+        // GeneralizedTime: YYYYMMDDHHMMSSZ
+        if raw.len() < 15u64 { return Option.None }
+        let year = match x509_parse_digits(raw, 0u64, 4u64) { .Some(v) => v, .None => return Option.None }
+        let mo = match x509_parse_digits(raw, 4u64, 2u64) { .Some(v) => v, .None => return Option.None }
+        let dy = match x509_parse_digits(raw, 6u64, 2u64) { .Some(v) => v, .None => return Option.None }
+        let hr = match x509_parse_digits(raw, 8u64, 2u64) { .Some(v) => v, .None => return Option.None }
+        let mn = match x509_parse_digits(raw, 10u64, 2u64) { .Some(v) => v, .None => return Option.None }
+        let sc = match x509_parse_digits(raw, 12u64, 2u64) { .Some(v) => v, .None => return Option.None }
+        return Option.Some(x509_civil_to_unix(year, mo, dy, hr, mn, sc))
+    }
+    Option.None
+}
+
+priv fn x509_extract_cn(name_der: [u8]) -> str {
+    let seq = match der_read(name_der, 0u64) { .Some(e) => e, .None => return "" }
+    if seq.tag != 0x30u8 { return "" }
+    let pos = seq.content_start
+    while pos < seq.end {
+        let rdn = match der_read(name_der, pos) { .Some(e) => e, .None => break }
+        if rdn.tag == 0x31u8 {
+            let ap = rdn.content_start
+            while ap < rdn.end {
+                let atv = match der_read(name_der, ap) { .Some(e) => e, .None => break }
+                if atv.tag == 0x30u8 {
+                    let oid_el = match der_read(name_der, atv.content_start) { .Some(e) => e, .None => break }
+                    let val_el = match der_read(name_der, oid_el.end) { .Some(e) => e, .None => break }
+                    // commonName: 2.5.4.3 = 55 04 03
+                    if oid_el.tag == 0x06u8 && bytes_eq_slice(name_der[oid_el.content_start..oid_el.end], [0x55u8, 0x04u8, 0x03u8]) {
+                        let s = try { std.bytes.to_str(name_der[val_el.content_start..val_el.end])? } catch { std.Malformed { .. } => "" }
+                        if s.len() > 0u64 { return s }
+                    }
+                }
+                ap = atv.end
+            }
+        }
+        pos = rdn.end
+    }
+    ""
+}
+
+struct X509Cert {
+    tbs_raw: Vec<u8>
+    issuer_raw: Vec<u8>
+    subject_raw: Vec<u8>
+    subject_cn: str
+    san_dns: Vec<str>
+    san_ips: Vec<Vec<u8>>
+    not_before: i64
+    not_after: i64
+    is_ca: bool
+    pub_key: TlsPubKey
+    sig_alg: u16
+    sig_bytes: Vec<u8>
+}
+
+priv fn x509_parse(der: [u8]) -> Option<X509Cert> {
+    let cert_seq = match der_read(der, 0u64) { .Some(e) => e, .None => return Option.None }
+    if cert_seq.tag != 0x30u8 { return Option.None }
+    let tbs = match der_read(der, cert_seq.content_start) { .Some(e) => e, .None => return Option.None }
+    if tbs.tag != 0x30u8 { return Option.None }
+    let sig_alg_el = match der_read(der, tbs.end) { .Some(e) => e, .None => return Option.None }
+    let sig_val_el = match der_read(der, sig_alg_el.end) { .Some(e) => e, .None => return Option.None }
+    if sig_alg_el.tag != 0x30u8 || sig_val_el.tag != 0x03u8 { return Option.None }
+    if sig_val_el.content_start >= sig_val_el.end || der[sig_val_el.content_start] != 0u8 { return Option.None }
+
+    let sig_alg = x509_sig_alg_from_oid(der, sig_alg_el)
+    let sig_bytes = copy_slice(der[sig_val_el.content_start + 1u64..sig_val_el.end])
+
+    let pos = tbs.content_start
+    // Optional [0] EXPLICIT version
+    let first = match der_read(der, pos) { .Some(e) => e, .None => return Option.None }
+    if first.tag == 0xa0u8 {
+        pos = first.end
+    }
+    // serialNumber
+    let serial = match der_read(der, pos) { .Some(e) => e, .None => return Option.None }
+    pos = serial.end
+    // signature AlgorithmIdentifier
+    let tbs_sig = match der_read(der, pos) { .Some(e) => e, .None => return Option.None }
+    pos = tbs_sig.end
+    // issuer Name
+    let issuer = match der_read(der, pos) { .Some(e) => e, .None => return Option.None }
+    pos = issuer.end
+    // validity SEQUENCE { notBefore, notAfter }
+    let validity = match der_read(der, pos) { .Some(e) => e, .None => return Option.None }
+    if validity.tag != 0x30u8 { return Option.None }
+    let nb_el = match der_read(der, validity.content_start) { .Some(e) => e, .None => return Option.None }
+    let na_el = match der_read(der, nb_el.end) { .Some(e) => e, .None => return Option.None }
+    let not_before = match x509_parse_time(der, nb_el) { .Some(v) => v, .None => return Option.None }
+    let not_after = match x509_parse_time(der, na_el) { .Some(v) => v, .None => return Option.None }
+    pos = validity.end
+    // subject Name
+    let subject = match der_read(der, pos) { .Some(e) => e, .None => return Option.None }
+    pos = subject.end
+    // subjectPublicKeyInfo
+    let spki = match der_read(der, pos) { .Some(e) => e, .None => return Option.None }
+    if spki.tag != 0x30u8 { return Option.None }
+    let pub_key = x509_parse_spki(der, spki)
+    pos = spki.end
+
+    let san_dns: Vec<str> = []
+    let san_ips: Vec<Vec<u8>> = []
+    let is_ca = false
+
+    // Optional issuerUniqueID [1], subjectUniqueID [2], extensions [3]
+    while pos < tbs.end {
+        let opt = match der_read(der, pos) { .Some(e) => e, .None => break }
+        if opt.tag == 0xa3u8 {
+            match der_read(der, opt.content_start) {
+                .Some(exts_seq) => if exts_seq.tag == 0x30u8 {
+                    let ep = exts_seq.content_start
+                    while ep < exts_seq.end {
+                        let ext = match der_read(der, ep) { .Some(e) => e, .None => break }
+                        if ext.tag == 0x30u8 {
+                            let eoid = match der_read(der, ext.content_start) { .Some(e) => e, .None => break }
+                            let next_el = match der_read(der, eoid.end) { .Some(e) => e, .None => break }
+                            // Skip optional BOOLEAN critical
+                            let eval_el = if next_el.tag == 0x01u8 {
+                                match der_read(der, next_el.end) { .Some(e) => e, .None => break }
+                            } else {
+                                next_el
+                            }
+                            if eoid.tag == 0x06u8 && eval_el.tag == 0x04u8 {
+                                let oid_b = der[eoid.content_start..eoid.end]
+                                let val_b = der[eval_el.content_start..eval_el.end]
+                                // basicConstraints: 2.5.29.19 = 55 1d 13
+                                if bytes_eq_slice(oid_b, [0x55u8, 0x1du8, 0x13u8]) {
+                                    match der_read(val_b, 0u64) {
+                                        .Some(bc_seq) => if bc_seq.tag == 0x30u8 && bc_seq.content_start < bc_seq.end {
+                                            match der_read(val_b, bc_seq.content_start) {
+                                                .Some(ca_el) => if ca_el.tag == 0x01u8 && ca_el.content_start < ca_el.end {
+                                                    if val_b[ca_el.content_start] != 0u8 { is_ca = true }
+                                                }
+                                                .None => (),
+                                            }
+                                        }
+                                        .None => (),
+                                    }
+                                }
+                                // subjectAltName: 2.5.29.17 = 55 1d 11
+                                if bytes_eq_slice(oid_b, [0x55u8, 0x1du8, 0x11u8]) {
+                                    match der_read(val_b, 0u64) {
+                                        .Some(san_seq) => if san_seq.tag == 0x30u8 {
+                                            let sp = san_seq.content_start
+                                            while sp < san_seq.end {
+                                                let gn = match der_read(val_b, sp) { .Some(e) => e, .None => break }
+                                                if gn.tag == 0x82u8 {
+                                                    let dns = try { std.bytes.to_str(val_b[gn.content_start..gn.end])? } catch { std.Malformed { .. } => "" }
+                                                    if dns.len() > 0u64 { san_dns.push(dns) }
+                                                } else if gn.tag == 0x87u8 {
+                                                    san_ips.push(copy_slice(val_b[gn.content_start..gn.end]))
+                                                }
+                                                sp = gn.end
+                                            }
+                                        }
+                                        .None => (),
+                                    }
+                                }
+                            }
+                        }
+                        ep = ext.end
+                    }
+                }
+                .None => (),
+            }
+        }
+        pos = opt.end
+    }
+
+    let subject_slice = der[subject.start..subject.end]
+    Option.Some(X509Cert {
+        tbs_raw: copy_slice(der[tbs.start..tbs.end]),
+        issuer_raw: copy_slice(der[issuer.start..issuer.end]),
+        subject_raw: copy_slice(subject_slice),
+        subject_cn: x509_extract_cn(subject_slice),
+        san_dns,
+        san_ips,
+        not_before,
+        not_after,
+        is_ca,
+        pub_key,
+        sig_alg,
+        sig_bytes,
+    })
+}
+
+// Fast DER subject extractor so we only fully parse root CAs whose Subject matches an issuer.
+priv fn x509_quick_subject(der: [u8]) -> Option<Vec<u8>> {
+    let cert_seq = match der_read(der, 0u64) { .Some(e) => e, .None => return Option.None }
+    let tbs = match der_read(der, cert_seq.content_start) { .Some(e) => e, .None => return Option.None }
+    let pos = tbs.content_start
+    let first = match der_read(der, pos) { .Some(e) => e, .None => return Option.None }
+    if first.tag == 0xa0u8 { pos = first.end }
+    let serial = match der_read(der, pos) { .Some(e) => e, .None => return Option.None }
+    let tbs_sig = match der_read(der, serial.end) { .Some(e) => e, .None => return Option.None }
+    let issuer = match der_read(der, tbs_sig.end) { .Some(e) => e, .None => return Option.None }
+    let validity = match der_read(der, issuer.end) { .Some(e) => e, .None => return Option.None }
+    let subject = match der_read(der, validity.end) { .Some(e) => e, .None => return Option.None }
+    Option.Some(copy_slice(der[subject.start..subject.end]))
+}
+
+priv fn pem_b64_val(b: u8) -> i8 {
+    if b >= 65u8 && b <= 90u8 { return (b - 65u8).to_i8() }
+    if b >= 97u8 && b <= 122u8 { return (b - 71u8).to_i8() }
+    if b >= 48u8 && b <= 57u8 { return (b + 4u8).to_i8() }
+    if b == 43u8 { return 62i8 }
+    if b == 47u8 { return 63i8 }
+    -1i8
+}
+
+priv fn pem_decode_b64(text: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity((text.len() * 3u64) / 4u64 + 4u64)
+    let acc = 0u32
+    let bits = 0u32
+    let i = 0u64
+    while i < text.len() {
+        let ch = text.byte(i)
+        if ch == 61u8 { break }
+        let v = pem_b64_val(ch)
+        if v >= 0i8 {
+            acc = (acc << 6u32) | v.to_u32()
+            bits = bits + 6u32
+            if bits >= 8u32 {
+                bits = bits - 8u32
+                out.push(((acc >> bits) & 255u32).to_u8())
+            }
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+priv fn x509_extract_pem_certs(pem_text: str) -> Vec<Vec<u8>> {
+    let certs: Vec<Vec<u8>> = []
+    let in_cert = false
+    let cur = ""
+    for line in std.text.lines(pem_text) {
+        let trimmed = line.trim()
+        if trimmed == "-----BEGIN CERTIFICATE-----" {
+            in_cert = true
+            cur = ""
+        } else if trimmed == "-----END CERTIFICATE-----" {
+            if in_cert && cur.len() > 0u64 {
+                certs.push(pem_decode_b64(cur))
+            }
+            in_cert = false
+            cur = ""
+        } else if in_cert {
+            cur.push(trimmed)
+        }
+    }
+    certs
+}
+
+priv fn x509_load_trust_roots() -> Vec<Vec<u8>> needs { std.sys.Fs, std.sys.Env, std.sys.TlsRoots } {
+    // 1. Honor explicit GIT_SSL_CAINFO or SSL_CERT_FILE overrides first.
+    for env_name in ["GIT_SSL_CAINFO", "SSL_CERT_FILE"] {
+        match std.sys.Env.var(env_name) {
+            .Some(path) => if path.len() > 0u64 {
+                let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+                if text.len() > 0u64 {
+                    let parsed = x509_extract_pem_certs(text)
+                    if !parsed.is_empty() { return parsed }
+                }
+            }
+            .None => (),
+        }
+    }
+    // 2. Native OS trust roots via Blood std.sys.TlsRoots.
+    let sys_roots: Vec<Vec<u8>> = try {
+        match std.sys.TlsRoots.system_roots()? {
+            .Pem { bytes } => {
+                let text = try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => "" }
+                x509_extract_pem_certs(text)
+            }
+            .Der { certs, ca_only: _, denied: _ } => certs,
+        }
+    } catch {
+        std.sys.IoError { .. } => []
+    }
+    if !sys_roots.is_empty() { return sys_roots }
+
+    // 3. Standard PEM bundle fallbacks across macOS & Linux distributions.
+    for path in ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem"] {
+        let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        if text.len() > 0u64 {
+            let parsed = x509_extract_pem_certs(text)
+            if !parsed.is_empty() { return parsed }
+        }
+    }
+    []
+}
+
+priv fn x509_match_dns_pattern(pattern_raw: str, host_raw: str) -> bool {
+    let pat = pattern_raw.lower()
+    let host = host_raw.lower()
+    if pat == host { return true }
+    if !pat.starts_with("*.") { return false }
+    let suffix = pat[1..pat.len()]
+    // Require at least two labels after "*." (e.g., *.github.com, never *.com).
+    let rest = pat[2..pat.len()]
+    if !rest.contains(".") { return false }
+    if !host.ends_with(suffix) { return false }
+    if host.len() <= suffix.len() { return false }
+    let prefix = host[0..host.len() - suffix.len()]
+    // Wildcard matches exactly one DNS label (no embedded dots).
+    !prefix.contains(".") && prefix.len() > 0u64
+}
+
+priv fn x509_match_host(cert: X509Cert, host: str) -> bool {
+    match http_parse_ipv4(host) {
+        .Some(bits) => {
+            let ip: Vec<u8> = [
+                ((bits >> 24u32) & 255u32).to_u8(),
+                ((bits >> 16u32) & 255u32).to_u8(),
+                ((bits >> 8u32) & 255u32).to_u8(),
+                (bits & 255u32).to_u8(),
+            ]
+            for cand in cert.san_ips {
+                if bytes_eq_slice(cand.view_of(), ip.view_of()) { return true }
+            }
+            return false
+        }
+        .None => (),
+    }
+    if !cert.san_dns.is_empty() || !cert.san_ips.is_empty() {
+        for pat in cert.san_dns {
+            if x509_match_dns_pattern(pat, host) { return true }
+        }
+        return false
+    }
+    if cert.subject_cn.len() > 0u64 {
+        return x509_match_dns_pattern(cert.subject_cn, host)
+    }
+    false
+}
+
+priv fn x509_verify_chain(chain_ders: Vec<Vec<u8>>, host: str, now_unix: i64) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.TlsRoots } {
+    if chain_ders.is_empty() {
+        return Option.Some("TLS peer sent empty certificate chain")
+    }
+    let parsed: Vec<X509Cert> = []
+    for der in chain_ders {
+        match x509_parse(der.view_of()) {
+            .Some(c) => parsed.push(c),
+            .None => return Option.Some("TLS peer sent malformed X.509 certificate"),
+        }
+    }
+    let leaf = parsed[0].clone()
+    if !x509_match_host(leaf, host) {
+        return Option.Some("TLS certificate hostname mismatch for '${host}'")
+    }
+    if now_unix < leaf.not_before || now_unix > leaf.not_after {
+        return Option.Some("TLS leaf certificate is expired or not yet valid")
+    }
+
+    let roots = x509_load_trust_roots()
+    if roots.is_empty() {
+        return Option.Some("TLS trust store is empty (no root CA certificates found)")
+    }
+
+    let current = leaf
+    let depth = 0u64
+    while depth < 8u64 {
+        // Check if current certificate is signed directly by any trusted root CA.
+        for root_der in roots {
+            match x509_quick_subject(root_der.view_of()) {
+                .Some(subj) => if bytes_eq_slice(subj.view_of(), current.issuer_raw.view_of()) {
+                    match x509_parse(root_der.view_of()) {
+                        .Some(root) => {
+                            if now_unix >= root.not_before && now_unix <= root.not_after {
+                                if tls_verify_signature(root.pub_key, current.sig_alg, current.tbs_raw.view_of(), current.sig_bytes.view_of()) {
+                                    return Option.None
+                                }
+                            }
+                        }
+                        .None => (),
+                    }
+                }
+                .None => (),
+            }
+        }
+        // Otherwise look for a valid CA intermediate in the peer-supplied chain.
+        let found_next = false
+        let idx = 1u64
+        while idx < parsed.len() {
+            let cand = parsed[idx]
+            if cand.is_ca && bytes_eq_slice(cand.subject_raw.view_of(), current.issuer_raw.view_of()) {
+                if !bytes_eq_slice(cand.subject_raw.view_of(), current.subject_raw.view_of()) {
+                    if now_unix >= cand.not_before && now_unix <= cand.not_after {
+                        if tls_verify_signature(cand.pub_key, current.sig_alg, current.tbs_raw.view_of(), current.sig_bytes.view_of()) {
+                            current = cand.clone()
+                            found_next = true
+                            break
+                        }
+                    }
+                }
+            }
+            idx = idx + 1u64
+        }
+        if !found_next {
+            return Option.Some("TLS certificate chain verification failed (untrusted issuer or invalid signature)")
+        }
+        depth = depth + 1u64
+    }
+    Option.Some("TLS certificate chain exceeded maximum depth")
+}

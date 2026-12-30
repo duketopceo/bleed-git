@@ -114,7 +114,7 @@ fn ls_remote_pattern_matches(name: str, patterns: Vec<str>) -> bool {
     false
 }
 
-fn ls_remote_execute(parsed: LsRemoteOptions) -> () needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { CliError } {
+fn ls_remote_execute(parsed: LsRemoteOptions) -> () needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { CliError } {
     let is_http = parsed.repository.starts_with("http://") || parsed.repository.starts_with("https://")
     let git_url: GitUrl = GitUrl { raw: "", host: "", port: 0u16, path: "", ip_bits: 0u32 }
     if !is_http {
@@ -256,7 +256,7 @@ fn ls_remote_execute(parsed: LsRemoteOptions) -> () needs { std.sys.Fs, std.sys.
     write_stdout(out)
 }
 
-pub fn run_ls_remote(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+pub fn run_ls_remote(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     try {
         let parsed = ls_remote_parse(opts.command_args)?
         ls_remote_execute(parsed)?

@@ -40,11 +40,15 @@ def _run(
     cwd: Path,
     home_dir: Path,
     input_bytes: bytes | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
+    env = _clean_env(home_dir)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [str(binary), *args],
         cwd=str(cwd),
-        env=_clean_env(home_dir),
+        env=env,
         input=input_bytes,
         capture_output=True,
         timeout=30,
@@ -240,12 +244,25 @@ class SafetyAndConcurrencyTests(unittest.TestCase):
         self.assertEqual(lines_lim, [f"+ {c3}"])
         self._assert_stock_fsck_clean()
 
-    def test_https_refuses_explicitly_without_silent_fallback(self) -> None:
+    def test_https_refuses_untrusted_cert_without_silent_fallback(self) -> None:
+        from bench.test_https import SmartGitHttpsServer, gen_ca_and_leaf
+
+        _ca, leaf, key = gen_ca_and_leaf(self.tmp / "untrusted-ca", "p256")
+        other_ca, _, _ = gen_ca_and_leaf(self.tmp / "other-ca", "p256")
+        srv_root = self.tmp / "srv"
+        srv_root.mkdir()
         dest = self.tmp / "https-clone"
-        res = _run(BLOOD_BIN, ["clone", "https://example.com/repo.git", str(dest)], self.tmp, self.home)
+        with SmartGitHttpsServer(srv_root, leaf, key) as srv:
+            res = _run(
+                BLOOD_BIN,
+                ["clone", f"https://localhost:{srv.port}/repo.git", str(dest)],
+                self.tmp,
+                self.home,
+                extra_env={"GIT_SSL_CAINFO": str(other_ca)},
+            )
         self.assertNotEqual(res.returncode, 0)
         stderr = res.stderr.decode(errors="replace").lower()
-        self.assertTrue("https" in stderr or "tls" in stderr, f"expected explicit HTTPS error, got: {stderr}")
+        self.assertTrue("tls" in stderr or "certificate" in stderr or "https" in stderr, f"expected explicit TLS error, got: {stderr}")
         self.assertFalse(dest.exists())
 
     def test_rejects_dotgit_and_parent_traversal_paths(self) -> None:

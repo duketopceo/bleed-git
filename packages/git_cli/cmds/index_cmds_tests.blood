@@ -13,7 +13,7 @@ priv fn index_cli_clear() needs { std.sys.Stdio.CaptureControl } {
     std.sys.Stdio.Capture.clear_stderr()
 }
 
-priv fn index_cli_setup_worktree() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } fails { std.Malformed, std.sys.IoError } {
+priv fn index_cli_setup_worktree() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { std.Malformed, std.sys.IoError } {
     assert run_in(index_cli_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
     std.sys.Fs.make_dir_all("/repo/foo/deep")?
     std.sys.Fs.write("/repo/a.txt", b"hello\n")?
@@ -28,7 +28,7 @@ priv fn index_cli_setup_worktree() needs { std.sys.Process, std.sys.Fs, std.sys.
 }
 
 test "ls-files and update-index stage cacheinfo index-info chmod and remove" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         index_cli_setup_worktree()?
         let oid = "ce013625030ba8dba906f756967f9e9ca394464a"
         index_cli_clear()
@@ -89,7 +89,7 @@ test "ls-files and update-index stage cacheinfo index-info chmod and remove" {
 }
 
 test "write-tree read-tree mktree and ls-tree match stock tree output" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         index_cli_setup_worktree()?
         let root = "4b72e3232f431cdd8bc92739144193928e3412aa"
         let oid = "ce013625030ba8dba906f756967f9e9ca394464a"
@@ -156,7 +156,7 @@ test "write-tree read-tree mktree and ls-tree match stock tree output" {
 }
 
 test "corrupt truncated unmerged refresh and invalid write-tree errors match stock" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         index_cli_setup_worktree()?
         let oid = "ce013625030ba8dba906f756967f9e9ca394464a"
 
@@ -233,7 +233,7 @@ test "corrupt truncated unmerged refresh and invalid write-tree errors match sto
 }
 
 test "split index writes link extension and preserves entries" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         index_cli_setup_worktree()?
         index_cli_clear()
         assert run_in(index_cli_args(["-C", "/repo", "update-index", "--split-index"]), "/work") == 0

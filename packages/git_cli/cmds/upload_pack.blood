@@ -126,7 +126,7 @@ fn v2_error_bytes(message: str) -> Vec<u8> {
     git_core.protocol_error_packet(message)
 }
 
-fn v2_write_error(mut io: PktIo, message: str) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+fn v2_write_error(mut io: PktIo, message: str) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     pktio_write_bytes(mut io, v2_error_bytes(message))?
     pktio_write_bytes(mut io, v2_flush_bytes())?
 }
@@ -160,7 +160,7 @@ fn v2_peeled_oid(git_dir: str, name: str, oid: str, cached: Option<str>) -> Opti
     .Some(kind_oid.1.clone())
 }
 
-fn v2_serve_ls_refs(git_dir: str, mut io: PktIo, req: V2Request) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+fn v2_serve_ls_refs(git_dir: str, mut io: PktIo, req: V2Request) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     let head_target: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
     let head_oid: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
     if v2_match_prefix(req.prefixes, "HEAD") {
@@ -296,7 +296,7 @@ fn v2_filter_oids(git_dir: str, oids: Vec<str>, filter: str) -> Option<Vec<str>>
     Option.Some(out)
 }
 
-fn v2_serve_fetch(git_dir: str, mut io: PktIo, req: V2Request, mut session: FetchSession, quiet: bool) -> FetchSession needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+fn v2_serve_fetch(git_dir: str, mut io: PktIo, req: V2Request, mut session: FetchSession, quiet: bool) -> FetchSession needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     if req.filter.len() > 0u64 {
         session.filter = req.filter.clone()
     }
@@ -349,7 +349,7 @@ fn v2_serve_fetch(git_dir: str, mut io: PktIo, req: V2Request, mut session: Fetc
     session.clone()
 }
 
-fn v2_serve_commands(git_dir: str, mut io: PktIo, quiet: bool) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+fn v2_serve_commands(git_dir: str, mut io: PktIo, quiet: bool) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     let session = FetchSession { wants: [], haves: [], filter: "" }
     loop {
         let next = try { v2_read_request(mut io)? } catch {
@@ -417,7 +417,7 @@ fn daemon_repo_exists(path: str) -> bool needs { std.sys.Fs } {
     has_head && has_objects
 }
 
-pub fn serve_v2_session(mut io: PktIo, base_path: str, quiet: bool) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+pub fn serve_v2_session(mut io: PktIo, base_path: str, quiet: bool) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     let first = pktio_read_packet(mut io)?
     match first {
         .None => return (),
@@ -468,7 +468,7 @@ fn upload_pack_err(text: str) -> () needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_err_bytes(text)?; true } catch { std.sys.IoError { .. } => false }
 }
 
-pub fn run_upload_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+pub fn run_upload_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let advertise_only = false
     let stateless = false
     let positional: Vec<str> = []

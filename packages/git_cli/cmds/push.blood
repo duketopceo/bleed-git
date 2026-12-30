@@ -805,20 +805,17 @@ fn push_collect_http_objects(local_git: str, tips: Vec<str>, excluded: Vec<str>)
     out
 }
 
-pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: GlobalOptions, p: PushOptions, branch: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Net } {
+pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: GlobalOptions, p: PushOptions, branch: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let local_git = git_dir
     let url = try { parse_http_url(url_raw)? } catch { HttpError.Message(text) => {
         write_stderr("fatal: ${text}\n")
         return 128
     } }
-    if url.scheme == "https" {
-        write_stderr("fatal: HTTPS is not supported in this build; use HTTP or a local path\n")
-        return 128
-    }
     let ad = try { http_request("GET", url, "/info/refs?service=git-receive-pack", "", Option.None, [])? } catch { HttpError.Message(text) => {
         write_stderr("fatal: unable to access '${display}': ${text}\n")
         return 128
     } }
+    let url = http_strip_info_refs(ad.final_url)
     if ad.status != 200u64 {
         write_stderr("fatal: unable to access '${display}': remote HTTP server returned status ${ad.status}\n")
         return 128
@@ -1119,7 +1116,7 @@ fn push_remote_oid(refs: Vec<git_core.RefEntry>, name: str) -> str {
     git_core.ZERO_OID.clone()
 }
 
-pub fn run_push(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+pub fn run_push(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let p = try { parse_push_options(opts.command_args)? } catch { err => { report_error(err); return 129 } }
     let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let cfg = try { load_local_config(git_dir)? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
@@ -1159,10 +1156,6 @@ pub fn run_push(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     } else {
         mut_display.clone()
     }
-    if url.starts_with("https://") {
-        write_stderr("fatal: HTTPS is not supported in this build; use HTTP or a local path\n")
-        return 128
-    }
     if url.starts_with("git://") {
         write_stderr("fatal: git:// transport does not support push\n")
         return 128
@@ -1172,7 +1165,7 @@ pub fn run_push(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if p.has_repo_arg && url != mut_display {
         mut_p.repo_arg = p.repo_arg.clone()
     }
-    if url.starts_with("http://") {
+    if url.starts_with("http://") || url.starts_with("https://") {
         return push_http_transport(git_dir, url, display, opts, mut_p, branch)
     }
     push_local_transport(git_dir, url, display, opts, mut_p, branch)

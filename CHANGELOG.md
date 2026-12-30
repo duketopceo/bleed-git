@@ -2,6 +2,20 @@
 
 All notable changes to Bleed-Git are documented here.
 
+## [0.3.0] - 2026-12-30 (Pure-Blood TLS 1.3 HTTPS Transport — O9)
+
+### Added
+- Pure-Blood RFC 8446 TLS 1.3 client (`packages/git_cli/net/tls13.blood`) supporting `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384`, and `TLS_CHACHA20_POLY1305_SHA256` with X25519 key share, SNI, ALPN `http/1.1`, `NewSessionTicket` handling, and zero FFI / zero OpenSSL.
+- Pure-Blood multi-precision unsigned arithmetic with CIOS Montgomery multiplication (`packages/git_cli/net/tls_bigint.blood`) and signature verification (`packages/git_cli/net/tls_sig.blood`) covering ECDSA P-256, ECDSA P-384, RSA PKCS#1 v1.5 (SHA-256/384/512), RSA-PSS (SHA-256/384/512), and Ed25519.
+- Pure-Blood ASN.1 DER and X.509 v3 certificate chain verifier (`packages/git_cli/net/tls_x509.blood`) with OS trust-root loading (`GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `std.sys.TlsRoots.system_roots()`, and standard OS CA bundles), validity checks, and RFC 6125 DNS wildcard + IP SAN hostname matching.
+- OS DNS resolution via `std.sys.Dns.resolve`, HTTP `301`/`302`/`307`/`308` redirect following (preserving redirected repo base URLs and stripping credentials on cross-origin redirects), and full `https://` support in `clone`, `fetch`, `pull`, `ls-remote`, `push`, and partial-clone promisor fetches.
+- Deterministic offline HTTPS/TLS 1.3 end-to-end test suite (`bench/test_https.py`, gate `G8c`) covering ECDSA P-256, ECDSA P-384, RSA-2048/RSA-PSS, redirects, and KTD15 negative security cases (untrusted CA, hostname mismatch, expired certificate), plus pure-Blood TLS unit tests (`packages/git_cli/net/tls_tests.blood`).
+
+### Fixed
+- `http_decode_chunked` in `packages/git_cli/net/http_client.blood` now parses HTTP/1.1 chunk sizes in hexadecimal instead of decimal (fixing real-world GitHub/GitLab/Codeberg chunked responses).
+- `checkout_write_file_stat` in `packages/git_core/checkout.blood` now preserves `0755` executable file permissions on cloned/checked-out scripts.
+- `bleed-git doctor` now reports `https:// (pure-Blood TLS 1.3 + X.509)` as supported.
+
 ## [0.2.0] - 2026-12-30 (Partial-Command Closure + CLI Install & Doctor)
 
 ### Added

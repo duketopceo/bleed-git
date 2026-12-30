@@ -36,11 +36,8 @@ pub fn pktio_memory_output(mut io: PktIo) -> Vec<u8> {
     io.mem_out.clone()
 }
 
-pub fn pktio_http_open(raw_url: str) -> PktIo needs { std.sys.Net, std.sys.Fs } fails { NetError } {
+pub fn pktio_http_open(raw_url: str) -> PktIo needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     let url = try { parse_http_url(raw_url)? } catch { HttpError.Message(text) => fail .Message(text.clone()) }
-    if url.scheme == "https" {
-        fail .Message("HTTPS is not supported in this build (TLS certificate verification is unavailable); refusing to connect without verification")
-    }
     let resp = try { http_request("GET", url, "/info/refs?service=git-upload-pack", "", Option.Some("version=2"), std.bytes.of_str(""))? } catch { HttpError.Message(text) => fail .Message(text.clone()) }
     if resp.status != 200u64 {
         fail .Message("remote HTTP server returned status ${resp.status} for /info/refs")
@@ -61,7 +58,8 @@ pub fn pktio_http_open(raw_url: str) -> PktIo needs { std.sys.Net, std.sys.Fs } 
         buf.push_byte(body.byte(idx))
         idx = idx + 1u64
     }
-    PktIo { fd: -1i32, is_stdio: false, buf: buf, is_memory: false, mem_out: [], is_http: true, http_url: url.clone(), http_service: "git-upload-pack" }
+    let base_url = http_strip_info_refs(resp.final_url)
+    PktIo { fd: -1i32, is_stdio: false, buf: buf, is_memory: false, mem_out: [], is_http: true, http_url: base_url, http_service: "git-upload-pack" }
 }
 
 pub fn pktio_close_conn(mut io: PktIo) needs { std.sys.Net } {
@@ -115,7 +113,7 @@ fn pktio_read_chunk(mut io: PktIo) -> u64 needs { std.sys.Net, std.sys.Stdio, st
     n
 }
 
-fn pktio_write_raw(mut io: PktIo, bytes: [u8]) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+fn pktio_write_raw(mut io: PktIo, bytes: [u8]) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     if bytes.len() == 0u64 {
         return ()
     }
@@ -187,16 +185,16 @@ fn pktio_write_raw(mut io: PktIo, bytes: [u8]) -> () needs { std.sys.Net, std.sy
     let _ = std.os.into_raw(move fd)
 }
 
-pub fn pktio_write_packet(mut io: PktIo, payload: [u8]) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+pub fn pktio_write_packet(mut io: PktIo, payload: [u8]) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     let raw = git_core.pkt_encode(payload)
     pktio_write_raw(mut io, raw)?
 }
 
-pub fn pktio_write_text(mut io: PktIo, text: str) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+pub fn pktio_write_text(mut io: PktIo, text: str) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     pktio_write_packet(mut io, std.bytes.of_str(text))?
 }
 
-pub fn pktio_write_bytes(mut io: PktIo, bytes: [u8]) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+pub fn pktio_write_bytes(mut io: PktIo, bytes: [u8]) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     pktio_write_raw(mut io, bytes)?
 }
 
@@ -226,7 +224,7 @@ pub fn packet_data_text(packet: git_core.Packet) -> Option<str> {
     git_core.pkt_payload_text(packet.data)
 }
 
-pub fn net_send_all(mut io: PktIo, bytes: [u8]) needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+pub fn net_send_all(mut io: PktIo, bytes: [u8]) needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     pktio_write_raw(mut io, bytes)?
 }
 
@@ -253,7 +251,7 @@ pub fn pktio_read_until_flush(mut io: PktIo) -> Vec<Vec<u8>> needs { std.sys.Net
 }
 
 test "fetch response compacts sideband pack in memory" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Live } {
         let stream = std.bytes.Bytes.with_capacity(128u64)
         git_core.pkt_append_text(mut stream, "packfile\n")
         stream.push_bytes(git_core.sideband_encode(git_core.SIDEBAND_PROGRESS, b"progress"))
@@ -281,7 +279,7 @@ pub fn v2_service_request_payload(path: str, url: GitUrl) -> Vec<u8> {
     git_core.pkt_encode(raw.view_of())
 }
 
-pub fn v2_handshake(mut io: PktIo, url: GitUrl) -> git_core.ProtocolCaps needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+pub fn v2_handshake(mut io: PktIo, url: GitUrl) -> git_core.ProtocolCaps needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     if !io.is_http {
         let request = v2_service_request_payload(url.path, url)
         pktio_write_bytes(mut io, request)?
@@ -311,7 +309,7 @@ pub fn v2_read_handshake(mut io: PktIo) -> git_core.ProtocolCaps needs { std.sys
     caps
 }
 
-pub fn v2_ls_refs(mut io: PktIo, prefixes: Vec<str>, symrefs: bool, peel: bool, unborn: bool) -> Vec<git_core.RemoteRef> needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+pub fn v2_ls_refs(mut io: PktIo, prefixes: Vec<str>, symrefs: bool, peel: bool, unborn: bool) -> Vec<git_core.RemoteRef> needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     let request = git_core.ls_refs_request(prefixes, symrefs, peel, unborn)
     pktio_write_bytes(mut io, request)?
     let lines = pktio_read_until_flush(mut io)?
@@ -331,11 +329,11 @@ pub fn v2_ls_refs(mut io: PktIo, prefixes: Vec<str>, symrefs: bool, peel: bool, 
     git_core.decode_ls_refs_response(payloads)
 }
 
-pub fn v2_send_fetch_request(mut io: PktIo, wants: Vec<str>, haves: Vec<str>, ofs_delta: bool, no_progress: bool) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+pub fn v2_send_fetch_request(mut io: PktIo, wants: Vec<str>, haves: Vec<str>, ofs_delta: bool, no_progress: bool) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     v2_send_fetch_request_filter(mut io, wants, haves, ofs_delta, no_progress, "")?
 }
 
-pub fn v2_send_fetch_request_filter(mut io: PktIo, wants: Vec<str>, haves: Vec<str>, ofs_delta: bool, no_progress: bool, filter: str) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+pub fn v2_send_fetch_request_filter(mut io: PktIo, wants: Vec<str>, haves: Vec<str>, ofs_delta: bool, no_progress: bool, filter: str) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { NetError } {
     let request = git_core.fetch_request_v2_filter(wants, haves, true, ofs_delta, no_progress, filter)
     pktio_write_bytes(mut io, request)?
 }

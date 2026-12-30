@@ -126,6 +126,7 @@ def main() -> int:
         ("G4 Python harness", [sys.executable, "-m", "unittest", "bench/test_parity.py"]),
         ("G8 safety & concurrency", [sys.executable, "-m", "unittest", "bench/test_safety.py"]),
         ("G8b O10 partial-command closure", [sys.executable, "-m", "unittest", "bench/test_o10.py"]),
+        ("G8c O9 pure-Blood TLS 1.3 HTTPS", [sys.executable, "-m", "unittest", "bench/test_https.py"]),
         ("G6 functional parity (21 cases)", [sys.executable, "bench/parity.py", "--impl", "blood", "--binary", "./bin/git", "--check"]),
     ]
     if args.with_r12:

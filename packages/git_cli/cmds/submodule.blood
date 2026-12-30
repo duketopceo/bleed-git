@@ -120,7 +120,7 @@ fn sm_append_gitmodules(repo: WorkRepo, name: str, path: str, url: str) -> bool 
     true
 }
 
-fn sm_clone_one(opts: GlobalOptions, work_tree: str, path: str, url: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+fn sm_clone_one(opts: GlobalOptions, work_tree: str, path: str, url: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let dest = std.path.join(work_tree, path)
     let dotgit = std.path.join(dest, ".git")
     let exists = try { std.sys.Fs.exists(dotgit)? } catch { _ => false }
@@ -177,7 +177,7 @@ fn sm_init(opts: GlobalOptions, filters: Vec<str>) -> u8 needs { std.sys.Fs, std
     0u8
 }
 
-fn sm_update(opts: GlobalOptions, filters: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+fn sm_update(opts: GlobalOptions, filters: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let common = git_core.worktree_common_dir(repo.git_dir)
     for spec in sm_filter(git_core.read_gitmodules(repo.work_tree), filters) {
@@ -230,7 +230,7 @@ fn sm_sync(opts: GlobalOptions, filters: Vec<str>) -> u8 needs { std.sys.Fs, std
     0u8
 }
 
-fn sm_add(opts: GlobalOptions, rest: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+fn sm_add(opts: GlobalOptions, rest: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let positional: Vec<str> = []
     let i = 0u64
@@ -301,7 +301,7 @@ fn sm_set_url(opts: GlobalOptions, rest: Vec<str>) -> u8 needs { std.sys.Fs, std
     }
 }
 
-pub fn run_submodule(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+pub fn run_submodule(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let args = opts.command_args.clone()
     let quiet = false
     let rest: Vec<str> = []

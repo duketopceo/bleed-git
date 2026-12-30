@@ -1,6 +1,6 @@
 namespace git_cli
 
-pub fn run_send_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+pub fn run_send_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let translated: Vec<str> = []
     let want_stdin = false
     for arg in opts.command_args.clone() {
