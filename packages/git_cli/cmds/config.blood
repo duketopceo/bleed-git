@@ -4,21 +4,40 @@ struct ConfigCliOptions {
     action: str,
     type_name: str,
     scope: str,
+    file_path: Option<str>,
     null_output: bool,
+    show_origin: bool,
+    show_scope: bool,
+    name_only: bool,
+    includes: Option<bool>,
     positional: Vec<str>,
+}
+
+struct ScopedConfigEntry {
+    scope: str,
+    origin: str,
+    key: str,
+    value: str,
 }
 
 fn config_parse(args: Vec<str>) -> ConfigCliOptions fails { CliError } {
     let action = ""
     let type_name = ""
     let scope = ""
+    let file_path: Option<str> = Option.None
     let null_output = false
+    let show_origin = false
+    let show_scope = false
+    let name_only = false
+    let includes: Option<bool> = Option.None
     let positional: Vec<str> = []
     let i = 0u64
     while i < args.len() {
         let arg = args[i].clone()
         if arg == "--get" || arg == "--get-all" || arg == "--unset" || arg == "--unset-all" || arg == "--add" || arg == "--replace-all" || arg == "--list" || arg == "-l" || arg == "--set" {
             action = if arg == "-l" { "--list" } else { arg.clone() }
+        } else if arg == "--all" {
+            action = if action == "--unset" { "--unset-all" } else { "--get-all" }
         } else if arg == "--type" {
             i = i + 1u64
             if i >= args.len() {
@@ -41,14 +60,33 @@ fn config_parse(args: Vec<str>) -> ConfigCliOptions fails { CliError } {
             scope = "global"
         } else if arg == "--system" {
             scope = "system"
+        } else if arg == "--file" || arg == "-f" {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `file' requires a value\n")
+            }
+            file_path = Option.Some(args[i].clone())
+            scope = "file"
+        } else if arg.starts_with("--file=") {
+            file_path = Option.Some(arg[7..arg.len()].clone())
+            scope = "file"
+        } else if arg.starts_with("-f") && arg.len() > 2u64 {
+            file_path = Option.Some(arg[2..arg.len()].clone())
+            scope = "file"
         } else if arg == "-z" || arg == "--null" {
             null_output = true
-        } else if arg == "--fixed-value" || arg == "--includes" || arg == "--no-includes" || arg == "--name-only" {
-            () 
-        } else if arg == "--show-origin" || arg == "--show-scope" || arg == "--all" {
-            fail .NotImplemented("fatal: 'config' option '$arg' is not supported in this build\n")
-        } else if arg.starts_with("--file") || arg == "-f" || arg.starts_with("-f") {
-            fail .NotImplemented("fatal: 'config' option '$arg' is not supported in this build\n")
+        } else if arg == "--show-origin" {
+            show_origin = true
+        } else if arg == "--show-scope" {
+            show_scope = true
+        } else if arg == "--name-only" {
+            name_only = true
+        } else if arg == "--includes" {
+            includes = Option.Some(true)
+        } else if arg == "--no-includes" {
+            includes = Option.Some(false)
+        } else if arg == "--fixed-value" {
+            ()
         } else if arg.starts_with("-") {
             fail .CommandUsage("error: unknown option `$arg'\nusage: git config [<options>]\n")
         } else {
@@ -60,7 +98,12 @@ fn config_parse(args: Vec<str>) -> ConfigCliOptions fails { CliError } {
         action: action,
         type_name: type_name,
         scope: scope,
+        file_path: file_path,
         null_output: null_output,
+        show_origin: show_origin,
+        show_scope: show_scope,
+        name_only: name_only,
+        includes: includes,
         positional: positional,
     }
 }
@@ -158,21 +201,194 @@ fn config_global_write_path() -> Option<str> needs { std.sys.Env } {
     }
 }
 
+fn config_system_path() -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var("GIT_CONFIG_NOSYSTEM") {
+        .Some(v) => {
+            if v == "1" || v == "true" || v == "yes" {
+                return Option.None
+            }
+        }
+        .None => (),
+    }
+    match std.sys.Env.var("GIT_CONFIG_SYSTEM") {
+        .Some(raw) => {
+            if raw.len() == 0u64 { Option.None } else { Option.Some(raw) }
+        }
+        .None => Option.Some("/etc/gitconfig"),
+    }
+}
+
+fn config_resolve_include_path(base_file: str, raw_target: str) -> str needs { std.sys.Env } {
+    let expanded = config_expand_home(raw_target)
+    if expanded.starts_with("/") {
+        return expanded
+    }
+    let dir = std.path.parent(base_file) ?? "."
+    std.path.join(dir, expanded)
+}
+
+fn config_load_file_scoped(path: str, scope_label: str, follow_includes: bool, depth: u64, mut out: Vec<ScopedConfigEntry>) needs { std.sys.Fs, std.sys.Env } fails { git_core.ConfigError } {
+    if depth > 10u64 {
+        fail git_core.ConfigError.Message("exceeded maximum include depth (10) while including ${path}")
+    }
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return ()
+    }
+    let loaded = try { git_core.load_config(path)? } catch { err => fail err }
+    let origin = "file:${path}"
+    for entry in loaded.entries {
+        out.push(ScopedConfigEntry {
+            scope: scope_label.clone(),
+            origin: origin.clone(),
+            key: entry.key.clone(),
+            value: entry.value.clone(),
+        })
+        if follow_includes && entry.key == "include.path" && entry.value.len() > 0u64 {
+            let inc_path = config_resolve_include_path(path, entry.value)
+            config_load_file_scoped(inc_path, scope_label, true, depth + 1u64, mut out)?
+        }
+    }
+}
+
+fn config_collect_entries(opts: GlobalOptions, parsed: ConfigCliOptions, repo: Option<git_core.Repo>) -> Vec<ScopedConfigEntry> needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    let out: Vec<ScopedConfigEntry> = []
+    let default_inc = parsed.scope != "file"
+    let follow_inc = match parsed.includes {
+        .Some(v) => v,
+        .None => default_inc,
+    }
+    if parsed.scope == "file" {
+        let fpath = match parsed.file_path.clone() {
+            .Some(p) => p,
+            .None => fail .Fatal("fatal: missing --file path\n"),
+        }
+        let resolved = if fpath.starts_with("/") { fpath.clone() } else { std.path.join(opts.cwd, fpath) }
+        let exists = try { std.sys.Fs.exists(resolved)? } catch { std.sys.IoError { .. } => false }
+        if !exists {
+            fail .Fatal("fatal: unable to read config file '${fpath}': No such file or directory\n")
+        }
+        try {
+            config_load_file_scoped(resolved, "command", follow_inc, 0u64, mut out)?
+        } catch {
+            git_core.ConfigError.Message(text) => fail .Fatal("fatal: ${text}\n")
+        }
+        return out
+    }
+    if parsed.scope == "system" {
+        match config_system_path() {
+            .Some(sys_path) => {
+                try {
+                    config_load_file_scoped(sys_path, "system", follow_inc, 0u64, mut out)?
+                } catch {
+                    git_core.ConfigError.Message(text) => fail .Fatal("fatal: ${text}\n")
+                }
+            }
+            .None => (),
+        }
+        return out
+    }
+    if parsed.scope == "global" {
+        for path in global_config_paths() {
+            try {
+                config_load_file_scoped(path, "global", follow_inc, 0u64, mut out)?
+            } catch {
+                git_core.ConfigError.Message(text) => fail .Fatal("fatal: ${text}\n")
+            }
+        }
+        return out
+    }
+    if parsed.scope == "local" {
+        match repo.clone() {
+            .Some(found) => {
+                let local_path = std.path.join(found.git_dir, "config")
+                try {
+                    config_load_file_scoped(local_path, "local", follow_inc, 0u64, mut out)?
+                } catch {
+                    git_core.ConfigError.Message(text) => fail .Fatal("fatal: ${text}\n")
+                }
+            }
+            .None => fail .Fatal("fatal: --local can only be used inside a git repository\n"),
+        }
+        return out
+    }
+    // Effective combined config: system -> global -> local -> command-line (-c)
+    match config_system_path() {
+        .Some(sys_path) => {
+            try {
+                config_load_file_scoped(sys_path, "system", follow_inc, 0u64, mut out)?
+            } catch {
+                git_core.ConfigError.Message(text) => fail .Fatal("fatal: ${text}\n")
+            }
+        }
+        .None => (),
+    }
+    for path in global_config_paths() {
+        try {
+            config_load_file_scoped(path, "global", follow_inc, 0u64, mut out)?
+        } catch {
+            git_core.ConfigError.Message(text) => fail .Fatal("fatal: ${text}\n")
+        }
+    }
+    match repo.clone() {
+        .Some(found) => {
+            let local_path = std.path.join(found.git_dir, "config")
+            try {
+                config_load_file_scoped(local_path, "local", follow_inc, 0u64, mut out)?
+            } catch {
+                git_core.ConfigError.Message(text) => fail .Fatal("fatal: ${text}\n")
+            }
+        }
+        .None => (),
+    }
+    for override in opts.config_overrides {
+        out.push(ScopedConfigEntry {
+            scope: "command",
+            origin: "command line:",
+            key: override.key.clone(),
+            value: override.value.clone(),
+        })
+    }
+    out
+}
+
+fn config_entry_prefix(entry: ScopedConfigEntry, parsed: ConfigCliOptions) -> str {
+    let sep = if parsed.null_output { "\u{0000}" } else { "\t" }
+    let out = ""
+    if parsed.show_scope {
+        out = "${out}${entry.scope}${sep}"
+    }
+    if parsed.show_origin {
+        out = "${out}${entry.origin}${sep}"
+    }
+    out
+}
+
 pub fn run_config(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let parsed = try { config_parse(opts.command_args)? } catch { err => {
         report_error(err)
         return exit_code(err)
     } }
     let repo = open_repo(opts)
-    if parsed.scope == "system" {
-        write_stderr("fatal: 'config --system' is not supported in this build\n")
-        return 129
-    }
-    let write_scope = parsed.scope == "global" || parsed.scope == "local" || parsed.scope == ""
     let is_write = parsed.action == "--add" || parsed.action == "--unset" || parsed.action == "--unset-all" || parsed.action == "--replace-all" || parsed.action == "--set" || (parsed.action.len() == 0u64 && parsed.positional.len() >= 2u64)
-    let _ = write_scope
     if is_write {
-        let target_path = if parsed.scope == "global" {
+        let target_path = if parsed.scope == "file" {
+            match parsed.file_path.clone() {
+                .Some(fpath) => if fpath.starts_with("/") { fpath } else { std.path.join(opts.cwd, fpath) },
+                .None => {
+                    write_stderr("fatal: missing --file path\n")
+                    return 128
+                }
+            }
+        } else if parsed.scope == "system" {
+            match config_system_path() {
+                .Some(path) => path,
+                .None => {
+                    write_stderr("fatal: could not determine system config path\n")
+                    return 128
+                }
+            }
+        } else if parsed.scope == "global" {
             match config_global_write_path() {
                 .Some(path) => path,
                 .None => {
@@ -248,38 +464,26 @@ pub fn run_config(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         }
         return config_write_target(target_path, cfg)
     }
-    let cfg = if parsed.scope == "local" {
-        match repo.clone() {
-            .Some(found) => try { git_core.load_config(std.path.join(found.git_dir, "config"))? } catch { git_core.ConfigError.Message(text) => {
-                write_stderr("fatal: ${text}\n")
-                return 128
-            } }
-            .None => {
-                write_stderr("fatal: not in a git directory\n")
-                return 128
-            }
-        }
-    } else if parsed.scope == "global" {
-        try { load_global_config()? } catch { git_core.ConfigError.Message(text) => {
-            write_stderr("fatal: ${text}\n")
-            return 128
-        } }
-    } else {
-        try { load_effective_config(opts, repo)? } catch { git_core.ConfigError.Message(text) => {
-            write_stderr("fatal: ${text}\n")
-            return 128
-        } }
-    }
+    let entries = try { config_collect_entries(opts, parsed, repo)? } catch { err => {
+        report_error(err)
+        return exit_code(err)
+    } }
     if parsed.action == "--list" {
-        for entry in cfg.entries {
+        for entry in entries {
+            let pfx = config_entry_prefix(entry, parsed)
+            if parsed.name_only {
+                let end = if parsed.null_output { "\u{0000}" } else { "\n" }
+                write_stdout("${pfx}${entry.key}${end}")
+                continue
+            }
             let rendered = match config_format_value(entry.value, parsed.type_name, entry.key) {
                 .Some(text) => text,
                 .None => return config_type_error(entry.value, parsed.type_name, entry.key),
             }
             let line = if parsed.null_output {
-                "${entry.key}\n${rendered}\u{0000}"
+                "${pfx}${entry.key}\n${rendered}\u{0000}"
             } else {
-                "${entry.key}=${rendered}\n"
+                "${pfx}${entry.key}=${rendered}\n"
             }
             write_stdout(line)
         }
@@ -289,38 +493,49 @@ pub fn run_config(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         report_error(.CommandUsage("usage: git config [<options>]\n"))
         return 129
     }
-    let key = parsed.positional[0].clone()
-    let values = git_core.config_get_all(cfg, key)
+    let raw_key = parsed.positional[0].clone()
+    let canonical = match git_core.canonical_config_key(raw_key) {
+        .Some(k) => k,
+        .None => return 1,
+    }
+    let matches: Vec<ScopedConfigEntry> = []
+    for entry in entries {
+        if entry.key == canonical {
+            matches.push(entry.clone())
+        }
+    }
     if parsed.action == "--get-all" {
-        if values.is_empty() {
+        if matches.is_empty() {
             return 1
         }
-        for value in values {
-            match config_format_value(value, parsed.type_name, key) {
+        for entry in matches {
+            let pfx = config_entry_prefix(entry, parsed)
+            match config_format_value(entry.value, parsed.type_name, raw_key) {
                 .Some(rendered) => {
                     if parsed.null_output {
-                        write_stdout("${rendered}\u{0000}")
+                        write_stdout("${pfx}${rendered}\u{0000}")
                     } else {
-                        write_stdout("${rendered}\n")
+                        write_stdout("${pfx}${rendered}\n")
                     }
                 }
-                .None => return config_type_error(value, parsed.type_name, key),
+                .None => return config_type_error(entry.value, parsed.type_name, raw_key),
             }
         }
         return EXIT_OK
     }
-    if values.is_empty() {
+    if matches.is_empty() {
         return 1
     }
-    let value = values[values.len() - 1u64].clone()
-    let rendered = match config_format_value(value, parsed.type_name, key) {
+    let last = matches[matches.len() - 1u64].clone()
+    let pfx = config_entry_prefix(last, parsed)
+    let rendered = match config_format_value(last.value, parsed.type_name, raw_key) {
         .Some(text) => text,
-        .None => return config_type_error(value, parsed.type_name, key),
+        .None => return config_type_error(last.value, parsed.type_name, raw_key),
     }
     if parsed.null_output {
-        write_stdout("${rendered}\u{0000}")
+        write_stdout("${pfx}${rendered}\u{0000}")
     } else {
-        write_stdout("${rendered}\n")
+        write_stdout("${pfx}${rendered}\n")
     }
     EXIT_OK
 }

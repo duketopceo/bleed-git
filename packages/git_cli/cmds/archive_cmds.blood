@@ -93,17 +93,22 @@ fn arch_path_selected(name: str, patterns: Vec<str>) -> bool {
     false
 }
 
-fn arch_collect(git_dir: str, entries: Vec<git_core.IndexEntry>, patterns: Vec<str>) -> Vec<ArchiveEntry> {
+fn arch_collect(entries: Vec<git_core.IndexEntry>, patterns: Vec<str>) -> Vec<ArchiveEntry> {
     let out: Vec<ArchiveEntry> = []
     let dirs: Vec<str> = []
     for e in entries.clone() {
         if (e.mode & 57344u32) == 16384u32 { continue }
         if !arch_path_selected(e.name, patterns) { continue }
         out.push(ArchiveEntry { name: e.name.clone(), mode: (if (e.mode & 73u32) != 0u32 { "0000775" } else { "0000664" }).clone(), oid: e.oid.clone() })
-        let pos = std.text.find(e.name, "/") ?? 0u64
-        if pos > 0u64 {
-            let dir = e.name[0..pos].clone()
-            if !dirs.contains(dir.clone()) { dirs.push(dir) }
+        let idx = 0u64
+        while idx < e.name.len() {
+            if e.name.byte(idx) == 47u8 {
+                let dir = e.name[0..idx].clone()
+                if dir.len() > 0u64 && !dirs.contains(dir.clone()) {
+                    dirs.push(dir)
+                }
+            }
+            idx = idx + 1u64
         }
     }
     for d in dirs.clone() {
@@ -170,76 +175,44 @@ fn arch_dos_datetime(timestamp: i64, zone: str) -> (u64, u64) {
     (time, date)
 }
 
-pub fn run_archive(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
-    let format = "tar"
-    let output = ""
-    let prefix = ""
-    let list_only = false
-    let args = opts.command_args.clone()
-    let rev = ""
-    let patterns: Vec<str> = []
-    let i = 0u64
-    while i < args.len() {
-        let arg = args[i].clone()
-        if arg == "--format" || arg == "-o" || arg == "--output" || arg == "--prefix" || arg == "--remote" {
-            if arg == "--remote" { write_stderr("fatal: --remote not supported by this transport\n"); return 128 }
-            i = i + 1u64
-            if i >= args.len() { write_stderr("error: option `${arg}' requires a value\n"); return 129 }
-            let value = args[i].clone()
-            if arg == "--format" { format = value }
-            else if arg == "--prefix" { prefix = value }
-            else { output = value }
-        }
-        else if arg.starts_with("--format=") { format = arg[9..arg.len()].clone() }
-        else if arg.starts_with("--output=") { output = arg[9..arg.len()].clone() }
-        else if arg.starts_with("--prefix=") { prefix = arg[9..arg.len()].clone() }
-        else if arg == "--list" { list_only = true }
-        else if arg == "--worktree-attributes" || arg == "--mtime-now" { }
-        else if arg == "-h" || arg == "--help" {
-            write_stdout("usage: git archive [<options>] <tree-ish> [<path>...]\n")
-            return 0u8
-        }
-        else if arg.starts_with("-") { write_stderr("error: unknown option `${arg}'\n"); return 129 }
-        else if rev.len() == 0u64 { rev = arg }
-        else { patterns.push(arg) }
-        i = i + 1u64
+fn arch_infer_format(explicit: str, output: str) -> str {
+    if explicit.len() > 0u64 {
+        return explicit.clone()
     }
-    if rev.len() == 0u64 {
-        write_stderr("fatal: not a valid object name: ''\n")
-        return 128
+    if output.ends_with(".tar.gz") || output.ends_with(".tgz") {
+        return "tar.gz"
     }
-    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
-    let git_dir = repo.git_dir.clone()
+    if output.ends_with(".zip") {
+        return "zip"
+    }
+    "tar"
+}
+
+fn arch_build_bytes(git_dir: str, rev: str, format: str, prefix: str, patterns: Vec<str>) -> Vec<u8> needs { std.sys.Fs } fails { CliError } {
     let raw = git_core.parse_revision(git_dir, rev)
     let oid = match raw {
         .Some(value) => value,
-        .None => { write_stderr("fatal: not a valid object name: ${rev}\n"); return 128 }
+        .None => fail .Fatal("fatal: not a valid object name: ${rev}\n"),
     }
-    let peeled = try { git_core.peel_object(git_dir, oid)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    let peeled = try { git_core.peel_object(git_dir, oid)? } catch { git_core.GitError.Message(t) => fail .Fatal("fatal: ${t}\n") }
     let kind = peeled.0.clone()
     let target = peeled.1.clone()
     let tree_oid = if kind == "commit" {
-        let c = try { git_core.read_commit(git_dir, target)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+        let c = try { git_core.read_commit(git_dir, target)? } catch { git_core.GitError.Message(t) => fail .Fatal("fatal: ${t}\n") }
         c.tree.clone()
-    } else if kind == "tree" { target.clone() } else { write_stderr("fatal: not a tree object\n"); return 128 }
+    } else if kind == "tree" { target.clone() } else { fail .Fatal("fatal: not a tree object\n") }
     let mtime = if kind == "commit" {
-        let c = try { git_core.read_commit(git_dir, target)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+        let c = try { git_core.read_commit(git_dir, target)? } catch { git_core.GitError.Message(t) => fail .Fatal("fatal: ${t}\n") }
         c.committer.timestamp
     } else { 0i64 }
     let zone = if kind == "commit" {
-        let c = try { git_core.read_commit(git_dir, target)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+        let c = try { git_core.read_commit(git_dir, target)? } catch { git_core.GitError.Message(t) => fail .Fatal("fatal: ${t}\n") }
         c.committer.zone.clone()
     } else { "+0000" }
     let comment_oid = if kind == "commit" { target.clone() } else { oid.clone() }
-    let entries = try { git_core.flatten_tree(git_dir, tree_oid)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
-    let selected = arch_collect(git_dir, entries, patterns)
-    if list_only {
-        for e in selected.clone() {
-            let full = if e.name.ends_with("/") { e.name[0..e.name.len() - 1u64].clone() } else { e.name.clone() }
-            if arch_path_selected(full, patterns) { write_stdout("${full}\n") }
-        }
-        return 0u8
-    }
+    let entries = try { git_core.flatten_tree(git_dir, tree_oid)? } catch { git_core.GitError.Message(t) => fail .Fatal("fatal: ${t}\n") }
+    let selected = arch_collect(entries, patterns)
+
     if format == "zip" {
         let z = std.bytes.Bytes.with_capacity(4096u64)
         let cd = std.bytes.Bytes.with_capacity(1024u64)
@@ -247,11 +220,56 @@ pub fn run_archive(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         let ztime = dt.0
         let zdate = dt.1
         let count = 0u64
+        if prefix.len() > 0u64 && prefix.ends_with("/") {
+            let ename = prefix.clone()
+            let off = z.len()
+            let name_len = ename.len()
+            let extra_len = 9u64
+            arch_le32(mut z, 67324752u64)
+            arch_le16(mut z, 10u64)
+            arch_le16(mut z, 0u64)
+            arch_le16(mut z, 0u64)
+            arch_le16(mut z, ztime)
+            arch_le16(mut z, zdate)
+            arch_le32(mut z, 0u64)
+            arch_le32(mut z, 0u64)
+            arch_le32(mut z, 0u64)
+            arch_le16(mut z, name_len)
+            arch_le16(mut z, extra_len)
+            z.push_str(ename)
+            arch_le16(mut z, 21589u64)
+            arch_le16(mut z, 5u64)
+            z.push_byte(1u8)
+            arch_le32(mut z, mtime.to_u64())
+            arch_le32(mut cd, 33639248u64)
+            arch_le16(mut cd, 0u64)
+            arch_le16(mut cd, 10u64)
+            arch_le16(mut cd, 0u64)
+            arch_le16(mut cd, 0u64)
+            arch_le16(mut cd, ztime)
+            arch_le16(mut cd, zdate)
+            arch_le32(mut cd, 0u64)
+            arch_le32(mut cd, 0u64)
+            arch_le32(mut cd, 0u64)
+            arch_le16(mut cd, name_len)
+            arch_le16(mut cd, extra_len)
+            arch_le16(mut cd, 0u64)
+            arch_le16(mut cd, 0u64)
+            arch_le16(mut cd, 1u64)
+            arch_le32(mut cd, 0u64)
+            arch_le32(mut cd, off)
+            cd.push_str(ename)
+            arch_le16(mut cd, 21589u64)
+            arch_le16(mut cd, 5u64)
+            cd.push_byte(1u8)
+            arch_le32(mut cd, mtime.to_u64())
+            count = count + 1u64
+        }
         for e in selected.clone() {
-            let ename = if e.name.ends_with("/") { "${prefix}${e.name}" } else { "${prefix}${e.name}" }
+            let ename = "${prefix}${e.name}"
             let db = std.bytes.Bytes.new()
             if !e.name.ends_with("/") {
-                let obj = try { git_core.read(git_dir, e.oid)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+                let obj = try { git_core.read(git_dir, e.oid)? } catch { git_core.GitError.Message(t) => fail .Fatal("fatal: ${t}\n") }
                 db.push_bytes(obj.data)
             }
             let data = db.into_vec()
@@ -313,19 +331,13 @@ pub fn run_archive(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         arch_le32(mut z, cd_off)
         arch_le16(mut z, comment_oid.len())
         z.push_str(comment_oid)
-        let bytes = z.into_vec()
-        if output.len() > 0u64 {
-            let full = if output.starts_with("/") { output.clone() } else { "${repo.work_tree.clone()}/${output}" }
-            let _ = try { std.sys.Fs.write(full, bytes)?; true } catch { _ => { write_stderr("fatal: cannot write archive\n"); return 128 } }
-        } else {
-            write_stdout_bytes(bytes)
-        }
-        return 0u8
+        return z.into_vec()
     }
-    if format != "tar" {
-        write_stderr("fatal: Unknown archive format '${format}'\n")
-        return 128
+
+    if format != "tar" && format != "tar.gz" && format != "tgz" {
+        fail .Fatal("fatal: Unknown archive format '${format}'\n")
     }
+
     let out = std.bytes.Bytes.with_capacity(4096u64)
     let pax_body = "52 comment=${comment_oid}\n"
     let pax_header = arch_header("pax_global_header", 438u32, pax_body.len(), mtime, 103u8)
@@ -335,16 +347,20 @@ pub fn run_archive(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     let padn = 512u64 - (pblen % 512u64)
     let pk = 0u64
     while pk < padn { out.push_byte(0u8); pk = pk + 1u64 }
+    if prefix.len() > 0u64 && prefix.ends_with("/") {
+        let ph = arch_header(prefix, 493u32, 0u64, mtime, 53u8)
+        out.push_bytes(ph)
+    }
     for e in selected.clone() {
-        let eprefix = if e.name.ends_with("/") { "" } else { prefix.clone() }
-        let ename = "${eprefix}${e.name}"
+        let ename = "${prefix}${e.name}"
         if e.name.ends_with("/") {
             let h = arch_header(ename, 493u32, 0u64, mtime, 53u8)
             out.push_bytes(h)
         } else {
-            let obj = try { git_core.read(git_dir, e.oid)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+            let obj = try { git_core.read(git_dir, e.oid)? } catch { git_core.GitError.Message(t) => fail .Fatal("fatal: ${t}\n") }
             let data = obj.data.clone()
-            let h = arch_header(ename, 436u32, data.len(), mtime, 48u8)
+            let fmode = if e.mode == "0000775" { 493u32 } else { 436u32 }
+            let h = arch_header(ename, fmode, data.len(), mtime, 48u8)
             out.push_bytes(h)
             out.push_bytes(data)
             let rem = data.len() % 512u64
@@ -362,9 +378,80 @@ pub fn run_archive(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         let j = 0u64
         while j < 10240u64 - modv { out.push_byte(0u8); j = j + 1u64 }
     }
-    let bytes = out.into_vec()
-    if output.len() > 0u64 {
-        let full = if output.starts_with("/") { output.clone() } else { "${repo.work_tree.clone()}/${output}" }
+    let tar_bytes = out.into_vec()
+    if format == "tar.gz" || format == "tgz" {
+        return std.compress.gzip.compress(tar_bytes)
+    }
+    tar_bytes
+}
+
+struct ArchiveCliParsed {
+    format: str,
+    output: str,
+    prefix: str,
+    list_only: bool,
+    rev: str,
+    patterns: Vec<str>,
+}
+
+fn arch_parse_args(args: Vec<str>) -> ArchiveCliParsed fails { CliError } {
+    let explicit_format = ""
+    let output = ""
+    let prefix = ""
+    let list_only = false
+    let rev = ""
+    let patterns: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--format" || arg == "-o" || arg == "--output" || arg == "--prefix" || arg == "--remote" {
+            if arg == "--remote" { fail .Fatal("fatal: --remote not supported by this transport\n") }
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: option `${arg}' requires a value\n") }
+            let value = args[i].clone()
+            if arg == "--format" { explicit_format = value }
+            else if arg == "--prefix" { prefix = value }
+            else { output = value }
+        }
+        else if arg.starts_with("--format=") { explicit_format = arg[9..arg.len()].clone() }
+        else if arg.starts_with("--output=") { output = arg[9..arg.len()].clone() }
+        else if arg.starts_with("--prefix=") { prefix = arg[9..arg.len()].clone() }
+        else if arg == "--list" || arg == "-l" { list_only = true }
+        else if arg == "--worktree-attributes" || arg == "--mtime-now" || arg == "-v" || arg == "--verbose" { }
+        else if arg == "-h" || arg == "--help" {
+            fail .CommandUsage("usage: git archive [<options>] <tree-ish> [<path>...]\n")
+        }
+        else if arg == "--" {
+            i = i + 1u64
+            while i < args.len() {
+                if rev.len() == 0u64 { rev = args[i].clone() } else { patterns.push(args[i].clone()) }
+                i = i + 1u64
+            }
+            break
+        }
+        else if arg.starts_with("-") { fail .CommandUsage("error: unknown option `${arg}'\n") }
+        else if rev.len() == 0u64 { rev = arg }
+        else { patterns.push(arg) }
+        i = i + 1u64
+    }
+    let format = arch_infer_format(explicit_format, output)
+    ArchiveCliParsed { format: format, output: output, prefix: prefix, list_only: list_only, rev: rev, patterns: patterns }
+}
+
+pub fn run_archive(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let parsed = try { arch_parse_args(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
+    if parsed.list_only {
+        write_stdout("tar\ntgz\ntar.gz\nzip\n")
+        return 0u8
+    }
+    if parsed.rev.len() == 0u64 {
+        write_stderr("fatal: not a valid object name: ''\n")
+        return 128
+    }
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let bytes = try { arch_build_bytes(repo.git_dir, parsed.rev, parsed.format, parsed.prefix, parsed.patterns)? } catch { err => { report_error(err); return exit_code(err) } }
+    if parsed.output.len() > 0u64 {
+        let full = if parsed.output.starts_with("/") { parsed.output.clone() } else { std.path.join(real_cwd(opts), parsed.output) }
         let _ = try { std.sys.Fs.write(full, bytes)?; true } catch { _ => { write_stderr("fatal: cannot write archive\n"); return 128 } }
     } else {
         write_stdout_bytes(bytes)
@@ -372,8 +459,96 @@ pub fn run_archive(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     0u8
 }
 
-pub fn run_upload_archive(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
-    let _ = opts
-    write_stderr("fatal: upload-archive is not supported\n")
-    128
+fn arch_err_msg(err: CliError) -> str {
+    match err {
+        .Usage(t) | .Failure(t) | .Fatal(t) | .NotImplemented(t) | .CommandUsage(t) => t.clone(),
+    }
+}
+
+pub fn run_upload_archive_writer(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    run_archive(opts)
+}
+
+pub fn run_upload_archive(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let repo_dir = ""
+    let i = 0u64
+    while i < opts.command_args.len() {
+        let arg = opts.command_args[i].clone()
+        if arg == "-h" || arg == "--help" {
+            write_stdout("usage: git upload-archive <repo>\n")
+            return 0u8
+        } else if !arg.starts_with("-") {
+            repo_dir = arg
+        }
+        i = i + 1u64
+    }
+    let target_dir = if repo_dir.len() > 0u64 {
+        if repo_dir.starts_with("/") { repo_dir } else { std.path.join(opts.cwd, repo_dir) }
+    } else {
+        opts.cwd.clone()
+    }
+    let git_dir = match git_core.discover_repo(target_dir, Option.None, Option.None) {
+        .Some(r) => r.git_dir,
+        .None => {
+            let err_pkt = git_core.pkt_encode(std.bytes.of_str("NACK '${repo_dir}' does not appear to be a git repository\n"))
+            write_stdout_bytes(err_pkt)
+            write_stdout("0000")
+            return 128u8
+        }
+    }
+    let raw_in = try { read_stdin_bytes()? } catch { _ => { write_stderr("fatal: could not read stdin\n"); return 128u8 } }
+    let arch_args: Vec<str> = []
+    let pos = 0u64
+    while pos + 4u64 <= raw_in.len() {
+        match git_core.pkt_decode_at(raw_in, pos) {
+            .Packet { packet, next } => {
+                pos = next
+                if packet.kind is .Flush {
+                    break
+                }
+                if packet.kind is .Data {
+                    let line = (std.text.from_utf8_slice(packet.data) ?? "").trim()
+                    if line.starts_with("argument ") {
+                        arch_args.push(line[9..line.len()].clone())
+                    }
+                }
+            }
+            .Incomplete => break,
+            .Invalid => {
+                let err_pkt = git_core.pkt_encode(std.bytes.of_str("NACK protocol error\n"))
+                write_stdout_bytes(err_pkt)
+                write_stdout("0000")
+                return 128u8
+            }
+        }
+    }
+    let parsed = try { arch_parse_args(arch_args)? } catch { err => {
+        let msg = arch_err_msg(err)
+        write_stdout_bytes(git_core.pkt_encode(std.bytes.of_str("NACK ${msg}")))
+        write_stdout("0000")
+        return 128u8
+    } }
+    if parsed.rev.len() == 0u64 {
+        write_stdout_bytes(git_core.pkt_encode(std.bytes.of_str("NACK missing tree-ish\n")))
+        write_stdout("0000")
+        return 128u8
+    }
+    let bytes = try { arch_build_bytes(git_dir, parsed.rev, parsed.format, parsed.prefix, parsed.patterns)? } catch { err => {
+        let msg = arch_err_msg(err)
+        write_stdout_bytes(git_core.pkt_encode(std.bytes.of_str("NACK ${msg}")))
+        write_stdout("0000")
+        return 128u8
+    } }
+    write_stdout_bytes(git_core.pkt_encode(std.bytes.of_str("ACK\n")))
+    write_stdout("0000")
+    let chunk_max = 65500u64
+    let off = 0u64
+    while off < bytes.len() {
+        let end = if off + chunk_max < bytes.len() { off + chunk_max } else { bytes.len() }
+        let chunk = bytes[off..end].clone()
+        write_stdout_bytes(git_core.sideband_encode(git_core.SIDEBAND_PACK, chunk))
+        off = end
+    }
+    write_stdout("0000")
+    0u8
 }

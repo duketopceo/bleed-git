@@ -3,6 +3,7 @@ namespace git_cli
 struct LogCliOptions {
     format: Option<str>,
     oneline: bool,
+    graph: bool,
     all: bool,
     max_count: Option<u64>,
     skip: u64,
@@ -28,6 +29,7 @@ fn log_parse_count(raw: str) -> u64 fails { CliError } {
 fn log_parse(args: Vec<str>) -> LogCliOptions fails { CliError } {
     let format: Option<str> = Option.None
     let oneline = false
+    let graph = false
     let all = false
     let max_count: Option<u64> = Option.None
     let skip = 0u64
@@ -47,6 +49,8 @@ fn log_parse(args: Vec<str>) -> LogCliOptions fails { CliError } {
             fail .CommandUsage(log_usage())
         } else if arg == "--all" {
             all = true
+        } else if arg == "--graph" {
+            graph = true
         } else if arg == "--reverse" {
             reverse = true
         } else if arg == "--oneline" {
@@ -95,9 +99,13 @@ fn log_parse(args: Vec<str>) -> LogCliOptions fails { CliError } {
         }
         i = i + 1u64
     }
+    if graph && reverse {
+        fail .Fatal("fatal: options '--graph' and '--reverse' cannot be used together\n")
+    }
     LogCliOptions {
         format,
         oneline,
+        graph,
         all,
         max_count,
         skip,
@@ -263,7 +271,7 @@ pub fn log_expand_format(git_dir: str, oid: str, commit: git_core.Commit, fmt: s
 pub fn log_format_default(git_dir: str, oid: str, commit: git_core.Commit) -> str needs { std.sys.Fs } {
     let out = "commit ${oid}\n"
     if commit.parents.len() > 1u64 {
-        out = "${out}Merge:${log_parents_text(git_dir, commit.parents, true)}\n"
+        out = "${out}Merge: ${log_parents_text(git_dir, commit.parents, true)}\n"
     }
     out = "${out}Author: ${commit.author.name} <${commit.author.email}>\n"
     out = "${out}Date:   ${log_human_date(commit.author)}\n\n"
@@ -366,6 +374,296 @@ fn log_render_node(git_dir: str, node: git_core.CommitNode, parsed: LogCliOption
     }
 }
 
+fn log_topo_sort(nodes: Vec<git_core.CommitNode>) -> Vec<git_core.CommitNode> {
+    if nodes.len() <= 1u64 {
+        return nodes.clone()
+    }
+    let idx_of: Map<str, u64> = Map.new()
+    let indeg: Vec<u64> = []
+    let i = 0u64
+    while i < nodes.len() {
+        idx_of.insert(nodes[i].oid.clone(), i)
+        indeg.push(0u64)
+        i = i + 1u64
+    }
+    let ci = 0u64
+    while ci < nodes.len() {
+        for p in nodes[ci].commit.parents.clone() {
+            try {
+                let pi = idx_of.get(p)?
+                indeg[pi] = indeg[pi] + 1u64
+            } catch {
+                std.NotFound { .. } => ()
+            }
+        }
+        ci = ci + 1u64
+    }
+    // Stack-based topological order matching Stock Git: push children before parents,
+    // preferring the most recently unlocked side branch (LIFO on newly ready nodes)
+    let stack: Vec<u64> = []
+    let ri = nodes.len()
+    while ri > 0u64 {
+        ri = ri - 1u64
+        if indeg[ri] == 0u64 {
+            stack.push(ri)
+        }
+    }
+    let result: Vec<git_core.CommitNode> = []
+    while stack.len() > 0u64 {
+        let cur = stack.pop() ?? 0u64
+        result.push(nodes[cur].clone())
+        // Push first parent first, then second parent on top so side-branch commits drain before first-parent (matching Git --graph --topo-order)
+        for p in nodes[cur].commit.parents.clone() {
+            try {
+                let pi = idx_of.get(p)?
+                if indeg[pi] > 0u64 {
+                    indeg[pi] = indeg[pi] - 1u64
+                    if indeg[pi] == 0u64 {
+                        stack.push(pi)
+                    }
+                }
+            } catch {
+                std.NotFound { .. } => ()
+            }
+        }
+    }
+    if result.len() == nodes.len() { result } else { nodes.clone() }
+}
+
+fn log_graph_find_col(cols: Vec<str>, oid: str) -> Option<u64> {
+    let i = 0u64
+    while i < cols.len() {
+        if cols[i] == oid {
+            return Option.Some(i)
+        }
+        i = i + 1u64
+    }
+    Option.None
+}
+
+fn log_graph_pad(prefix: str, width: u64) -> str {
+    let out = prefix.clone()
+    while out.len() < width {
+        out = "${out} "
+    }
+    out
+}
+
+fn log_graph_rails(cols: Vec<str>, width: u64) -> str {
+    let out = ""
+    let i = 0u64
+    while i < cols.len() {
+        out = "${out}| "
+        i = i + 1u64
+    }
+    log_graph_pad(out, width)
+}
+
+fn log_graph_commit_line(cols: Vec<str>, col: u64, width: u64) -> str {
+    let out = ""
+    let i = 0u64
+    while i < cols.len() {
+        if i == col {
+            out = "${out}* "
+        } else {
+            out = "${out}| "
+        }
+        i = i + 1u64
+    }
+    log_graph_pad(out, width)
+}
+
+fn log_graph_expand_line(prev_len: u64, col: u64, extra: u64, width: u64) -> str {
+    let out = ""
+    let i = 0u64
+    while i < col {
+        out = "${out}| "
+        i = i + 1u64
+    }
+    out = "${out}|"
+    let e = 0u64
+    while e < extra {
+        out = "${out}\\"
+        if e + 1u64 < extra {
+            out = "${out} "
+        }
+        e = e + 1u64
+    }
+    if col + 1u64 < prev_len {
+        out = "${out} "
+        let r = col + 1u64
+        while r < prev_len {
+            out = "${out}\\ "
+            r = r + 1u64
+        }
+    }
+    log_graph_pad(out, width)
+}
+
+fn log_graph_collapse_line(before_len: u64, dup_idx: u64, width: u64) -> str {
+    let out = ""
+    let i = 0u64
+    while i < before_len {
+        if i + 1u64 == dup_idx {
+            out = "${out}|/"
+            i = i + 2u64
+            continue
+        } else if i < dup_idx {
+            out = "${out}| "
+        } else {
+            out = "${out}/ "
+        }
+        i = i + 1u64
+    }
+    log_graph_pad(out, width)
+}
+
+fn log_graph_split_lines(rendered: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let end = if rendered.ends_with("\n") { rendered.len() - 1u64 } else { rendered.len() }
+    let start = 0u64
+    let i = 0u64
+    while i < end {
+        if rendered.byte(i) == 10u8 {
+            out.push(rendered[start..i].clone())
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    if start <= end {
+        out.push(rendered[start..end].clone())
+    }
+    out
+}
+
+fn log_graph_render(git_dir: str, nodes: Vec<git_core.CommitNode>, parsed: LogCliOptions) -> str needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    let cols: Vec<str> = []
+    let idx = 0u64
+    while idx < nodes.len() {
+        let node = nodes[idx].clone()
+        let col = match log_graph_find_col(cols, node.oid) {
+            .Some(pos) => pos,
+            .None => {
+                cols.push(node.oid.clone())
+                cols.len() - 1u64
+            }
+        }
+        let prev_len = cols.len()
+        let parents = node.commit.parents.clone()
+        let expanded: Vec<str> = []
+        let k = 0u64
+        while k < col {
+            expanded.push(cols[k].clone())
+            k = k + 1u64
+        }
+        for p in parents.clone() {
+            expanded.push(p.clone())
+        }
+        let tail = col + 1u64
+        while tail < cols.len() {
+            expanded.push(cols[tail].clone())
+            tail = tail + 1u64
+        }
+        let extra = if parents.len() > 1u64 { parents.len() - 1u64 } else { 0u64 }
+        // Deduplicate converging rails
+        let next_cols: Vec<str> = []
+        let collapse_rows: Vec<str> = []
+        let working = expanded.clone()
+        let wi = 0u64
+        while wi < working.len() {
+            let item = working[wi].clone()
+            match log_graph_find_col(next_cols, item) {
+                .Some(_) => {
+                    let row_w = working.len() * 2u64
+                    collapse_rows.push(log_graph_collapse_line(working.len(), wi, row_w))
+                    let pruned: Vec<str> = []
+                    let pj = 0u64
+                    while pj < working.len() {
+                        if pj != wi {
+                            pruned.push(working[pj].clone())
+                        }
+                        pj = pj + 1u64
+                    }
+                    working = pruned
+                }
+                .None => {
+                    next_cols.push(item)
+                    wi = wi + 1u64
+                }
+            }
+        }
+        let max_cols = if prev_len > expanded.len() { prev_len } else { expanded.len() }
+        let width = if max_cols * 2u64 > 2u64 { max_cols * 2u64 } else { 2u64 }
+        let commit_prefix = log_graph_commit_line(cols, col, width)
+        let pre_rows: Vec<str> = []
+        if extra > 0u64 {
+            pre_rows.push(log_graph_expand_line(prev_len, col, extra, width))
+        }
+        let rendered = log_render_node(git_dir, node, parsed)
+        let lines = log_graph_split_lines(rendered)
+        if parsed.oneline || parsed.format is .Some(_) {
+            let li = 0u64
+            while li < lines.len() {
+                if li == 0u64 {
+                    out.push_str(commit_prefix)
+                } else {
+                    out.push_str(log_graph_rails(next_cols, width))
+                }
+                out.push_str(lines[li])
+                out.push_byte(10u8)
+                li = li + 1u64
+            }
+            for er in pre_rows {
+                out.push_str(er)
+                out.push_byte(10u8)
+            }
+            for cr in collapse_rows {
+                out.push_str(cr)
+                out.push_byte(10u8)
+            }
+        } else {
+            let li = 0u64
+            let pre_i = 0u64
+            let col_i = 0u64
+            while li < lines.len() {
+                if li == 0u64 {
+                    out.push_str(commit_prefix)
+                } else if pre_i < pre_rows.len() {
+                    out.push_str(pre_rows[pre_i])
+                    pre_i = pre_i + 1u64
+                } else if col_i < collapse_rows.len() {
+                    out.push_str(collapse_rows[col_i])
+                    col_i = col_i + 1u64
+                } else {
+                    out.push_str(log_graph_rails(next_cols, width))
+                }
+                out.push_str(lines[li])
+                out.push_byte(10u8)
+                li = li + 1u64
+            }
+            while pre_i < pre_rows.len() {
+                out.push_str(pre_rows[pre_i])
+                out.push_byte(10u8)
+                pre_i = pre_i + 1u64
+            }
+            while col_i < collapse_rows.len() {
+                out.push_str(collapse_rows[col_i])
+                out.push_byte(10u8)
+                col_i = col_i + 1u64
+            }
+            if idx + 1u64 < nodes.len() {
+                let sep_w = if next_cols.len() * 2u64 > 2u64 { next_cols.len() * 2u64 } else { 2u64 }
+                out.push_str(log_graph_rails(next_cols, sep_w))
+                out.push_byte(10u8)
+            }
+        }
+        cols = next_cols
+        idx = idx + 1u64
+    }
+    out.into_str_lossy()
+}
+
 pub fn run_log(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let parsed = try { log_parse(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
     let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
@@ -449,6 +747,9 @@ pub fn run_log(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std
         }
         ordered.push(node.clone())
     }
+    if parsed.graph {
+        ordered = log_topo_sort(ordered)
+    }
     let start = if parsed.skip < ordered.len() { parsed.skip } else { ordered.len() }
     let sliced: Vec<git_core.CommitNode> = []
     let idx = start
@@ -471,8 +772,12 @@ pub fn run_log(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std
         }
         sliced = reversed
     }
-    for node in sliced.clone() {
-        write_stdout(log_render_node(git_dir, node, parsed))
+    if parsed.graph {
+        write_stdout(log_graph_render(git_dir, sliced, parsed))
+    } else {
+        for node in sliced.clone() {
+            write_stdout(log_render_node(git_dir, node, parsed))
+        }
     }
     0u8
 }

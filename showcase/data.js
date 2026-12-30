@@ -8,7 +8,7 @@ window.BLEED_GIT_DATA = {
     "runs": 5,
     "warmup": 1,
     "binary_bytes": {
-      "blood": 3881168,
+      "blood": 4626512,
       "stock": 3759072,
       "stock_exec_dir": 18341888
     },
@@ -22,254 +22,254 @@ window.BLEED_GIT_DATA = {
     "cases": [
       {
         "id": "repack_all_medium",
-        "blood_ms": 20.24,
+        "blood_ms": 17.0,
         "stock_ms": 58.42,
-        "blood_min_ms": 19.99,
-        "blood_max_ms": 20.98,
-        "blood_rss": 5.2,
+        "blood_min_ms": 16.61,
+        "blood_max_ms": 18.14,
+        "blood_rss": 4.9,
         "stock_rss": 20.0,
-        "speedup": 2.8863636363636367,
-        "rss_margin": 14.8
+        "speedup": 3.436470588235294,
+        "rss_margin": 15.1
       },
       {
         "id": "push_one_commit_bare",
-        "blood_ms": 33.47,
+        "blood_ms": 30.3,
         "stock_ms": 76.04,
-        "blood_min_ms": 33.25,
-        "blood_max_ms": 34.69,
+        "blood_min_ms": 28.35,
+        "blood_max_ms": 50.65,
         "blood_rss": 6.0,
         "stock_rss": 8.9,
-        "speedup": 2.2718852703913957,
+        "speedup": 2.50957095709571,
         "rss_margin": 2.9000000000000004
       },
       {
-        "id": "clone_local_medium",
-        "blood_ms": 222.73,
-        "stock_ms": 438.04,
-        "blood_min_ms": 216.41,
-        "blood_max_ms": 236.89,
-        "blood_rss": 7.7,
-        "stock_rss": 17.7,
-        "speedup": 1.9666861222107486,
-        "rss_margin": 10.0
+        "id": "fetch_uptodate_daemon_medium",
+        "blood_ms": 19.83,
+        "stock_ms": 46.17,
+        "blood_min_ms": 19.08,
+        "blood_max_ms": 19.99,
+        "blood_rss": 3.6,
+        "stock_rss": 8.6,
+        "speedup": 2.3282904689863844,
+        "rss_margin": 5.0
       },
       {
-        "id": "fetch_uptodate_daemon_medium",
-        "blood_ms": 24.15,
-        "stock_ms": 46.17,
-        "blood_min_ms": 24.14,
-        "blood_max_ms": 24.84,
-        "blood_rss": 3.5,
-        "stock_rss": 8.6,
-        "speedup": 1.911801242236025,
-        "rss_margin": 5.1
+        "id": "clone_local_medium",
+        "blood_ms": 221.53,
+        "stock_ms": 438.04,
+        "blood_min_ms": 206.03,
+        "blood_max_ms": 241.55,
+        "blood_rss": 7.2,
+        "stock_rss": 17.7,
+        "speedup": 1.9773394122692187,
+        "rss_margin": 10.5
       },
       {
         "id": "init_add_commit_small_200x4K",
-        "blood_ms": 108.58,
+        "blood_ms": 91.99,
         "stock_ms": 181.11,
-        "blood_min_ms": 101.56,
-        "blood_max_ms": 112.39,
-        "blood_rss": 4.7,
+        "blood_min_ms": 86.66,
+        "blood_max_ms": 105.31,
+        "blood_rss": 4.5,
         "stock_rss": 8.6,
-        "speedup": 1.6679867378891142,
-        "rss_margin": 3.8999999999999995
+        "speedup": 1.9688009566257205,
+        "rss_margin": 4.1
       },
       {
         "id": "init_add_commit_medium_2000x8K",
-        "blood_ms": 879.32,
+        "blood_ms": 751.09,
         "stock_ms": 1452.05,
-        "blood_min_ms": 862.32,
-        "blood_max_ms": 1014.79,
-        "blood_rss": 6.2,
+        "blood_min_ms": 713.32,
+        "blood_max_ms": 757.52,
+        "blood_rss": 6.5,
         "stock_rss": 9.1,
-        "speedup": 1.651332848109903,
-        "rss_margin": 2.8999999999999995
+        "speedup": 1.933256999826918,
+        "rss_margin": 2.5999999999999996
       },
       {
         "id": "cat_file_full_inflate_all_medium",
-        "blood_ms": 172.0,
+        "blood_ms": 151.59,
         "stock_ms": 273.88,
-        "blood_min_ms": 170.34,
-        "blood_max_ms": 183.92,
+        "blood_min_ms": 146.56,
+        "blood_max_ms": 152.09,
         "blood_rss": 3.8,
         "stock_rss": 7.7,
-        "speedup": 1.5923255813953487,
+        "speedup": 1.8067154825516194,
         "rss_margin": 3.9000000000000004
       },
       {
-        "id": "clone_http_local",
-        "blood_ms": 393.78,
-        "stock_ms": 555.14,
-        "blood_min_ms": 385.65,
-        "blood_max_ms": 491.91,
-        "blood_rss": 16.2,
-        "stock_rss": 17.7,
-        "speedup": 1.4097719538828788,
-        "rss_margin": 1.5
-      },
-      {
-        "id": "blame_medium",
-        "blood_ms": 12.78,
-        "stock_ms": 17.8,
-        "blood_min_ms": 11.91,
-        "blood_max_ms": 16.21,
-        "blood_rss": 3.8,
-        "stock_rss": 8.7,
-        "speedup": 1.3928012519561817,
-        "rss_margin": 4.8999999999999995
-      },
-      {
         "id": "merge_clean_medium",
-        "blood_ms": 29.49,
+        "blood_ms": 24.22,
         "stock_ms": 40.73,
-        "blood_min_ms": 27.23,
-        "blood_max_ms": 31.97,
-        "blood_rss": 7.7,
+        "blood_min_ms": 23.3,
+        "blood_max_ms": 26.05,
+        "blood_rss": 6.7,
         "stock_rss": 9.7,
-        "speedup": 1.3811461512377077,
-        "rss_margin": 1.9999999999999991
-      },
-      {
-        "id": "clone_git_daemon_medium",
-        "blood_ms": 313.98,
-        "stock_ms": 432.99,
-        "blood_min_ms": 306.53,
-        "blood_max_ms": 326.58,
-        "blood_rss": 16.7,
-        "stock_rss": 17.7,
-        "speedup": 1.379036881330021,
-        "rss_margin": 1.0
+        "speedup": 1.6816680429397193,
+        "rss_margin": 2.999999999999999
       },
       {
         "id": "log_walk_medium",
-        "blood_ms": 10.11,
+        "blood_ms": 8.31,
         "stock_ms": 13.81,
-        "blood_min_ms": 9.88,
-        "blood_max_ms": 21.11,
+        "blood_min_ms": 8.27,
+        "blood_max_ms": 8.92,
         "blood_rss": 3.4,
         "stock_rss": 7.9,
-        "speedup": 1.3659742828882295,
+        "speedup": 1.6618531889290011,
         "rss_margin": 4.5
       },
       {
-        "id": "status_dirty_medium",
-        "blood_ms": 15.47,
-        "stock_ms": 18.22,
-        "blood_min_ms": 15.14,
-        "blood_max_ms": 16.49,
-        "blood_rss": 4.2,
-        "stock_rss": 8.9,
-        "speedup": 1.1777634130575305,
-        "rss_margin": 4.7
+        "id": "blame_medium",
+        "blood_ms": 10.73,
+        "stock_ms": 17.8,
+        "blood_min_ms": 10.49,
+        "blood_max_ms": 11.12,
+        "blood_rss": 3.8,
+        "stock_rss": 8.7,
+        "speedup": 1.6589002795899348,
+        "rss_margin": 4.8999999999999995
       },
       {
-        "id": "status_clean_medium",
-        "blood_ms": 13.34,
-        "stock_ms": 15.55,
-        "blood_min_ms": 13.23,
-        "blood_max_ms": 14.83,
-        "blood_rss": 4.2,
-        "stock_rss": 8.7,
-        "speedup": 1.1656671664167917,
-        "rss_margin": 4.499999999999999
+        "id": "clone_http_local",
+        "blood_ms": 338.73,
+        "stock_ms": 555.14,
+        "blood_min_ms": 324.92,
+        "blood_max_ms": 351.82,
+        "blood_rss": 16.5,
+        "stock_rss": 17.7,
+        "speedup": 1.6388864287190386,
+        "rss_margin": 1.1999999999999993
+      },
+      {
+        "id": "clone_git_daemon_medium",
+        "blood_ms": 283.69,
+        "stock_ms": 432.99,
+        "blood_min_ms": 262.5,
+        "blood_max_ms": 297.33,
+        "blood_rss": 16.8,
+        "stock_rss": 17.7,
+        "speedup": 1.5262786844795375,
+        "rss_margin": 0.8999999999999986
       },
       {
         "id": "rebase_chain_medium",
-        "blood_ms": 73.84,
+        "blood_ms": 57.44,
         "stock_ms": 85.89,
-        "blood_min_ms": 63.39,
-        "blood_max_ms": 75.22,
-        "blood_rss": 8.0,
+        "blood_min_ms": 54.79,
+        "blood_max_ms": 59.7,
+        "blood_rss": 7.8,
         "stock_rss": 10.4,
-        "speedup": 1.1631906825568796,
-        "rss_margin": 2.4000000000000004
+        "speedup": 1.495299442896936,
+        "rss_margin": 2.6000000000000005
       },
       {
         "id": "config_read_medium",
-        "blood_ms": 10.02,
+        "blood_ms": 7.91,
         "stock_ms": 11.55,
-        "blood_min_ms": 9.81,
-        "blood_max_ms": 10.52,
-        "blood_rss": 3.1,
+        "blood_min_ms": 7.68,
+        "blood_max_ms": 8.32,
+        "blood_rss": 3.5,
         "stock_rss": 7.6,
-        "speedup": 1.1526946107784433,
-        "rss_margin": 4.5
-      },
-      {
-        "id": "push_http_local",
-        "blood_ms": 126.07,
-        "stock_ms": 140.2,
-        "blood_min_ms": 121.26,
-        "blood_max_ms": 129.78,
-        "blood_rss": 5.9,
-        "stock_rss": 9.2,
-        "speedup": 1.1120805901483302,
-        "rss_margin": 3.299999999999999
-      },
-      {
-        "id": "hash_object_all_medium",
-        "blood_ms": 90.21,
-        "stock_ms": 99.72,
-        "blood_min_ms": 89.86,
-        "blood_max_ms": 95.48,
-        "blood_rss": 3.6,
-        "stock_rss": 7.2,
-        "speedup": 1.1054206850681743,
-        "rss_margin": 3.6
+        "speedup": 1.4601769911504425,
+        "rss_margin": 4.1
       },
       {
         "id": "cat_file_check_all_medium",
-        "blood_ms": 121.53,
+        "blood_ms": 95.57,
         "stock_ms": 130.28,
-        "blood_min_ms": 117.34,
-        "blood_max_ms": 121.62,
+        "blood_min_ms": 94.42,
+        "blood_max_ms": 96.99,
         "blood_rss": 3.4,
         "stock_rss": 7.7,
-        "speedup": 1.0719986834526454,
+        "speedup": 1.3631892853405883,
         "rss_margin": 4.300000000000001
       },
       {
+        "id": "refs_read_medium",
+        "blood_ms": 25.34,
+        "stock_ms": 34.28,
+        "blood_min_ms": 25.0,
+        "blood_max_ms": 33.15,
+        "blood_rss": 3.8,
+        "stock_rss": 8.2,
+        "speedup": 1.3528018942383584,
+        "rss_margin": 4.3999999999999995
+      },
+      {
+        "id": "status_dirty_medium",
+        "blood_ms": 13.47,
+        "stock_ms": 18.22,
+        "blood_min_ms": 12.81,
+        "blood_max_ms": 14.28,
+        "blood_rss": 4.4,
+        "stock_rss": 8.9,
+        "speedup": 1.3526354862657757,
+        "rss_margin": 4.5
+      },
+      {
+        "id": "hash_object_all_medium",
+        "blood_ms": 74.86,
+        "stock_ms": 99.72,
+        "blood_min_ms": 73.59,
+        "blood_max_ms": 77.92,
+        "blood_rss": 3.5,
+        "stock_rss": 7.2,
+        "speedup": 1.332086561581619,
+        "rss_margin": 3.7
+      },
+      {
+        "id": "push_http_local",
+        "blood_ms": 115.52,
+        "stock_ms": 140.2,
+        "blood_min_ms": 106.8,
+        "blood_max_ms": 132.1,
+        "blood_rss": 6.0,
+        "stock_rss": 9.2,
+        "speedup": 1.2136426592797784,
+        "rss_margin": 3.1999999999999993
+      },
+      {
         "id": "grep_medium",
-        "blood_ms": 32.74,
+        "blood_ms": 30.64,
         "stock_ms": 34.57,
-        "blood_min_ms": 31.45,
-        "blood_max_ms": 34.15,
+        "blood_min_ms": 25.04,
+        "blood_max_ms": 32.19,
         "blood_rss": 4.7,
         "stock_rss": 8.6,
-        "speedup": 1.0558949297495417,
+        "speedup": 1.1282637075718016,
         "rss_margin": 3.8999999999999995
       },
       {
-        "id": "refs_read_medium",
-        "blood_ms": 33.74,
-        "stock_ms": 34.28,
-        "blood_min_ms": 33.64,
-        "blood_max_ms": 35.98,
-        "blood_rss": 3.9,
-        "stock_rss": 8.2,
-        "speedup": 1.016004742145821,
-        "rss_margin": 4.299999999999999
+        "id": "status_clean_medium",
+        "blood_ms": 14.0,
+        "stock_ms": 15.55,
+        "blood_min_ms": 13.25,
+        "blood_max_ms": 15.1,
+        "blood_rss": 4.3,
+        "stock_rss": 8.7,
+        "speedup": 1.1107142857142858,
+        "rss_margin": 4.3999999999999995
       }
     ],
     "summary": {
       "count": 21,
-      "total_blood_ms": 2737.59,
+      "total_blood_ms": 2383.76,
       "total_stock_ms": 4156.44,
-      "aggregate_ratio": 1.5183,
-      "geomean_speedup": 1.4137,
+      "aggregate_ratio": 1.7436,
+      "geomean_speedup": 1.6457,
       "min_speedup": {
-        "id": "refs_read_medium",
-        "value": 1.016
+        "id": "status_clean_medium",
+        "value": 1.1107
       },
       "max_speedup": {
         "id": "repack_all_medium",
-        "value": 2.8864
+        "value": 3.4365
       },
-      "max_blood_rss": 16.7,
+      "max_blood_rss": 16.8,
       "min_rss_margin": {
         "id": "clone_git_daemon_medium",
-        "value": 1.0
+        "value": 0.9
       },
       "all_wall_win": true,
       "all_rss_win": true
@@ -277,12 +277,8 @@ window.BLEED_GIT_DATA = {
   },
   "commands": {
     "total": 152,
-    "implemented": 146,
+    "implemented": 149,
     "partial": [
-      {
-        "name": "rebase",
-        "note": "Non-interactive merge backend with --onto, --keep-base, --root, positional <branch>, dirty-worktree guard, progress, --continue, --abort, and --skip. Interactive rebase (-i) remains deferred."
-      },
       {
         "name": "submodule--helper",
         "note": "Routes to the submodule handler; stock internal protocol parity is incomplete."
@@ -296,34 +292,26 @@ window.BLEED_GIT_DATA = {
       {
         "name": "remote-fd",
         "note": "Requires bidirectional process or raw descriptor transport; exits 129."
-      },
-      {
-        "name": "upload-archive",
-        "note": "Explicitly unsupported; prints an error and exits 128."
-      },
-      {
-        "name": "upload-archive--writer",
-        "note": "Routes to the unsupported upload-archive handler and exits 128."
       }
     ],
     "counts": {
-      "implemented": 146,
-      "partial": 2,
-      "deferred": 4
+      "implemented": 149,
+      "partial": 1,
+      "deferred": 2
     }
   },
   "source": {
     "files": 202,
-    "lines": 48139,
+    "lines": 49465,
     "package_count": 3,
     "packages": {
       "git_cli": {
         "files": 129,
-        "lines": 33443
+        "lines": 34765
       },
       "git_core": {
         "files": 70,
-        "lines": 14667
+        "lines": 14671
       },
       "git_ext": {
         "files": 2,
@@ -499,6 +487,13 @@ window.BLEED_GIT_DATA = {
         "outcome": "7 tests · OK · P-256, P-384, RSA-2048/PSS, redirects, untrusted/wrong-host/expired rejections + live GitHub/GitLab/Codeberg"
       },
       {
+        "id": "v040_diff",
+        "label": "v0.4.0 differential parity",
+        "status": "pass",
+        "command": "python3 bench/test_v040_diff.py",
+        "outcome": "parity: 6/6 · log --graph, config --file/origin/scope/include.path, ls-files, ls-tree, archive/upload-archive, rebase -i, apply --3way"
+      },
+      {
         "id": "parity",
         "label": "Functional parity",
         "status": "pass",
@@ -533,32 +528,31 @@ window.BLEED_GIT_DATA = {
       },
       {
         "label": "COMMANDS",
-        "title": "Two commands are partial.",
-        "body": "Non-interactive rebase, octopus merge, criss-cross bases, cherry-pick/revert -m & ranges are shipped. Interactive rebase (-i) and submodule--helper remain partial."
+        "title": "One command is partial.",
+        "body": "149 of 152 commands are implemented, including interactive rebase (-i), log --graph, apply --3way, upload-archive, config --file/include.path, and ls-files/ls-tree flags. Only submodule--helper remains partial and remote-ext/remote-fd remain deferred."
       },
       {
-        "label": "FORMATS",
-        "title": "Tar only. No graph view.",
-        "body": "archive writes tar, fast-import covers a practical subset, and log --graph remains deferred."
+        "label": "DEFERRED",
+        "title": "Bitmaps & Windows deferred.",
+        "body": "Rename/modify-delete merge conflicts, pack bitmaps, reverse reftable migration, and Windows builds remain deferred. See PARITY-STATUS.md."
       }
     ],
     "release": {
-      "target": "v0.3.0 · pure-Blood TLS 1.3 HTTPS · MIT",
+      "target": "v0.4.0 · differential parity loop · MIT",
       "ready": [
+        "v0.4.0 differential parity loop vs Stock Git 2.56.1: log --graph (--topo-order), config --file/--system/--show-origin/--show-scope/--all/include.path, ls-files/ls-tree flags, archive tar.gz/tgz/zip + upload-archive, interactive rebase -i, and apply --3way (gate G8d, parity: 6/6)",
         "O9 pure-Blood RFC 8446 TLS 1.3 + X.509 v3 HTTPS transport (zero FFI, zero OpenSSL) — verified live on GitHub, GitLab, and Codeberg",
-        "O10 partial-command closure: 146 implemented, 2 partial, 4 deferred (cherry-pick/revert -m & ranges, octopus/criss-cross/squash merge, rebase --onto/--keep-base/--root, local & file:// fetch/pull)",
+        "149 implemented, 1 partial (submodule--helper), 2 deferred (remote-ext, remote-fd) with formal claim boundary in PARITY-STATUS.md",
         "Built-in pure-Blood bleed-git install, bleed-git doctor [--json], and curl-pipeable scripts/install.sh with SHA256SUMS verification",
-        "All 12 local release gates green via scripts/release-check.py --with-r12 (182 Blood tests, 0 lint warnings, G8c TLS 1.3 suite, 21/21 R12 pass)",
-        "GitHub Actions CI passing on macos-15 and ubuntu-24.04 (run 52739371799)",
-        "Public MIT repo & v0.3.0 GitHub Release live at github.com/duketopceo/bleed-git",
-        "22 s Transfuse-style 1080p60 launch explainer film ready for X"
+        "All 13 local release gates green via scripts/release-check.py --with-r12 (182 Blood tests, 0 lint warnings, 21/21 R12 pass)",
+        "Public MIT repo live at github.com/duketopceo/bleed-git"
       ],
       "before": [
-        "v0.1.0, v0.2.0, and v0.3.0 tagged and published with source archive, darwin-arm64 binary, and SHA256SUMS"
+        "v0.1.0, v0.2.0, and v0.3.0 tagged and published; v0.4.0 ready for tag & release after push"
       ],
       "after": [
-        "SSH transport (once Blood std.sys.Process adds streaming child pipes)",
-        "Interactive rebase (-i) and submodule--helper completion",
+        "v0.5.0: Pure-Blood SSHv2 transport (ssh:// and git@host:path)",
+        "submodule--helper full internal protocol parity and rename/modify-delete merge conflicts",
         "Linux x86_64 prebuilt release binaries alongside darwin-arm64"
       ]
     },
@@ -575,10 +569,10 @@ window.BLEED_GIT_DATA = {
     }
   },
   "gate_summary": {
-    "pass": 11,
+    "pass": 12,
     "open": 0,
     "not_run": 0,
-    "total": 11
+    "total": 12
   },
   "snapshots": [
     "data/LICENSE.txt",

@@ -31,6 +31,7 @@ BLOOD_BIN = Path(os.environ.get("BLOOD_BIN", str(Path.home() / ".blood" / "bin" 
 REQUIRED_DOCS = [
     "LICENSE",
     "README.md",
+    "PARITY-STATUS.md",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
@@ -127,6 +128,7 @@ def main() -> int:
         ("G8 safety & concurrency", [sys.executable, "-m", "unittest", "bench/test_safety.py"]),
         ("G8b O10 partial-command closure", [sys.executable, "-m", "unittest", "bench/test_o10.py"]),
         ("G8c O9 pure-Blood TLS 1.3 HTTPS", [sys.executable, "-m", "unittest", "bench/test_https.py"]),
+        ("G8d v0.4.0 differential parity", [sys.executable, "-m", "unittest", "bench/test_v040_diff.py"]),
         ("G6 functional parity (21 cases)", [sys.executable, "bench/parity.py", "--impl", "blood", "--binary", "./bin/git", "--check"]),
     ]
     if args.with_r12:

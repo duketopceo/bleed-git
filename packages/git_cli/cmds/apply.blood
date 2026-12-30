@@ -275,6 +275,20 @@ fn apply_set_index(entries: Vec<git_core.IndexEntry>, name: str, oid: str, mode:
     git_core.sort_index_entries(out)
 }
 
+fn apply_set_unmerged(entries: Vec<git_core.IndexEntry>, name: str, base_oid: str, ours_oid: str, theirs_oid: str, mode: u32) -> Vec<git_core.IndexEntry> {
+    let out = apply_remove_index(entries, name)
+    if base_oid.len() > 0u64 {
+        out.push(git_core.zero_stat_entry(name, base_oid, mode, 1u8))
+    }
+    if ours_oid.len() > 0u64 {
+        out.push(git_core.zero_stat_entry(name, ours_oid, mode, 2u8))
+    }
+    if theirs_oid.len() > 0u64 {
+        out.push(git_core.zero_stat_entry(name, theirs_oid, mode, 3u8))
+    }
+    git_core.sort_index_entries(out)
+}
+
 pub fn run_apply(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let check = false
     let reverse = false
@@ -302,10 +316,6 @@ pub fn run_apply(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std
         } else { patch_file = arg.clone() }
         i = i + 1u64
     }
-    if threeway && !check {
-        write_stderr("error: --3way is not available for this patch\n")
-        return 1
-    }
     let raw = if patch_file.len() > 0u64 {
         match try { std.sys.Fs.read(patch_file)? } catch { _ => return 1 } {
             data => data,
@@ -328,6 +338,7 @@ pub fn run_apply(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std
     let entries = index_raw.entries.clone()
     let new_entries = entries
     let work_tree = repo.work_tree.clone()
+    let had_conflict = false
     for pf in files.clone() {
         let old_rel = apply_strip(pf.old_path, strip)
         let new_rel = apply_strip(pf.new_path, strip)
@@ -340,22 +351,72 @@ pub fn run_apply(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std
             std.text.from_utf8_slice(read_res) ?? ""
         }
         let after_opt = apply_apply_one(before, pf.hunks, reverse)
-        let after = match after_opt {
-            .Some(v) => v,
-            .None => { write_stderr("error: patch failed: ${rel}\n"); return 1 }
-        }
-        if check { continue }
-        if is_delete {
-            let _ = try { std.sys.Fs.remove(abs)?; true } catch { _ => true }
-            new_entries = apply_remove_index(new_entries, rel)
-        } else {
-            let parent = std.path.parent(abs) ?? ""
-            if parent.len() > 0u64 { let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { _ => false } }
-            let _ = try { std.sys.Fs.write(abs, std.bytes.of_str(after))?; true } catch { _ => { write_stderr("error: cannot write ${rel}\n"); return 1 } }
-            if index_mode {
-                let oid = try { git_core.write(repo.git_dir, "blob", std.bytes.of_str(after))? } catch { _ => { write_stderr("error: cannot hash ${rel}\n"); return 1 } }
-                let mode = if is_new { pf.new_mode } else { pf.new_mode }
-                new_entries = apply_set_index(new_entries, rel, oid, mode)
+        match after_opt {
+            .Some(after) => {
+                if check { continue }
+                if is_delete {
+                    let _ = try { std.sys.Fs.remove(abs)?; true } catch { _ => true }
+                    new_entries = apply_remove_index(new_entries, rel)
+                } else {
+                    let parent = std.path.parent(abs) ?? ""
+                    if parent.len() > 0u64 { let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { _ => false } }
+                    let _ = try { std.sys.Fs.write(abs, std.bytes.of_str(after))?; true } catch { _ => { write_stderr("error: cannot write ${rel}\n"); return 1 } }
+                    if index_mode {
+                        let oid = try { git_core.write(repo.git_dir, "blob", std.bytes.of_str(after))? } catch { _ => { write_stderr("error: cannot hash ${rel}\n"); return 1 } }
+                        let mode = if is_new { pf.new_mode } else { pf.new_mode }
+                        new_entries = apply_set_index(new_entries, rel, oid, mode)
+                    }
+                }
+            }
+            .None => {
+                if !threeway {
+                    write_stderr("error: patch failed: ${rel}\n")
+                    return 1
+                }
+                let base_ref = if reverse { pf.index_new.clone() } else { pf.index_old.clone() }
+                if base_ref.len() == 0u64 {
+                    write_stderr("error: patch failed: ${rel}\nerror: repository lacks the necessary blob to perform 3-way merge.\n")
+                    return 1
+                }
+                let base_oid = match git_core.resolve_revision(repo.git_dir, base_ref) {
+                    .Some(v) => v,
+                    .None => {
+                        write_stderr("error: patch failed: ${rel}\nerror: repository lacks the necessary blob to perform 3-way merge.\n")
+                        return 1
+                    }
+                }
+                let base_obj = try { git_core.read(repo.git_dir, base_oid)? } catch { _ => {
+                    write_stderr("error: patch failed: ${rel}\n")
+                    return 1
+                } }
+                let base_text = std.text.from_utf8_slice(base_obj.data) ?? ""
+                let theirs_text = match apply_apply_one(base_text, pf.hunks, reverse) {
+                    .Some(v) => v,
+                    .None => {
+                        write_stderr("error: patch failed: ${rel}\n")
+                        return 1
+                    }
+                }
+                let merged = git_core.merge_text3(base_text, before, theirs_text, "ours", "base", "theirs", false, 0u8)
+                if check {
+                    if merged.conflicts > 0u64 { return 1 }
+                    continue
+                }
+                let parent = std.path.parent(abs) ?? ""
+                if parent.len() > 0u64 { let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { _ => false } }
+                let _ = try { std.sys.Fs.write(abs, std.bytes.of_str(merged.text))?; true } catch { _ => { write_stderr("error: cannot write ${rel}\n"); return 1 } }
+                if merged.conflicts == 0u64 {
+                    write_stderr("Applied patch to '${rel}' cleanly.\n")
+                    let oid = try { git_core.write(repo.git_dir, "blob", std.bytes.of_str(merged.text))? } catch { _ => { write_stderr("error: cannot hash ${rel}\n"); return 1 } }
+                    new_entries = apply_set_index(new_entries, rel, oid, pf.new_mode)
+                } else {
+                    had_conflict = true
+                    write_stdout("U ${rel}\n")
+                    write_stderr("Applied patch to '${rel}' with conflicts.\n")
+                    let ours_oid = try { git_core.write(repo.git_dir, "blob", std.bytes.of_str(before))? } catch { _ => { write_stderr("error: cannot hash ${rel}\n"); return 1 } }
+                    let theirs_oid = try { git_core.write(repo.git_dir, "blob", std.bytes.of_str(theirs_text))? } catch { _ => { write_stderr("error: cannot hash ${rel}\n"); return 1 } }
+                    new_entries = apply_set_unmerged(new_entries, rel, base_oid, ours_oid, theirs_oid, pf.new_mode)
+                }
             }
         }
     }
@@ -363,5 +424,5 @@ pub fn run_apply(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std
         let new_index = git_core.Index { version: 2u32, entries: git_core.sort_index_entries(new_entries) }
         let _ = try { git_core.write_index(repo.git_dir, new_index)?; true } catch { _ => { write_stderr("error: cannot write index\n"); return 1 } }
     }
-    0u8
+    if had_conflict { 1u8 } else { 0u8 }
 }

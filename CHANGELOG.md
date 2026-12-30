@@ -2,6 +2,21 @@
 
 All notable changes to Bleed-Git are documented here.
 
+## [0.4.0] - 2026-12-30 (Differential Parity Loop vs Stock Git 2.56.1)
+
+### Added
+- `git log --graph` with topological ordering (`--topo-order`) matching Stock Git 2.56.1 byte-for-byte on linear, branching, and merge histories (including `--oneline`, `-n`, multi-line default format, `Merge: ` spacing fix, and `--graph --reverse` rejection).
+- `git config` `--file`/`-f`, `--system` (`GIT_CONFIG_SYSTEM` / `/etc/gitconfig`), `--show-origin`, `--show-scope`, `--all`, `--name-only`, and recursive `include.path` resolution (`--includes` / `--no-includes`, depth-guarded).
+- `git ls-files` `--others`/`-o`, `--ignored`/`-i`, `--deleted`/`-d`, `--modified`/`-m`, `--exclude`/`-x`, `--exclude-standard`, and `--error-unmatch`.
+- `git ls-tree` `--full-tree`, `--full-name`, `--object-only`, `--abbrev[=<n>]`, and `--format=<fmt>` (`%(objectmode)`, `%(objecttype)`, `%(objectname)`, `%(objectsize)`, `%(objectsize:padded)`, `%(path)`).
+- `git archive` pure-Blood `tar.gz`/`tgz` (via `std.compress.gzip`), `zip`, `--list` (`tar`, `tgz`, `tar.gz`, `zip`), output extension format auto-detection, nested directory creation, and `--prefix` parity — plus `git upload-archive` (pkt-line `argument` + `ACK` + sideband channel 1) and `git upload-archive--writer`.
+- `git rebase -i` / `--interactive` supporting `pick`, `reword`, `edit` (with pause and `--continue`), `squash`, `fixup`, and `drop` via `GIT_SEQUENCE_EDITOR` / `GIT_EDITOR` / `EDITOR`.
+- `git apply --3way` / `-3` with 3-way merge fallback (`git_core.merge_text3`), clean auto-merge staging, and conflict markers with unmerged index stages 1/2/3 (`UU`).
+- Side-by-side Stock Git 2.56.1 differential verification suite (`bench/test_v040_diff.py`, gate `G8d`) and formal claim-boundary document (`PARITY-STATUS.md`).
+
+### Updated
+- Command parity matrix updated from `146 / 2 / 4` to `149 implemented, 1 partial (submodule--helper), 2 deferred (remote-ext, remote-fd)` out of 152 commands.
+
 ## [0.3.0] - 2026-12-30 (Pure-Blood TLS 1.3 HTTPS Transport — O9)
 
 ### Added

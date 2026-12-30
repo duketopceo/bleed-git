@@ -309,7 +309,7 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "replay" { return run_replay_history(opts) }
     if name == "fast-export" { return run_fast_export(opts) }
     if name == "fast-import" { return run_fast_import(opts) }
-    if name == "upload-archive--writer" { return run_upload_archive(opts) }
+    if name == "upload-archive--writer" { return run_upload_archive_writer(opts) }
     if name == "sparse-checkout" {
         return run_sparse_checkout(opts)
     }

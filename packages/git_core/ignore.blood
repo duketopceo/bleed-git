@@ -111,6 +111,10 @@ fn parse_ignore_line(line: str, base: str, source: str, line_no: u64) -> Option<
     })
 }
 
+pub fn parse_ignore_pattern(line: str) -> Option<IgnoreRule> {
+    parse_ignore_line(line, "", "<cli>", 1u64)
+}
+
 fn load_ignore_file_into(path: str, base: str, source: str, mut rules: Vec<IgnoreRule>) needs { std.sys.Fs } {
     let text = try {
         std.sys.Fs.read_text(path)?

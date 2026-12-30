@@ -59,7 +59,7 @@ def parse_commands(text: str) -> dict[str, Any]:
         name, status, note = match.groups()
         rows.append({"name": name, "status": status, "note": clean_md(note)})
     counts = Counter(row["status"] for row in rows)
-    if len(rows) != 152 or counts["Implemented"] != 146 or counts["Partial"] != 2 or counts["Deferred"] != 4:
+    if len(rows) != 152 or counts["Implemented"] != 149 or counts["Partial"] != 1 or counts["Deferred"] != 2:
         raise ValueError(f"Command matrix changed: total={len(rows)} counts={dict(counts)}")
     return {
         "total": len(rows),

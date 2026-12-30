@@ -10,6 +10,12 @@ struct RebaseOptions {
     quiet: bool
     keep_base: bool
     root: bool
+    interactive: bool
+}
+
+struct RebaseTodoItem {
+    action: str
+    oid: str
 }
 
 fn rebase_usage() -> str {
@@ -26,6 +32,7 @@ fn rebase_parse(args: Vec<str>) -> RebaseOptions fails { CliError } {
     let quiet = false
     let keep_base = false
     let root = false
+    let interactive = false
     let positional: Vec<str> = []
     let i = 0u64
     while i < args.len() {
@@ -44,9 +51,8 @@ fn rebase_parse(args: Vec<str>) -> RebaseOptions fails { CliError } {
         } else if arg == "--abort" { abort = true
         } else if arg == "--skip" { skip = true
         } else if arg == "-q" || arg == "--quiet" { quiet = true
+        } else if arg == "-i" || arg == "--interactive" { interactive = true
         } else if arg == "-v" || arg == "--verbose" || arg == "--no-stat" || arg == "--stat" || arg == "--no-verify" || arg == "--autosquash" || arg == "--no-autosquash" || arg == "--keep-empty" || arg == "--reapply-cherry-picks" || arg == "--no-reapply-cherry-picks" || arg == "--fork-point" || arg == "--no-fork-point" || arg == "--committer-date-is-author-date" || arg == "--ignore-date" || arg == "--preserve-merges" || arg == "--no-preserve-merges" || arg == "--rebase-merges" || arg == "--no-rebase-merges" || arg == "--update-refs" || arg == "--no-update-refs" { ()
-        } else if arg == "-i" || arg == "--interactive" {
-            fail .CommandUsage("fatal: interactive rebase is not supported in this build\n")
         } else if arg == "-h" || arg == "--help" { fail .CommandUsage(rebase_usage())
         } else if arg.starts_with("-") { fail .CommandUsage("error: unknown option `${arg}'\n${rebase_usage()}")
         } else { positional.push(arg.clone()) }
@@ -61,26 +67,53 @@ fn rebase_parse(args: Vec<str>) -> RebaseOptions fails { CliError } {
         if positional.len() > 0u64 { upstream = positional[0].clone() }
         if positional.len() > 1u64 { branch = Option.Some(positional[1].clone()) }
     }
-    RebaseOptions { onto, upstream, branch, continue_run, abort, skip, quiet, keep_base, root }
+    RebaseOptions { onto, upstream, branch, continue_run, abort, skip, quiet, keep_base, root, interactive }
 }
 
-fn rebase_save_todo(git_dir: str, pending: Vec<str>) needs { std.sys.Fs } {
+fn rebase_norm_action(raw: str) -> str {
+    if raw == "p" || raw == "pick" { return "pick" }
+    if raw == "r" || raw == "reword" { return "reword" }
+    if raw == "e" || raw == "edit" { return "edit" }
+    if raw == "s" || raw == "squash" { return "squash" }
+    if raw == "f" || raw == "fixup" { return "fixup" }
+    if raw == "d" || raw == "drop" { return "drop" }
+    raw.clone()
+}
+
+fn rebase_save_todo_items(git_dir: str, pending: Vec<RebaseTodoItem>) needs { std.sys.Fs } {
     let out = ""
-    for oid in pending {
-        let subject = try { git_core.commit_summary(git_core.read_commit(git_dir, oid)?.message) } catch { git_core.GitError.Message(_) => "" }
-        out = "${out}pick ${oid} ${subject}\n"
+    for item in pending {
+        let subject = try { git_core.commit_summary(git_core.read_commit(git_dir, item.oid)?.message) } catch { git_core.GitError.Message(_) => "" }
+        let short_oid = git_core.abbreviate_oid(git_dir, item.oid, 7u64)
+        out = "${out}${item.action} ${short_oid} ${subject}\n"
     }
     seq_write_file(git_dir, "rebase-merge/git-rebase-todo", out)
 }
 
-fn rebase_read_todo(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = []
+fn rebase_read_todo_items(git_dir: str) -> Vec<RebaseTodoItem> needs { std.sys.Fs } {
+    let out: Vec<RebaseTodoItem> = []
     let raw = match seq_read_file(git_dir, "rebase-merge/git-rebase-todo") { .Some(v) => v, .None => return out }
     for line in std.text.lines(raw) {
         let trimmed = line.trim()
         if trimmed.len() == 0u64 || trimmed.starts_with("#") { continue }
         let tok = std.text.split(trimmed, " ")
-        if tok.len() >= 2u64 { out.push(tok[1].trim().clone()) }
+        if tok.len() >= 2u64 {
+            let act = rebase_norm_action(tok[0].trim())
+            let rev_tok = tok[1].trim()
+            let resolved = match git_core.parse_revision(git_dir, rev_tok) {
+                .Some(full) => full,
+                .None => rev_tok.clone(),
+            }
+            out.push(RebaseTodoItem { action: act, oid: resolved })
+        }
+    }
+    out
+}
+
+fn rebase_pending_from_oids(oids: Vec<str>) -> Vec<RebaseTodoItem> {
+    let out: Vec<RebaseTodoItem> = []
+    for oid in oids {
+        out.push(RebaseTodoItem { action: "pick", oid: oid.clone() })
     }
     out
 }
@@ -91,7 +124,7 @@ fn rebase_state_int(git_dir: str, name: str) -> u64 needs { std.sys.Fs } {
 }
 
 fn rebase_clear_state(git_dir: str) needs { std.sys.Fs } {
-    for n in ["rebase-merge/head-name", "rebase-merge/onto", "rebase-merge/orig-head", "rebase-merge/abort-safety", "rebase-merge/stopped-sha", "rebase-merge/git-rebase-todo", "rebase-merge/msgnum", "rebase-merge/end", "rebase-merge/message", "REBASE_HEAD"] {
+    for n in ["rebase-merge/head-name", "rebase-merge/onto", "rebase-merge/orig-head", "rebase-merge/abort-safety", "rebase-merge/stopped-sha", "rebase-merge/git-rebase-todo", "rebase-merge/msgnum", "rebase-merge/end", "rebase-merge/message", "rebase-merge/edit-stop", "REBASE_HEAD"] {
         seq_remove_file(git_dir, n)
     }
 }
@@ -102,6 +135,55 @@ fn rebase_head_oid(git_dir: str) -> Option<str> needs { std.sys.Fs } {
 
 fn rebase_committer(opts: GlobalOptions) -> git_core.Signature needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     resolve_identity(opts, Option.None, "committer")
+}
+
+fn rebase_resolve_editor(opts: GlobalOptions, git_dir: str, is_sequence: bool) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if is_sequence {
+        match std.sys.Env.var("GIT_SEQUENCE_EDITOR") {
+            .Some(v) => if v.len() > 0u64 { return Option.Some(v) },
+            .None => (),
+        }
+        let cfg = try { load_local_config(git_dir)? } catch { _ => git_core.empty_config() }
+        match config_lookup(opts, cfg, "sequence.editor") {
+            .Some(v) => if v.len() > 0u64 { return Option.Some(v) },
+            .None => (),
+        }
+    }
+    match std.sys.Env.var("GIT_EDITOR") {
+        .Some(v) => if v.len() > 0u64 { return Option.Some(v) },
+        .None => (),
+    }
+    let cfg2 = try { load_local_config(git_dir)? } catch { _ => git_core.empty_config() }
+    match config_lookup(opts, cfg2, "core.editor") {
+        .Some(v) => if v.len() > 0u64 { return Option.Some(v) },
+        .None => (),
+    }
+    match std.sys.Env.var("VISUAL") {
+        .Some(v) => if v.len() > 0u64 { return Option.Some(v) },
+        .None => (),
+    }
+    match std.sys.Env.var("EDITOR") {
+        .Some(v) => if v.len() > 0u64 { return Option.Some(v) },
+        .None => (),
+    }
+    Option.None
+}
+
+fn rebase_run_editor(editor: str, target_file: str, work_tree: str) -> bool needs { std.sys.Process } {
+    let cmd = "${editor} \"${target_file}\""
+    let out = try { git_ext.run("sh", ["-c", cmd], work_tree)? } catch { _ => return false }
+    out.code == 0u8
+}
+
+fn rebase_clean_message(raw: str) -> str {
+    let out = ""
+    for line in std.text.lines(raw) {
+        if line.starts_with("#") { continue }
+        out = "${out}${line}\n"
+    }
+    let trimmed = out.trim()
+    if trimmed.len() == 0u64 { return "" }
+    "${trimmed}\n"
 }
 
 fn rebase_detach(opts: GlobalOptions, git_dir: str, old_oid: Option<str>, new_oid: str, message: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
@@ -145,12 +227,19 @@ fn rebase_finish(opts: GlobalOptions, git_dir: str, work_tree: str, head_name: s
     0u8
 }
 
-fn rebase_loop(opts: GlobalOptions, git_dir: str, work_tree: str, current_start: str, orig_head: str, head_name: str, pending: Vec<str>, done_base: u64, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+fn rebase_loop(opts: GlobalOptions, git_dir: str, work_tree: str, current_start: str, orig_head: str, head_name: str, pending: Vec<RebaseTodoItem>, done_base: u64, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let current_oid = current_start.clone()
     let total = done_base + pending.len()
     let i = 0u64
     while i < pending.len() {
-        let c_oid = pending[i]
+        let item = pending[i].clone()
+        let act = item.action.clone()
+        let c_oid = item.oid.clone()
+        if act == "drop" {
+            if !quiet { write_stderr("Rebasing (${done_base + i + 1u64}/${total})\r") }
+            i = i + 1u64
+            continue
+        }
         let c = try { git_core.read_commit(git_dir, c_oid)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
         let parent_tree = if c.parents.len() == 0u64 { seq_empty_tree(git_dir) } else {
             match git_core.peel_to_tree_oid(git_dir, c.parents[0]) { .Some(v) => v, .None => seq_empty_tree(git_dir) }
@@ -173,10 +262,10 @@ fn rebase_loop(opts: GlobalOptions, git_dir: str, work_tree: str, current_start:
             seq_write_file(git_dir, "rebase-merge/message", c.message)
             seq_write_file(git_dir, "REBASE_HEAD", "${c_oid}\n")
             seq_write_file(git_dir, "ORIG_HEAD", "${orig_head}\n")
-            let rest: Vec<str> = []
+            let rest: Vec<RebaseTodoItem> = []
             let j = i + 1u64
             while j < pending.len() { rest.push(pending[j].clone()); j = j + 1u64 }
-            rebase_save_todo(git_dir, rest)
+            rebase_save_todo_items(git_dir, rest)
             if !quiet { write_stderr("Rebasing (${done_base + i + 1u64}/${total})\r") }
             for conflict in outcome.conflicts {
                 write_stdout("Auto-merging ${conflict}\nCONFLICT (content): Merge conflict in ${conflict}\n")
@@ -191,20 +280,103 @@ fn rebase_loop(opts: GlobalOptions, git_dir: str, work_tree: str, current_start:
             return 1
         }
         match rebase_checkout_tree(git_dir, work_tree, current_tree, outcome.worktree_tree) { .Some(t) => { write_stderr("fatal: ${t}\n"); return 128 }, .None => () }
-        let new_oid = match rebase_commit_for(git_dir, outcome.worktree_tree, current_oid, c.author, rebase_committer(opts), c.message) { .Some(v) => v, .None => { write_stderr("fatal: could not write commit\n"); return 128 } }
+
+        if act == "squash" || act == "fixup" {
+            if current_oid.len() == 0u64 {
+                write_stderr("error: cannot '${act}' without a previous commit\n")
+                return 1
+            }
+            let prev = try { git_core.read_commit(git_dir, current_oid)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+            let grand = if prev.parents.len() > 0u64 { prev.parents[0].clone() } else { "" }
+            let final_msg = if act == "fixup" {
+                prev.message.clone()
+            } else {
+                let combined = "${prev.message.trim()}\n\n${c.message.trim()}\n"
+                let msg_path = std.path.join(git_dir, "rebase-merge/message")
+                seq_write_file(git_dir, "rebase-merge/message", combined)
+                match rebase_resolve_editor(opts, git_dir, false) {
+                    .Some(ed) => {
+                        if !rebase_run_editor(ed, msg_path, work_tree) {
+                            write_stderr("error: unable to run editor '${ed}'\n")
+                            return 1
+                        }
+                        let edited = match seq_read_file(git_dir, "rebase-merge/message") { .Some(v) => v, .None => combined.clone() }
+                        let cleaned = rebase_clean_message(edited)
+                        if cleaned.len() == 0u64 { combined.clone() } else { cleaned }
+                    }
+                    .None => combined,
+                }
+            }
+            let new_oid = match rebase_commit_for(git_dir, outcome.worktree_tree, grand, prev.author, rebase_committer(opts), final_msg) { .Some(v) => v, .None => { write_stderr("fatal: could not write commit\n"); return 128 } }
+            match rebase_detach(opts, git_dir, Option.Some(current_oid.clone()), new_oid, "rebase (${act}): ${subject}") { .Some(t) => { write_stderr("fatal: ${t}\n"); return 128 }, .None => () }
+            current_oid = new_oid
+            if !quiet { write_stderr("Rebasing (${done_base + i + 1u64}/${total})\r") }
+            i = i + 1u64
+            continue
+        }
+
+        let commit_msg = if act == "reword" {
+            let msg_path = std.path.join(git_dir, "rebase-merge/message")
+            seq_write_file(git_dir, "rebase-merge/message", c.message)
+            match rebase_resolve_editor(opts, git_dir, false) {
+                .Some(ed) => {
+                    if !rebase_run_editor(ed, msg_path, work_tree) {
+                        write_stderr("error: unable to run editor '${ed}'\n")
+                        return 1
+                    }
+                    let edited = match seq_read_file(git_dir, "rebase-merge/message") { .Some(v) => v, .None => c.message.clone() }
+                    let cleaned = rebase_clean_message(edited)
+                    if cleaned.len() == 0u64 { c.message.clone() } else { cleaned }
+                }
+                .None => c.message.clone(),
+            }
+        } else {
+            c.message.clone()
+        }
+
+        let new_oid = match rebase_commit_for(git_dir, outcome.worktree_tree, current_oid, c.author, rebase_committer(opts), commit_msg) { .Some(v) => v, .None => { write_stderr("fatal: could not write commit\n"); return 128 } }
         let old_ref: Option<str> = if current_oid.len() > 0u64 { Option.Some(current_oid.clone()) } else { Option.None }
-        match rebase_detach(opts, git_dir, old_ref, new_oid, "rebase (pick): ${subject}") { .Some(t) => { write_stderr("fatal: ${t}\n"); return 128 }, .None => () }
+        match rebase_detach(opts, git_dir, old_ref, new_oid, "rebase (${act}): ${subject}") { .Some(t) => { write_stderr("fatal: ${t}\n"); return 128 }, .None => () }
         current_oid = new_oid
+
+        if act == "edit" {
+            seq_write_file(git_dir, "rebase-merge/head-name", "${head_name}\n")
+            seq_write_file(git_dir, "rebase-merge/onto", "${current_start}\n")
+            seq_write_file(git_dir, "rebase-merge/orig-head", "${orig_head}\n")
+            seq_write_file(git_dir, "rebase-merge/abort-safety", "${current_oid}\n")
+            seq_write_file(git_dir, "rebase-merge/stopped-sha", "${c_oid}\n")
+            seq_write_file(git_dir, "rebase-merge/edit-stop", "1\n")
+            seq_write_file(git_dir, "rebase-merge/msgnum", "${done_base + i + 1u64}\n")
+            seq_write_file(git_dir, "rebase-merge/end", "${total}\n")
+            seq_write_file(git_dir, "ORIG_HEAD", "${orig_head}\n")
+            let rest: Vec<RebaseTodoItem> = []
+            let j = i + 1u64
+            while j < pending.len() { rest.push(pending[j].clone()); j = j + 1u64 }
+            rebase_save_todo_items(git_dir, rest)
+            write_stderr("Stopped at ${c_oid[0..7]}...  ${subject}\nYou can amend the commit now, with\n\n  git commit --amend \n\nOnce you are satisfied with your changes, run\n\n  git rebase --continue\n")
+            return 0u8
+        }
+
         if !quiet { write_stderr("Rebasing (${done_base + i + 1u64}/${total})\r") }
         i = i + 1u64
     }
     rebase_finish(opts, git_dir, work_tree, head_name, orig_head, current_oid, quiet)
 }
 
-fn rebase_continue_run(opts: GlobalOptions, git_dir: str, work_tree: str, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+fn rebase_continue_run(opts: GlobalOptions, git_dir: str, work_tree: str, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let stopped = match seq_read_file(git_dir, "rebase-merge/stopped-sha") { .Some(v) => v, .None => { write_stderr("fatal: No rebase in progress?\n"); return 128 } }
     let orig_head = match seq_read_file(git_dir, "rebase-merge/orig-head") { .Some(v) => v, .None => return 128 }
     let head_name = match seq_read_file(git_dir, "rebase-merge/head-name") { .Some(v) => v, .None => return 128 }
+    let is_edit_stop = match seq_read_file(git_dir, "rebase-merge/edit-stop") { .Some(v) => v.trim() == "1", .None => false }
+    if is_edit_stop {
+        let current_oid = match rebase_head_oid(git_dir) { .Some(v) => v, .None => return 128 }
+        seq_remove_file(git_dir, "rebase-merge/edit-stop")
+        seq_remove_file(git_dir, "rebase-merge/stopped-sha")
+        let done = rebase_state_int(git_dir, "rebase-merge/msgnum")
+        let made = rebase_loop(opts, git_dir, work_tree, current_oid, orig_head, head_name, rebase_read_todo_items(git_dir), done, quiet)
+        if made == 0u8 && seq_read_file(git_dir, "rebase-merge/edit-stop") is .None { rebase_clear_state(git_dir) }
+        return made
+    }
     let idx = try { git_core.read_index(git_dir)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
     let stage0: Vec<git_core.IndexEntry> = []
     for entry in idx.entries {
@@ -225,12 +397,12 @@ fn rebase_continue_run(opts: GlobalOptions, git_dir: str, work_tree: str, quiet:
     seq_remove_file(git_dir, "REBASE_HEAD")
     seq_remove_file(git_dir, "rebase-merge/stopped-sha")
     let done = rebase_state_int(git_dir, "rebase-merge/msgnum")
-    let made = rebase_loop(opts, git_dir, work_tree, new_oid, orig_head, head_name, rebase_read_todo(git_dir), done, quiet)
-    if made == 0u8 { rebase_clear_state(git_dir) }
+    let made = rebase_loop(opts, git_dir, work_tree, new_oid, orig_head, head_name, rebase_read_todo_items(git_dir), done, quiet)
+    if made == 0u8 && seq_read_file(git_dir, "rebase-merge/edit-stop") is .None { rebase_clear_state(git_dir) }
     made
 }
 
-fn rebase_skip_run(opts: GlobalOptions, git_dir: str, work_tree: str, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+fn rebase_skip_run(opts: GlobalOptions, git_dir: str, work_tree: str, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let orig_head = match seq_read_file(git_dir, "rebase-merge/orig-head") { .Some(v) => v, .None => { write_stderr("fatal: No rebase in progress?\n"); return 128 } }
     let head_name = match seq_read_file(git_dir, "rebase-merge/head-name") { .Some(v) => v, .None => return 128 }
     let current_oid = match seq_read_file(git_dir, "rebase-merge/abort-safety") { .Some(v) => v, .None => return 128 }
@@ -240,9 +412,10 @@ fn rebase_skip_run(opts: GlobalOptions, git_dir: str, work_tree: str, quiet: boo
     match rebase_checkout_tree(git_dir, work_tree, head_tree, cur_tree) { .Some(t) => { write_stderr("fatal: ${t}\n"); return 128 }, .None => () }
     seq_remove_file(git_dir, "REBASE_HEAD")
     seq_remove_file(git_dir, "rebase-merge/stopped-sha")
+    seq_remove_file(git_dir, "rebase-merge/edit-stop")
     let done = rebase_state_int(git_dir, "rebase-merge/msgnum")
-    let made = rebase_loop(opts, git_dir, work_tree, current_oid, orig_head, head_name, rebase_read_todo(git_dir), done, quiet)
-    if made == 0u8 { rebase_clear_state(git_dir) }
+    let made = rebase_loop(opts, git_dir, work_tree, current_oid, orig_head, head_name, rebase_read_todo_items(git_dir), done, quiet)
+    if made == 0u8 && seq_read_file(git_dir, "rebase-merge/edit-stop") is .None { rebase_clear_state(git_dir) }
     made
 }
 
@@ -264,7 +437,28 @@ fn rebase_abort_run(opts: GlobalOptions, git_dir: str, work_tree: str) -> u8 nee
     0u8
 }
 
-pub fn run_rebase(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+fn rebase_edit_todo_if_interactive(opts: GlobalOptions, git_dir: str, work_tree: str, items: Vec<RebaseTodoItem>) -> Option<Vec<RebaseTodoItem>> needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    rebase_save_todo_items(git_dir, items)
+    let todo_abs = std.path.join(git_dir, "rebase-merge/git-rebase-todo")
+    match rebase_resolve_editor(opts, git_dir, true) {
+        .Some(ed) => {
+            if !rebase_run_editor(ed, todo_abs, work_tree) {
+                write_stderr("error: there was a problem with the editor '${ed}'\n")
+                return Option.None
+            }
+        }
+        .None => (),
+    }
+    let edited = rebase_read_todo_items(git_dir)
+    if edited.is_empty() {
+        write_stderr("Nothing to do\n")
+        rebase_clear_state(git_dir)
+        return Option.Some([])
+    }
+    Option.Some(edited)
+}
+
+pub fn run_rebase(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let parsed = try { rebase_parse(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
     let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let git_dir = repo.git_dir.clone()
@@ -274,7 +468,6 @@ pub fn run_rebase(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     if parsed.skip { return rebase_skip_run(opts, git_dir, work_tree, parsed.quiet) }
     if !parsed.root && parsed.upstream.len() == 0u64 { write_stderr(rebase_usage()); return 129 }
 
-    // Refuse starting a new rebase if worktree has staged or unstaged tracked changes
     let st = try { git_core.compute_status(git_dir, work_tree, git_core.StatusOptions { untracked_mode: 0u8, show_ignored: false, pathspec: [] })? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
     if !st.entries.is_empty() {
         write_stderr("error: cannot rebase: You have unstaged changes.\nerror: Please commit or stash them.\n")
@@ -284,7 +477,6 @@ pub fn run_rebase(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     let current_head = match rebase_head_oid(git_dir) { .Some(v) => v, .None => { write_stderr("fatal: bad HEAD\n"); return 128 } }
     let current_tree = match git_core.peel_to_tree_oid(git_dir, current_head) { .Some(v) => v, .None => seq_empty_tree(git_dir) }
 
-    // Support positional `<branch>`: switch to `<branch>` before rebasing it
     let head_name = "HEAD"
     let orig_head = current_head.clone()
     match parsed.branch {
@@ -334,9 +526,19 @@ pub fn run_rebase(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
             .None => "",
         }
         let nodes = try { git_core.walk_tips(git_dir, [orig_head.clone()], [])? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
-        let pending: Vec<str> = []
+        let oids: Vec<str> = []
         let ni = nodes.len()
-        while ni > 0u64 { pending.push(nodes[ni - 1u64].oid.clone()); ni = ni - 1u64 }
+        while ni > 0u64 { oids.push(nodes[ni - 1u64].oid.clone()); ni = ni - 1u64 }
+        let pending = rebase_pending_from_oids(oids)
+        if parsed.interactive {
+            match rebase_edit_todo_if_interactive(opts, git_dir, work_tree, pending) {
+                .Some(ed) => {
+                    if ed.is_empty() { return 0u8 }
+                    pending = ed
+                }
+                .None => return 1,
+            }
+        }
         seq_write_file(git_dir, "ORIG_HEAD", "${orig_head}\n")
         let onto_tree = if onto_oid.len() == 0u64 { seq_empty_tree(git_dir) } else {
             match git_core.peel_to_tree_oid(git_dir, onto_oid) { .Some(v) => v, .None => seq_empty_tree(git_dir) }
@@ -345,7 +547,9 @@ pub fn run_rebase(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         if onto_oid.len() > 0u64 {
             match rebase_detach(opts, git_dir, Option.Some(orig_head.clone()), onto_oid, "rebase (start): checkout ${onto_oid}") { .Some(t) => { write_stderr("fatal: ${t}\n"); return 128 }, .None => () }
         }
-        return rebase_loop(opts, git_dir, work_tree, onto_oid, orig_head, head_name, pending, 0u64, parsed.quiet)
+        let rc = rebase_loop(opts, git_dir, work_tree, onto_oid, orig_head, head_name, pending, 0u64, parsed.quiet)
+        if rc == 0u8 && seq_read_file(git_dir, "rebase-merge/edit-stop") is .None { rebase_clear_state(git_dir) }
+        return rc
     }
 
     let up_raw = match git_core.parse_revision(git_dir, parsed.upstream) { .Some(v) => v, .None => { write_stderr("fatal: invalid upstream '${parsed.upstream}'\n"); return 128 } }
@@ -367,8 +571,7 @@ pub fn run_rebase(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         }
     }
 
-    // Fast-forward only when rebasing directly onto upstream (not --onto / --keep-base)
-    if parsed.onto is .None && !parsed.keep_base && git_core.is_ancestor(git_dir, orig_head, upstream_oid) {
+    if !parsed.interactive && parsed.onto is .None && !parsed.keep_base && git_core.is_ancestor(git_dir, orig_head, upstream_oid) {
         return rebase_finish(opts, git_dir, work_tree, head_name, orig_head, upstream_oid, parsed.quiet)
     }
 
@@ -376,12 +579,24 @@ pub fn run_rebase(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     let excluded_up: Vec<str> = []
     for node in upstream_nodes { excluded_up.push(node.oid.clone()) }
     let nodes = try { git_core.walk_tips(git_dir, [orig_head.clone()], excluded_up)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
-    let pending: Vec<str> = []
+    let oids: Vec<str> = []
     let ni = nodes.len()
-    while ni > 0u64 { pending.push(nodes[ni - 1u64].oid.clone()); ni = ni - 1u64 }
+    while ni > 0u64 { oids.push(nodes[ni - 1u64].oid.clone()); ni = ni - 1u64 }
+    let pending = rebase_pending_from_oids(oids)
+    if parsed.interactive {
+        match rebase_edit_todo_if_interactive(opts, git_dir, work_tree, pending) {
+            .Some(ed) => {
+                if ed.is_empty() { return 0u8 }
+                pending = ed
+            }
+            .None => return 1,
+        }
+    }
     seq_write_file(git_dir, "ORIG_HEAD", "${orig_head}\n")
     let onto_tree = match git_core.peel_to_tree_oid(git_dir, onto_oid) { .Some(v) => v, .None => seq_empty_tree(git_dir) }
     match rebase_checkout_tree(git_dir, work_tree, orig_tree, onto_tree) { .Some(t) => { write_stderr("fatal: ${t}\n"); return 128 }, .None => () }
     match rebase_detach(opts, git_dir, Option.Some(orig_head.clone()), onto_oid, "rebase (start): checkout ${onto_oid}") { .Some(t) => { write_stderr("fatal: ${t}\n"); return 128 }, .None => () }
-    rebase_loop(opts, git_dir, work_tree, onto_oid, orig_head, head_name, pending, 0u64, parsed.quiet)
+    let rc = rebase_loop(opts, git_dir, work_tree, onto_oid, orig_head, head_name, pending, 0u64, parsed.quiet)
+    if rc == 0u8 && seq_read_file(git_dir, "rebase-merge/edit-stop") is .None { rebase_clear_state(git_dir) }
+    rc
 }

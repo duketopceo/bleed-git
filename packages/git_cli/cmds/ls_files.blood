@@ -4,18 +4,36 @@ struct LsFilesOptions {
     show_stage: bool,
     nul: bool,
     full_name: bool,
+    cached: bool,
+    others: bool,
+    deleted: bool,
+    modified: bool,
+    ignored: bool,
+    exclude_standard: bool,
+    error_unmatch: bool,
+    excludes: Vec<str>,
     specs: Vec<str>,
+    raw_specs: Vec<str>,
 }
 
 fn ls_files_usage() -> str {
-    "usage: git ls-files [-s | --stage] [-z] [--cached] [--full-name] [<path>...]\n"
+    "usage: git ls-files [-s | --stage] [-z] [-c | --cached] [-o | --others] [-d | --deleted] [-m | --modified] [-i | --ignored] [--exclude=<pattern>] [--exclude-standard] [--error-unmatch] [--full-name] [<path>...]\n"
 }
 
 fn ls_files_parse(args: Vec<str>) -> LsFilesOptions fails { CliError } {
     let show_stage = false
     let nul = false
     let full_name = false
+    let cached = false
+    let others = false
+    let deleted = false
+    let modified = false
+    let ignored = false
+    let exclude_standard = false
+    let error_unmatch = false
+    let excludes: Vec<str> = []
     let specs: Vec<str> = []
+    let raw_specs: Vec<str> = []
     let end_opts = false
     let i = 0u64
     while i < args.len() {
@@ -29,57 +47,263 @@ fn ls_files_parse(args: Vec<str>) -> LsFilesOptions fails { CliError } {
         } else if !end_opts && arg == "--full-name" {
             full_name = true
         } else if !end_opts && (arg == "--cached" || arg == "-c") {
-            let _ = arg
+            cached = true
+        } else if !end_opts && (arg == "--others" || arg == "-o") {
+            others = true
+        } else if !end_opts && (arg == "--deleted" || arg == "-d") {
+            deleted = true
+        } else if !end_opts && (arg == "--modified" || arg == "-m") {
+            modified = true
+        } else if !end_opts && (arg == "--ignored" || arg == "-i") {
+            ignored = true
+        } else if !end_opts && arg == "--exclude-standard" {
+            exclude_standard = true
+        } else if !end_opts && arg == "--error-unmatch" {
+            error_unmatch = true
+        } else if !end_opts && (arg == "--exclude" || arg == "-x") {
+            i = i + 1u64
+            if i >= args.len() {
+                fail .CommandUsage("error: option `exclude' requires a value\n${ls_files_usage()}")
+            }
+            excludes.push(args[i].clone())
+        } else if !end_opts && arg.starts_with("--exclude=") {
+            excludes.push(arg[10..arg.len()].clone())
+        } else if !end_opts && arg.starts_with("-x") && arg.len() > 2u64 {
+            excludes.push(arg[2..arg.len()].clone())
         } else if !end_opts && arg.starts_with("-") && arg != "-" {
             fail .CommandUsage("error: unknown option `$arg'\n${ls_files_usage()}")
         } else {
             specs.push(normalize_spec(arg))
+            raw_specs.push(arg.clone())
         }
         i = i + 1u64
     }
-    LsFilesOptions { show_stage: show_stage, nul: nul, full_name: full_name, specs: specs }
+    if !cached && !others && !deleted && !modified {
+        cached = true
+    }
+    LsFilesOptions {
+        show_stage: show_stage,
+        nul: nul,
+        full_name: full_name,
+        cached: cached,
+        others: others,
+        deleted: deleted,
+        modified: modified,
+        ignored: ignored,
+        exclude_standard: exclude_standard,
+        error_unmatch: error_unmatch,
+        excludes: excludes,
+        specs: specs,
+        raw_specs: raw_specs,
+    }
 }
 
-fn ls_files_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
+fn ls_files_emit_path(mut out: std.bytes.Bytes, shown: str, nul: bool) {
+    out.push_str(shown)
+    if nul {
+        out.push_byte(0u8)
+    } else {
+        out.push_byte(10u8)
+    }
+}
+
+fn ls_files_build_cli_rules(excludes: Vec<str>) -> Vec<git_core.IgnoreRule> {
+    let rules: Vec<git_core.IgnoreRule> = []
+    for pat in excludes {
+        match git_core.parse_ignore_pattern(pat) {
+            .Some(r) => rules.push(r),
+            .None => (),
+        }
+    }
+    rules
+}
+
+fn ls_files_path_ignored(git_dir: str, work_tree: str, rel_path: str, is_dir: bool, parsed: LsFilesOptions, cli_rules: Vec<git_core.IgnoreRule>) -> bool needs { std.sys.Fs } {
+    let rules: Vec<git_core.IgnoreRule> = []
+    if parsed.exclude_standard {
+        let std_rules = git_core.load_ignore_for_path(git_dir, work_tree, rel_path, Option.None)
+        for r in std_rules {
+            rules.push(r.clone())
+        }
+    }
+    for cr in cli_rules {
+        rules.push(cr.clone())
+    }
+    if rules.is_empty() {
+        return false
+    }
+    git_core.match_ignored(rules, rel_path, is_dir).ignored
+}
+
+fn ls_files_walk_others(git_dir: str, work_tree: str, rel_dir: str, indexed: Map<str, bool>, parsed: LsFilesOptions, cli_rules: Vec<git_core.IgnoreRule>, mut found: Vec<str>) needs { std.sys.Fs } {
+    let abs_dir = if rel_dir.len() == 0u64 { work_tree.clone() } else { std.path.join(work_tree, rel_dir) }
+    let entries = try { std.sys.Fs.list(abs_dir)? } catch { std.sys.IoError { .. } => return () }
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for de in entries {
+        let name = de.name.clone()
+        if name == ".git" {
+            continue
+        }
+        let rel = if rel_dir.len() == 0u64 { name.clone() } else { "${rel_dir}/${name}" }
+        if de.kind is .Dir {
+            ls_files_walk_others(git_dir, work_tree, rel, indexed, parsed, cli_rules, mut found)
+            continue
+        }
+        let is_tracked = try { indexed.get(rel)? } catch { std.NotFound { .. } => false }
+        if is_tracked {
+            continue
+        }
+        let is_ign = ls_files_path_ignored(git_dir, work_tree, rel, false, parsed, cli_rules)
+        if parsed.ignored {
+            if is_ign {
+                found.push(rel)
+            }
+        } else {
+            if !is_ign {
+                found.push(rel)
+            }
+        }
+    }
+}
+
+fn ls_files_is_modified(git_dir: str, work_tree: str, entry: git_core.IndexEntry) -> bool needs { std.sys.Fs } {
+    let abs = std.path.join(work_tree, entry.name)
+    let st = try { std.sys.Fs.lstat(abs)? } catch { std.sys.IoError { .. } => return true }
+    let oid_len = git_core.repo_object_len(git_dir)
+    if st.kind is .Symlink {
+        let target = try { std.sys.Fs.read_link(abs)? } catch { std.sys.IoError { .. } => return true }
+        let oid = git_core.object_id_with_len("blob", std.bytes.of_str(target), oid_len)
+        return oid != entry.oid
+    }
+    if !(st.kind is .File) {
+        return true
+    }
+    let data = try { std.sys.Fs.read(abs)? } catch { std.sys.IoError { .. } => return true }
+    let oid = git_core.object_id_with_len("blob", data, oid_len)
+    oid != entry.oid
+}
+
+fn ls_files_execute(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { CliError } {
     let parsed = ls_files_parse(opts.command_args)?
     let repo = open_work_repo(opts)?
     let index = read_index_or_error(repo.git_dir)?
+    let cli_rules = ls_files_build_cli_rules(parsed.excludes)
+    let matched_specs: Vec<bool> = []
+    let si = 0u64
+    while si < parsed.specs.len() {
+        matched_specs.push(false)
+        si = si + 1u64
+    }
     let out = std.bytes.Bytes.new()
-    for entry in index.entries {
-        if !entry.name.starts_with(repo.prefix) {
-            continue
-        }
-        let relative = if repo.prefix.len() > 0u64 {
-            entry.name[repo.prefix.len()..entry.name.len()].clone()
-        } else {
-            entry.name.clone()
-        }
-        if !any_spec_matches(relative, parsed.specs) {
-            continue
-        }
-        let shown = if parsed.full_name { entry.name.clone() } else { relative.clone() }
-        if parsed.show_stage {
-            out.push_str(git_core.format_mode6(entry.mode))
-            out.push_byte(32u8)
-            out.push_str(entry.oid)
-            out.push_byte(32u8)
-            out.push_str("${git_core.entry_stage(entry)}")
-            out.push_byte(9u8)
-        }
-        out.push_str(shown)
-        if parsed.nul {
-            out.push_byte(0u8)
-        } else {
-            out.push_byte(10u8)
+
+    if parsed.cached || parsed.deleted || parsed.modified {
+        for entry in index.entries {
+            if !entry.name.starts_with(repo.prefix) {
+                continue
+            }
+            let relative = if repo.prefix.len() > 0u64 {
+                entry.name[repo.prefix.len()..entry.name.len()].clone()
+            } else {
+                entry.name.clone()
+            }
+            if !any_spec_matches(relative, parsed.specs) {
+                continue
+            }
+            let keep = false
+            if parsed.cached {
+                if parsed.ignored {
+                    if ls_files_path_ignored(repo.git_dir, repo.work_tree, entry.name, false, parsed, cli_rules) {
+                        keep = true
+                    }
+                } else {
+                    keep = true
+                }
+            }
+            if !keep && parsed.deleted {
+                let abs = std.path.join(repo.work_tree, entry.name)
+                let exists = try { std.sys.Fs.exists(abs)? } catch { std.sys.IoError { .. } => false }
+                if !exists {
+                    keep = true
+                }
+            }
+            if !keep && parsed.modified {
+                if ls_files_is_modified(repo.git_dir, repo.work_tree, entry) {
+                    keep = true
+                }
+            }
+            if !keep {
+                continue
+            }
+            let mj = 0u64
+            while mj < parsed.specs.len() {
+                if any_spec_matches(relative, [parsed.specs[mj].clone()]) {
+                    matched_specs[mj] = true
+                }
+                mj = mj + 1u64
+            }
+            let shown = if parsed.full_name { entry.name.clone() } else { relative.clone() }
+            if parsed.show_stage {
+                out.push_str(git_core.format_mode6(entry.mode))
+                out.push_byte(32u8)
+                out.push_str(entry.oid)
+                out.push_byte(32u8)
+                out.push_str("${git_core.entry_stage(entry)}")
+                out.push_byte(9u8)
+            }
+            ls_files_emit_path(mut out, shown, parsed.nul)
         }
     }
+
+    if parsed.others {
+        let indexed: Map<str, bool> = Map.new()
+        for entry in index.entries {
+            indexed.insert(entry.name.clone(), true)
+        }
+        let other_paths: Vec<str> = []
+        ls_files_walk_others(repo.git_dir, repo.work_tree, "", indexed, parsed, cli_rules, mut other_paths)
+        other_paths.sort_by { a, b => a.cmp(b) }
+        for path in other_paths {
+            if !path.starts_with(repo.prefix) {
+                continue
+            }
+            let relative = if repo.prefix.len() > 0u64 {
+                path[repo.prefix.len()..path.len()].clone()
+            } else {
+                path.clone()
+            }
+            if !any_spec_matches(relative, parsed.specs) {
+                continue
+            }
+            let mj = 0u64
+            while mj < parsed.specs.len() {
+                if any_spec_matches(relative, [parsed.specs[mj].clone()]) {
+                    matched_specs[mj] = true
+                }
+                mj = mj + 1u64
+            }
+            let shown = if parsed.full_name { path.clone() } else { relative.clone() }
+            ls_files_emit_path(mut out, shown, parsed.nul)
+        }
+    }
+
+    if parsed.error_unmatch {
+        let uk = 0u64
+        while uk < parsed.raw_specs.len() {
+            if !matched_specs[uk] {
+                write_stderr("error: pathspec '${parsed.raw_specs[uk]}' did not match any file(s) known to git\nDid you forget to 'git add'?\n")
+                return 1u8
+            }
+            uk = uk + 1u64
+        }
+    }
+
     write_stdout_bytes(out.into_vec())
+    EXIT_OK
 }
 
 pub fn run_ls_files(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     try {
         ls_files_execute(opts)?
-        EXIT_OK
     } catch {
         err => {
             report_error(err)

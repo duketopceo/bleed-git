@@ -59,6 +59,13 @@
       "outcome": "7 tests · OK · P-256, P-384, RSA-2048/PSS, redirects, untrusted/wrong-host/expired rejections + live GitHub/GitLab/Codeberg"
     },
     {
+      "id": "v040_diff",
+      "label": "v0.4.0 differential parity",
+      "status": "pass",
+      "command": "python3 bench/test_v040_diff.py",
+      "outcome": "parity: 6/6 · log --graph, config --file/origin/scope/include.path, ls-files, ls-tree, archive/upload-archive, rebase -i, apply --3way"
+    },
+    {
       "id": "parity",
       "label": "Functional parity",
       "status": "pass",
@@ -93,32 +100,31 @@
     },
     {
       "label": "COMMANDS",
-      "title": "Two commands are partial.",
-      "body": "Non-interactive rebase, octopus merge, criss-cross bases, cherry-pick/revert -m & ranges are shipped. Interactive rebase (-i) and submodule--helper remain partial."
+      "title": "One command is partial.",
+      "body": "149 of 152 commands are implemented, including interactive rebase (-i), log --graph, apply --3way, upload-archive, config --file/include.path, and ls-files/ls-tree flags. Only submodule--helper remains partial and remote-ext/remote-fd remain deferred."
     },
     {
-      "label": "FORMATS",
-      "title": "Tar only. No graph view.",
-      "body": "archive writes tar, fast-import covers a practical subset, and log --graph remains deferred."
+      "label": "DEFERRED",
+      "title": "Bitmaps & Windows deferred.",
+      "body": "Rename/modify-delete merge conflicts, pack bitmaps, reverse reftable migration, and Windows builds remain deferred. See PARITY-STATUS.md."
     }
   ],
   "release": {
-    "target": "v0.3.0 · pure-Blood TLS 1.3 HTTPS · MIT",
+    "target": "v0.4.0 · differential parity loop · MIT",
     "ready": [
+      "v0.4.0 differential parity loop vs Stock Git 2.56.1: log --graph (--topo-order), config --file/--system/--show-origin/--show-scope/--all/include.path, ls-files/ls-tree flags, archive tar.gz/tgz/zip + upload-archive, interactive rebase -i, and apply --3way (gate G8d, parity: 6/6)",
       "O9 pure-Blood RFC 8446 TLS 1.3 + X.509 v3 HTTPS transport (zero FFI, zero OpenSSL) — verified live on GitHub, GitLab, and Codeberg",
-      "O10 partial-command closure: 146 implemented, 2 partial, 4 deferred (cherry-pick/revert -m & ranges, octopus/criss-cross/squash merge, rebase --onto/--keep-base/--root, local & file:// fetch/pull)",
+      "149 implemented, 1 partial (submodule--helper), 2 deferred (remote-ext, remote-fd) with formal claim boundary in PARITY-STATUS.md",
       "Built-in pure-Blood bleed-git install, bleed-git doctor [--json], and curl-pipeable scripts/install.sh with SHA256SUMS verification",
-      "All 12 local release gates green via scripts/release-check.py --with-r12 (182 Blood tests, 0 lint warnings, G8c TLS 1.3 suite, 21/21 R12 pass)",
-      "GitHub Actions CI passing on macos-15 and ubuntu-24.04 (run 52739371799)",
-      "Public MIT repo & v0.3.0 GitHub Release live at github.com/duketopceo/bleed-git",
-      "22 s Transfuse-style 1080p60 launch explainer film ready for X"
+      "All 13 local release gates green via scripts/release-check.py --with-r12 (182 Blood tests, 0 lint warnings, 21/21 R12 pass)",
+      "Public MIT repo live at github.com/duketopceo/bleed-git"
     ],
     "before": [
-      "v0.1.0, v0.2.0, and v0.3.0 tagged and published with source archive, darwin-arm64 binary, and SHA256SUMS"
+      "v0.1.0, v0.2.0, and v0.3.0 tagged and published; v0.4.0 ready for tag & release after push"
     ],
     "after": [
-      "SSH transport (once Blood std.sys.Process adds streaming child pipes)",
-      "Interactive rebase (-i) and submodule--helper completion",
+      "v0.5.0: Pure-Blood SSHv2 transport (ssh:// and git@host:path)",
+      "submodule--helper full internal protocol parity and rename/modify-delete merge conflicts",
       "Linux x86_64 prebuilt release binaries alongside darwin-arm64"
     ]
   },
