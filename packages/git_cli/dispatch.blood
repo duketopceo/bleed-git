@@ -205,6 +205,33 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "merge-subtree" {
         return run_merge_subtree(opts)
     }
+    if name == "check-mailmap" {
+        return run_check_mailmap(opts)
+    }
+    if name == "check-attr" {
+        return run_check_attr(opts)
+    }
+    if name == "get-tar-commit-id" {
+        return run_get_tar_commit_id(opts)
+    }
+    if name == "column" {
+        return run_column(opts)
+    }
+    if name == "shortlog" {
+        return run_shortlog(opts)
+    }
+    if name == "describe" {
+        return run_describe(opts)
+    }
+    if name == "name-rev" {
+        return run_name_rev(opts)
+    }
+    if name == "grep" {
+        return run_grep(opts)
+    }
+    if name == "blame" || name == "annotate" {
+        return run_blame(opts)
+    }
     if name == "cherry-pick" {
         return run_cherry_pick(opts)
     }

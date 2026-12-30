@@ -1,0 +1,78 @@
+namespace git_cli
+
+priv fn ie_args(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { out.push(item.clone()) }
+    out
+}
+
+priv fn ie_env() needs { std.sys.Env.TestControl, std.sys.Net } {
+    std.sys.Env.Test.set("HOME", "/home/tester")
+    std.sys.Env.Test.set("USER", "tester")
+    std.sys.Env.Test.set("GIT_CONFIG_NOSYSTEM", "1")
+    std.sys.Env.Test.set("GIT_AUTHOR_NAME", "bench")
+    std.sys.Env.Test.set("GIT_AUTHOR_EMAIL", "bench@example.com")
+    std.sys.Env.Test.set("GIT_COMMITTER_NAME", "bench")
+    std.sys.Env.Test.set("GIT_COMMITTER_EMAIL", "bench@example.com")
+    std.sys.Env.Test.set("GIT_AUTHOR_DATE", "2026-01-01T00:00:00+0000")
+    std.sys.Env.Test.set("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+0000")
+}
+
+priv fn ie_clear() needs { std.sys.Stdio.CaptureControl, std.sys.Net } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+}
+
+priv fn ie_setup() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+    ie_env()
+    ie_clear()
+    assert run_in(ie_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+    std.sys.Fs.write("/repo/f.txt", b"foo bar\nbaz foo\n")?
+    std.sys.Fs.write("/repo/.gitattributes", b"f.txt text eol=lf\n")?
+    ie_clear()
+    assert run_in(ie_args(["-C", "/repo", "add", "-A"]), "/work") == 0
+    ie_clear()
+    assert run_in(ie_args(["-C", "/repo", "commit", "-qm", "base"]), "/work") == 0
+    ie_clear()
+}
+
+test "inspect extra commands: shortlog describe check-attr check-mailmap" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        ie_setup()?
+        assert run_in(ie_args(["-C", "/repo", "tag", "-a", "v1", "-m", "one"]), "/work") == 0
+        ie_clear()
+        assert run_in(ie_args(["-C", "/repo", "describe", "--tags", "HEAD"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "v1\n"
+        ie_clear()
+        assert run_in(ie_args(["-C", "/repo", "shortlog", "-s", "HEAD"]), "/work") == 0
+        let sl = std.sys.Stdio.Capture.stdout_text()?
+        assert sl.contains("1\tbench\n")
+        ie_clear()
+        assert run_in(ie_args(["-C", "/repo", "check-attr", "text", "--", "f.txt"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "f.txt: text: set\n"
+        ie_clear()
+        assert run_in(ie_args(["-C", "/repo", "check-mailmap", "bench <bench@example.com>"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "bench <bench@example.com>\n"
+    }
+}
+
+test "grep and blame search tracked content and attribute origins" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        ie_setup()?
+        assert run_in(ie_args(["-C", "/repo", "grep", "-n", "foo", "--", "f.txt"]), "/work") == 0
+        let g = std.sys.Stdio.Capture.stdout_text()?
+        assert g == "f.txt:1:foo bar\nf.txt:2:baz foo\n"
+        ie_clear()
+        assert run_in(ie_args(["-C", "/repo", "grep", "-l", "foo"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "f.txt\n"
+        ie_clear()
+        assert run_in(ie_args(["-C", "/repo", "blame", "-s", "f.txt"]), "/work") == 0
+        let b = std.sys.Stdio.Capture.stdout_text()?
+        assert b.contains("1) foo bar\n")
+        assert b.contains("2) baz foo\n")
+        ie_clear()
+        assert run_in(ie_args(["-C", "/repo", "annotate", "-L", "1,1", "f.txt"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("(bench 2026-01-01 00:00:00 +0000 1) foo bar\n")
+        ie_clear()
+    }
+}

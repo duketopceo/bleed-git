@@ -1,0 +1,479 @@
+namespace git_cli
+
+struct GAtom {
+    kind: str,
+    lit: u8,
+    cls: str,
+    negate: bool,
+    quant: u8,
+}
+
+struct GrepOptions {
+    pattern: str,
+    has_pattern: bool,
+    patterns: Vec<str>,
+    line_number: bool,
+    count_only: bool,
+    files_with: bool,
+    files_without: bool,
+    ignore_case: bool,
+    word: bool,
+    invert: bool,
+    fixed: bool,
+    extended: bool,
+    quiet: bool,
+    no_filename: bool,
+    cached: bool,
+    null_sep: bool,
+    name_only: bool,
+    rev: str,
+    paths: Vec<str>,
+}
+
+fn grep_usage() -> str {
+    "usage: git grep [<options>] [-e] <pattern> [<rev>...] [[--] <path>...]\n"
+}
+
+fn grep_parse(args: Vec<str>, work_tree: str) -> GrepOptions needs { std.sys.Fs } fails { CliError } {
+    let pattern = ""
+    let has_pattern = false
+    let patterns: Vec<str> = []
+    let line_number = false
+    let count_only = false
+    let files_with = false
+    let files_without = false
+    let ignore_case = false
+    let word = false
+    let invert = false
+    let fixed = false
+    let extended = false
+    let quiet = false
+    let no_filename = false
+    let cached = false
+    let null_sep = false
+    let name_only = false
+    let rev = ""
+    let paths: Vec<str> = []
+    let positional: Vec<str> = []
+    let end_opts = false
+    let dash_pos = 999999u64
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if !end_opts && arg == "--" { end_opts = true; dash_pos = positional.len() }
+        else if !end_opts && (arg == "-e" || arg == "--regexp") {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: option `regexp' requires a value\n") }
+            patterns.push(args[i].clone())
+        } else if !end_opts && arg.starts_with("--regexp=") { patterns.push(arg[9..arg.len()].clone()) }
+        else if !end_opts && (arg == "-n" || arg == "--line-number") { line_number = true }
+        else if !end_opts && (arg == "-c" || arg == "--count") { count_only = true }
+        else if !end_opts && (arg == "-l" || arg == "--files-with-matches") { files_with = true }
+        else if !end_opts && arg == "--files-without-match" { files_without = true }
+        else if !end_opts && (arg == "-L") { files_without = true }
+        else if !end_opts && (arg == "-i" || arg == "--ignore-case") { ignore_case = true }
+        else if !end_opts && (arg == "-w" || arg == "--word-regexp") { word = true }
+        else if !end_opts && (arg == "-v" || arg == "--invert-match") { invert = true }
+        else if !end_opts && (arg == "-F" || arg == "--fixed-strings") { fixed = true }
+        else if !end_opts && (arg == "-E" || arg == "--extended-regexp") { extended = true }
+        else if !end_opts && (arg == "-G" || arg == "--basic-regexp") { extended = false }
+        else if !end_opts && (arg == "-q" || arg == "--quiet") { quiet = true }
+        else if !end_opts && (arg == "-h" || arg == "-H") { no_filename = arg == "-h" }
+        else if !end_opts && arg == "--cached" { cached = true }
+        else if !end_opts && arg == "-z" { null_sep = true }
+        else if !end_opts && arg == "--name-only" { name_only = true }
+        else if !end_opts && (arg == "--no-color" || arg == "--color" || arg.starts_with("--color=") || arg == "--heading" || arg == "--break" || arg == "--full-name" || arg == "--no-full-name" || arg == "--no-index" || arg == "--untracked" || arg == "--no-textconv" || arg == "--text") { () }
+        else if !end_opts && (arg == "-a" || arg == "--text") { () }
+        else if !end_opts && arg.starts_with("-") && arg.len() > 1u64 {
+            let j = 1u64
+            while j < arg.len() {
+                let c = arg.byte(j)
+                if c == 110u8 { line_number = true }
+                else if c == 99u8 { count_only = true }
+                else if c == 108u8 { files_with = true }
+                else if c == 105u8 { ignore_case = true }
+                else if c == 119u8 { word = true }
+                else if c == 118u8 { invert = true }
+                else if c == 70u8 { fixed = true }
+                else if c == 69u8 { extended = true }
+                else if c == 113u8 { quiet = true }
+                else if c == 104u8 { no_filename = true }
+                else if c == 122u8 { null_sep = true }
+                else { fail .CommandUsage("error: unknown option `$arg'\n${grep_usage()}") }
+                j = j + 1u64
+            }
+        }
+        else if !end_opts && arg == "-A" || arg == "-B" || arg == "-C" {
+            i = i + 1u64
+        } else if !end_opts && arg.starts_with("--after-context=") || arg.starts_with("--before-context=") || arg.starts_with("--context=") { () }
+        else { positional.push(arg.clone()) }
+        i = i + 1u64
+    }
+    if patterns.len() == 0u64 {
+        if positional.len() == 0u64 { fail .CommandUsage(grep_usage()) }
+        pattern = positional[0].clone()
+        has_pattern = true
+        let rest: Vec<str> = []
+        let pi = 1u64
+        while pi < positional.len() { rest.push(positional[pi].clone()); pi = pi + 1u64 }
+        positional = rest
+    }
+    let pos_idx = 0u64
+    while pos_idx < positional.len() {
+        let item = positional[pos_idx].clone()
+        if pos_idx >= dash_pos {
+            paths.push(item.clone())
+        } else if rev.len() == 0u64 {
+            // A revision token only when it contains no path separator and does not exist as a file.
+            let looks_path = item.contains("/") || item == "."
+            let full = std.path.join(work_tree.clone(), item.clone())
+            let fs_exists = try { std.sys.Fs.exists(full)? } catch { _ => false }
+            if !looks_path && !fs_exists { rev = item.clone() }
+            else { paths.push(item.clone()) }
+        } else { paths.push(item.clone()) }
+        pos_idx = pos_idx + 1u64
+    }
+    GrepOptions { pattern: pattern, has_pattern: has_pattern, patterns: patterns, line_number: line_number, count_only: count_only, files_with: files_with, files_without: files_without, ignore_case: ignore_case, word: word, invert: invert, fixed: fixed, extended: extended, quiet: quiet, no_filename: no_filename, cached: cached, null_sep: null_sep, name_only: name_only, rev: rev, paths: paths }
+}
+
+fn grep_parse_atoms(pattern: str, extended: bool) -> Vec<GAtom> {
+    let atoms: Vec<GAtom> = []
+    let i = 0u64
+    while i < pattern.len() {
+        let b = pattern.byte(i)
+        if b == 42u8 && atoms.len() > 0u64 {
+            atoms[atoms.len() - 1u64].quant = 1u8
+            i = i + 1u64
+            continue
+        }
+        if extended && (b == 43u8 || b == 63u8) && atoms.len() > 0u64 {
+            atoms[atoms.len() - 1u64].quant = if b == 43u8 { 2u8 } else { 3u8 }
+            i = i + 1u64
+            continue
+        }
+        let atom = GAtom { kind: "lit", lit: b, cls: "", negate: false, quant: 0u8 }
+        let cur = atom
+        if b == 46u8 { cur.kind = "any"; i = i + 1u64 }
+        else if b == 94u8 && i == 0u64 { cur.kind = "start"; i = i + 1u64 }
+        else if b == 36u8 && i + 1u64 == pattern.len() { cur.kind = "end"; i = i + 1u64 }
+        else if b == 92u8 && i + 1u64 < pattern.len() {
+            let nb = pattern.byte(i + 1u64)
+            if !extended && (nb == 43u8 || nb == 63u8) {
+                if atoms.len() > 0u64 { atoms[atoms.len() - 1u64].quant = if nb == 43u8 { 2u8 } else { 3u8 }; i = i + 2u64; continue }
+            }
+            if nb == 98u8 { cur.kind = "wordb" }
+            else if nb == 60u8 { cur.kind = "wordstart" }
+            else if nb == 62u8 { cur.kind = "wordend" }
+            else { cur.kind = "lit"; cur.lit = nb }
+            i = i + 2u64
+            atoms.push(cur)
+            continue
+        }
+        else if b == 91u8 {
+            let j = i + 1u64
+            let cls = ""
+            let neg = false
+            if j < pattern.len() && pattern.byte(j) == 94u8 { neg = true; j = j + 1u64 }
+            if j < pattern.len() && pattern.byte(j) == 93u8 { cls = "]"; j = j + 1u64 }
+            while j < pattern.len() && pattern.byte(j) != 93u8 { cls = "${cls}${pattern[j..j + 1u64].clone()}"; j = j + 1u64 }
+            cur.kind = "class"
+            cur.cls = cls.clone()
+            cur.negate = neg
+            i = if j < pattern.len() { j + 1u64 } else { j }
+        } else {
+            i = i + 1u64
+        }
+        // ERE postfix quantifiers.
+        if extended && i < pattern.len() {
+            let qb = pattern.byte(i)
+            if qb == 43u8 { cur.quant = 2u8; i = i + 1u64 }
+            else if qb == 63u8 { cur.quant = 3u8; i = i + 1u64 }
+        }
+        atoms.push(cur)
+    }
+    atoms
+}
+
+fn grep_is_word(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+fn grep_fold(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+fn grep_class_match(cls: str, negate: bool, b: u8, icase: bool) -> bool {
+    let hit = false
+    let i = 0u64
+    let target = if icase { grep_fold(b) } else { b }
+    while i < cls.len() {
+        let c = cls.byte(i)
+        if i + 2u64 < cls.len() && cls.byte(i + 1u64) == 45u8 {
+            let lo = if icase { grep_fold(c) } else { c }
+            let hi = if icase { grep_fold(cls.byte(i + 2u64)) } else { cls.byte(i + 2u64) }
+            if target >= lo && target <= hi { hit = true }
+            i = i + 3u64
+        } else {
+            let cc = if icase { grep_fold(c) } else { c }
+            if cc == target { hit = true }
+            i = i + 1u64
+        }
+    }
+    if negate { !hit } else { hit }
+}
+
+fn grep_atom_match(atom: GAtom, text: str, pos: u64, icase: bool) -> bool {
+    if atom.kind == "start" { return pos == 0u64 }
+    if atom.kind == "end" { return pos == text.len() }
+    if atom.kind == "wordb" {
+        let left = pos > 0u64 && grep_is_word(text.byte(pos - 1u64))
+        let right = pos < text.len() && grep_is_word(text.byte(pos))
+        return left != right
+    }
+    if atom.kind == "wordstart" {
+        let left = pos > 0u64 && grep_is_word(text.byte(pos - 1u64))
+        let right = pos < text.len() && grep_is_word(text.byte(pos))
+        return !left && right
+    }
+    if atom.kind == "wordend" {
+        let left = pos > 0u64 && grep_is_word(text.byte(pos - 1u64))
+        let right = pos < text.len() && grep_is_word(text.byte(pos))
+        return left && !right
+    }
+    if pos >= text.len() { return false }
+    if atom.kind == "any" { return true }
+    let b = text.byte(pos)
+    if atom.kind == "class" { return grep_class_match(atom.cls.clone(), atom.negate, b, icase) }
+    let a = if icase { grep_fold(atom.lit) } else { atom.lit }
+    let c = if icase { grep_fold(b) } else { b }
+    a == c
+}
+
+fn grep_quant(atoms: Vec<GAtom>, idx: u64, text: str, pos: u64, icase: bool, count: u64, min: u64, max: u64) -> Option<u64> {
+    if count >= min {
+        match grep_from(atoms.clone(), idx + 1u64, text, pos, icase) {
+            .Some(v) => return Option.Some(v),
+            .None => (),
+        }
+    }
+    if count < max && grep_atom_match(atoms[idx].clone(), text, pos, icase) {
+        return grep_quant(atoms, idx, text, pos + 1u64, icase, count + 1u64, min, max)
+    }
+    Option.None
+}
+
+fn grep_from(atoms: Vec<GAtom>, idx: u64, text: str, pos: u64, icase: bool) -> Option<u64> {
+    if idx >= atoms.len() { return Option.Some(pos) }
+    let atom = atoms[idx].clone()
+    if atom.quant == 0u8 {
+        if grep_atom_match(atom.clone(), text, pos, icase) {
+            let adv = if atom.kind == "start" || atom.kind == "end" || atom.kind == "wordb" || atom.kind == "wordstart" || atom.kind == "wordend" { pos } else { pos + 1u64 }
+            return grep_from(atoms, idx + 1u64, text, adv, icase)
+        }
+        return Option.None
+    }
+    let min = if atom.quant == 2u8 { 1u64 } else { 0u64 }
+    let max = if atom.quant == 3u8 { 1u64 } else { 100000u64 }
+    grep_quant(atoms, idx, text, pos, icase, 0u64, min, max)
+}
+
+fn grep_split_top(pattern: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth = 0u64
+    let start = 0u64
+    let i = 0u64
+    while i < pattern.len() {
+        let b = pattern.byte(i)
+        if b == 40u8 { depth = depth + 1u64 }
+        else if b == 41u8 && depth > 0u64 { depth = depth - 1u64 }
+        else if b == sep && depth == 0u64 { out.push(pattern[start..i].clone()); start = i + 1u64 }
+        i = i + 1u64
+    }
+    out.push(pattern[start..pattern.len()].clone())
+    out
+}
+
+fn grep_expand_ere(pattern: str) -> Vec<str> {
+    let branches = grep_split_top(pattern.clone(), 124u8)
+    let out: Vec<str> = []
+    for br in branches {
+        let open: Option<u64> = Option.None
+        let i = 0u64
+        while i < br.len() {
+            if br.byte(i) == 40u8 { open = Option.Some(i); break }
+            i = i + 1u64
+        }
+        match open {
+            .None => out.push(br.clone()),
+            .Some(oi) => {
+                let depth = 1u64
+                let j = oi + 1u64
+                let close = br.len()
+                while j < br.len() {
+                    if br.byte(j) == 40u8 { depth = depth + 1u64 }
+                    else if br.byte(j) == 41u8 { depth = depth - 1u64; if depth == 0u64 { close = j; break } }
+                    j = j + 1u64
+                }
+                let prefix = br[0..oi].clone()
+                let inner = if oi + 1u64 <= close { br[oi + 1u64..close].clone() } else { "" }
+                let suffix = if close + 1u64 <= br.len() { br[close + 1u64..br.len()].clone() } else { "" }
+                let ins = grep_expand_ere(inner)
+                let sufs = grep_expand_ere(suffix)
+                for a in ins.clone() { for b in sufs.clone() { out.push("${prefix}${a}${b}") } }
+            },
+        }
+    }
+    out
+}
+
+fn grep_compile(pattern: str, extended: bool, icase: bool) -> Vec<Vec<GAtom>> {
+    let pat = if icase { std.text.lower(pattern.clone()) } else { pattern.clone() }
+    let expanded: Vec<str> = []
+    if extended { expanded = grep_expand_ere(pat.clone()) } else { expanded.push(pat.clone()) }
+    let out: Vec<Vec<GAtom>> = []
+    for e in expanded { out.push(grep_parse_atoms(e.clone(), extended)) }
+    out
+}
+
+fn grep_match_at(atoms: Vec<GAtom>, text: str, start: u64, word: bool, icase: bool) -> Option<u64> {
+    if word && start > 0u64 && grep_is_word(text.byte(start - 1u64)) { return Option.None }
+    let end = match grep_from(atoms.clone(), 0u64, text, start, icase) { .Some(v) => v, .None => return Option.None }
+    if word && end < text.len() && grep_is_word(text.byte(end)) { return Option.None }
+    Option.Some(end)
+}
+
+fn grep_find(atoms: Vec<GAtom>, text: str, word: bool, icase: bool) -> Option<(u64, u64)> {
+    let start = 0u64
+    while start <= text.len() {
+        match grep_match_at(atoms.clone(), text, start, word, icase) {
+            .Some(end) => return Option.Some((start, end)),
+            .None => (),
+        }
+        start = start + 1u64
+    }
+    Option.None
+}
+
+fn grep_fixed_find(pattern: str, text: str, icase: bool, word: bool) -> Option<(u64, u64)> {
+    let pat = if icase { std.text.lower(pattern.clone()) } else { pattern.clone() }
+    let hay = if icase { std.text.lower(text.clone()) } else { text.clone() }
+    if pat.len() == 0u64 { return Option.Some((0u64, 0u64)) }
+    let start = 0u64
+    while start + pat.len() <= hay.len() {
+        if hay[start..start + pat.len()].clone() == pat {
+            let before_ok = !word || start == 0u64 || !grep_is_word(hay.byte(start - 1u64))
+            let after_ok = !word || start + pat.len() == hay.len() || !grep_is_word(hay.byte(start + pat.len()))
+            if before_ok && after_ok { return Option.Some((start, start + pat.len())) }
+        }
+        start = start + 1u64
+    }
+    Option.None
+}
+
+fn grep_line_find(patterns: Vec<Vec<GAtom>>, fixed_pat: str, opts: GrepOptions, line: str) -> bool {
+    let hit = false
+    if opts.fixed {
+        match grep_fixed_find(fixed_pat.clone(), line.clone(), opts.ignore_case, opts.word) { .Some(_) => hit = true, .None => () }
+    } else {
+        for atoms in patterns.clone() {
+            match grep_find(atoms.clone(), line.clone(), opts.word, opts.ignore_case) { .Some(_) => { hit = true; break }, .None => () }
+        }
+    }
+    if opts.invert { !hit } else { hit }
+}
+
+struct GrepBlob { path: str, data: str }
+
+fn grep_path_selected(paths: Vec<str>, name: str) -> bool {
+    if paths.len() == 0u64 { return true }
+    for p in paths {
+        let pat = normalize_spec(p.clone())
+        if pat == name || name.starts_with("${pat}/") { return true }
+        if pat.ends_with("/") && name.starts_with(pat.clone()) { return true }
+        if attr_glob_match(pat.clone(), name.clone()) { return true }
+    }
+    false
+}
+
+fn grep_emit(opts: GrepOptions, path: str, data: str, patterns: Vec<Vec<GAtom>>, fixed_pat: str, mut total: u64) -> u64 needs { std.sys.Stdio } {
+    let count = 0u64
+    let lines_out: Vec<(u64, str)> = []
+    let raw_lines = data.split("\n")
+    let lineno = 1u64
+    for line in raw_lines.clone() {
+        if lineno == raw_lines.len() && line.len() == 0u64 { break }
+        if grep_line_find(patterns.clone(), fixed_pat.clone(), opts.clone(), line.clone()) {
+            count = count + 1u64
+            lines_out.push((lineno, line.clone()))
+        }
+        lineno = lineno + 1u64
+    }
+    if count > 0u64 { total = total + 1u64 }
+    if opts.quiet { return total }
+    if opts.files_with {
+        if count > 0u64 { write_stdout("${path}${if opts.null_sep { "\u{0000}" } else { "\n" }}") }
+        return total
+    }
+    if opts.files_without {
+        if count == 0u64 { write_stdout("${path}${if opts.null_sep { "\u{0000}" } else { "\n" }}") }
+        return total
+    }
+    if opts.name_only || opts.count_only {
+        if count > 0u64 {
+            if opts.count_only { write_stdout("${if opts.no_filename { "" } else { "${path}:" }}${count}\n") }
+            else { write_stdout("${path}\n") }
+        }
+        return total
+    }
+    for item in lines_out {
+        let prefix = if opts.no_filename { "" } else { "${path}:" }
+        if opts.line_number { write_stdout("${prefix}${item.0}:${item.1}\n") }
+        else { write_stdout("${prefix}${item.1}\n") }
+    }
+    total
+}
+
+pub fn run_grep(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let parsed = try { grep_parse(opts.command_args.clone(), repo.work_tree.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let pats: Vec<str> = []
+    if parsed.has_pattern { pats.push(parsed.pattern.clone()) }
+    for p in parsed.patterns.clone() { pats.push(p.clone()) }
+    if pats.len() == 0u64 { write_stderr("fatal: no pattern given\n"); return 128 }
+    let compiled: Vec<Vec<GAtom>> = []
+    for p in pats.clone() { for c in grep_compile(p.clone(), parsed.extended, parsed.ignore_case) { compiled.push(c.clone()) } }
+    let blobs: Vec<GrepBlob> = []
+    if parsed.rev.len() > 0u64 {
+        let base = match git_core.parse_revision(repo.git_dir.clone(), parsed.rev.clone()) { .Some(v) => v, .None => { write_stderr("fatal: unable to resolve revision ${parsed.rev}\n"); return 128 } }
+        let peeled = try { git_core.peel_object(repo.git_dir.clone(), base.clone())? } catch { _ => { write_stderr("fatal: bad revision\n"); return 128 } }
+        let tree_oid = if peeled.0 == "tree" { peeled.1.clone() } else { let c = try { git_core.read_commit(repo.git_dir.clone(), peeled.1.clone())? } catch { _ => { write_stderr("fatal: bad revision\n"); return 128 } }; c.tree.clone() }
+        let entries = try { git_core.flatten_tree(repo.git_dir.clone(), tree_oid)? } catch { _ => { write_stderr("fatal: unable to read tree\n"); return 128 } }
+        for e in entries {
+            if grep_path_selected(parsed.paths.clone(), e.name.clone()) {
+                let obj = try { git_core.read(repo.git_dir.clone(), e.oid.clone())? } catch { _ => continue }
+                if obj.kind == "blob" { blobs.push(GrepBlob { path: "${parsed.rev}:${e.name.clone()}", data: std.text.from_utf8_slice(obj.data) ?? "" }) }
+            }
+        }
+    } else {
+        let idx = try { git_core.read_index(repo.git_dir.clone())? } catch { _ => { write_stderr("fatal: unable to read index\n"); return 128 } }
+        for e in idx.entries {
+            if git_core.entry_stage(e.clone()) != 0u8 { continue }
+            if !grep_path_selected(parsed.paths.clone(), e.name.clone()) { continue }
+            if parsed.cached {
+                let obj = try { git_core.read(repo.git_dir.clone(), e.oid.clone())? } catch { _ => continue }
+                blobs.push(GrepBlob { path: e.name.clone(), data: std.text.from_utf8_slice(obj.data) ?? "" })
+            } else {
+                let full = std.path.join(repo.work_tree, e.name.clone())
+                let exists = try { std.sys.Fs.exists(full.clone())? } catch { _ => false }
+                if !exists { continue }
+                let text = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+                blobs.push(GrepBlob { path: e.name.clone(), data: text })
+            }
+        }
+    }
+    let matched_files = 0u64
+    for b in blobs {
+        matched_files = grep_emit(parsed.clone(), b.path.clone(), b.data.clone(), compiled.clone(), pats[0].clone(), mut matched_files)
+    }
+    if matched_files > 0u64 { 0 } else { 1 }
+}
