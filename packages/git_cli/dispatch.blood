@@ -145,6 +145,18 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "merge-base" {
         return run_merge_base(opts)
     }
+    if name == "patch-id" {
+        return run_patch_id(opts)
+    }
+    if name == "interpret-trailers" {
+        return run_interpret_trailers(opts)
+    }
+    if name == "pull" {
+        return run_pull(opts)
+    }
+    if name == "cherry" {
+        return run_cherry(opts)
+    }
     if name == "merge" {
         return run_merge(opts)
     }

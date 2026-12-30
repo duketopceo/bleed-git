@@ -1,0 +1,24 @@
+namespace git_cli
+
+pub fn run_patch_id(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
+    let stable = false
+    let verbatim = false
+    for arg in opts.command_args.clone() {
+        if arg == "--stable" { stable = true
+        } else if arg == "--unstable" { stable = false
+        } else if arg == "--verbatim" { stable = true; verbatim = true
+        } else if arg == "-h" || arg == "--help" {
+            let err = CliError.CommandUsage("usage: git patch-id [--stable | --unstable | --verbatim]\n")
+            report_error(err)
+            return exit_code(err)
+        } else {
+            let err = CliError.CommandUsage("error: unknown option `$arg'\nusage: git patch-id [--stable | --unstable | --verbatim]\n")
+            report_error(err)
+            return exit_code(err)
+        }
+    }
+    let raw = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }
+    let text = std.text.from_utf8_slice(raw) ?? ""
+    for line in git_core.patch_id_compute(text, stable, verbatim) { write_stdout("${line}\n") }
+    0u8
+}

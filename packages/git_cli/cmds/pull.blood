@@ -1,0 +1,65 @@
+namespace git_cli
+
+fn pull_nested(opts: GlobalOptions, command: str, args: Vec<str>) -> GlobalOptions {
+    GlobalOptions {
+        cwd: opts.cwd.clone(),
+        command: Option.Some(command.clone()),
+        command_args: args.clone(),
+        config_overrides: opts.config_overrides.clone(),
+        git_dir: opts.git_dir.clone(),
+        work_tree: opts.work_tree.clone(),
+        is_help_requested: false,
+        is_version_requested: false,
+        pathspec_mode: opts.pathspec_mode.clone(),
+        is_pathspec_icase: opts.is_pathspec_icase,
+    }
+}
+
+pub fn run_pull(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+    let fetch_args: Vec<str> = []
+    let merge_args: Vec<str> = []
+    let rebase = false
+    let ff_only = false
+    let no_ff = false
+    let squash = false
+    let no_commit = false
+    let positional: Vec<str> = []
+    let i = 0u64
+    while i < opts.command_args.len() {
+        let arg = opts.command_args[i].clone()
+        if arg == "--rebase" || arg == "--rebase=true" { rebase = true
+        } else if arg == "--rebase=false" || arg == "--no-rebase" { rebase = false
+        } else if arg == "--ff-only" { ff_only = true
+        } else if arg == "--no-ff" { no_ff = true
+        } else if arg == "--ff" { () 
+        } else if arg == "--squash" { squash = true
+        } else if arg == "--no-commit" { no_commit = true
+        } else if arg == "-q" || arg == "--quiet" { fetch_args.push("-q".clone()) }
+        else if arg == "-v" || arg == "--verbose" || arg == "--no-stat" || arg == "--stat" || arg == "--progress" || arg == "--no-progress" || arg == "--no-edit" || arg == "--allow-unrelated-histories" || arg == "--autostash" || arg == "--no-autostash" { () }
+        else if arg == "-h" || arg == "--help" {
+            write_stdout("usage: git pull [<options>] [<repository> [<refspec>...]]\n")
+            return 0
+        } else if arg.starts_with("-") {
+            write_stderr("error: unknown option `$arg'\n")
+            return 129
+        } else { positional.push(arg.clone()) }
+        i = i + 1u64
+    }
+    for arg in positional.clone() { fetch_args.push(arg.clone()) }
+    let rc = run_fetch(pull_nested(opts.clone(), "fetch", fetch_args))
+    if rc != 0u8 { return rc }
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let target_oid = match git_core.resolve_revision(repo.git_dir.clone(), "FETCH_HEAD") { .Some(v) => v, .None => "" }
+    if rebase {
+        let args: Vec<str> = []
+        if target_oid.len() > 0u64 { args.push(target_oid.clone()) }
+        return run_rebase(pull_nested(opts, "rebase", args))
+    }
+    let margs: Vec<str> = []
+    if ff_only { margs.push("--ff-only".clone()) }
+    if no_ff { margs.push("--no-ff".clone()) }
+    if squash { margs.push("--squash".clone()) }
+    if no_commit { margs.push("--no-commit".clone()) }
+    if target_oid.len() > 0u64 { margs.push(target_oid.clone()) }
+    run_merge(pull_nested(opts, "merge", margs))
+}

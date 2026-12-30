@@ -1,0 +1,225 @@
+namespace git_core
+
+fn patch_id_hex_value(text: str, index: u64) -> u64 {
+    let ch = text[index..index + 1u64].clone()
+    if ch == "0" { return 0u64 }
+    if ch == "1" { return 1u64 }
+    if ch == "2" { return 2u64 }
+    if ch == "3" { return 3u64 }
+    if ch == "4" { return 4u64 }
+    if ch == "5" { return 5u64 }
+    if ch == "6" { return 6u64 }
+    if ch == "7" { return 7u64 }
+    if ch == "8" { return 8u64 }
+    if ch == "9" { return 9u64 }
+    if ch == "a" { return 10u64 }
+    if ch == "b" { return 11u64 }
+    if ch == "c" { return 12u64 }
+    if ch == "d" { return 13u64 }
+    if ch == "e" { return 14u64 }
+    if ch == "f" { return 15u64 }
+    0u64
+}
+
+fn patch_id_add_hex(left: str, right: str) -> str {
+    let out = ""
+    let carry = 0u64
+    let i = 0u64
+    while i < 20u64 {
+        let a = patch_id_hex_value(left.clone(), i * 2u64) * 16u64 + patch_id_hex_value(left.clone(), i * 2u64 + 1u64)
+        let b = patch_id_hex_value(right.clone(), i * 2u64) * 16u64 + patch_id_hex_value(right.clone(), i * 2u64 + 1u64)
+        let total = a + b + carry
+        let byte = total % 256u64
+        carry = total / 256u64
+        let hi = byte / 16u64
+        let lo = byte % 16u64
+        let hi_ch = "0123456789abcdef"[hi..hi + 1u64].clone()
+        let lo_ch = "0123456789abcdef"[lo..lo + 1u64].clone()
+        out = "${out}${hi_ch}${lo_ch}"
+        i = i + 1u64
+    }
+    out
+}
+
+fn patch_id_zero() -> str { "0000000000000000000000000000000000000000" }
+
+fn patch_id_remove_space(line: str) -> str {
+    let out = ""
+    let i = 0u64
+    while i < line.len() {
+        let ch = line[i..i + 1u64].clone()
+        if ch != " " && ch != "\t" && ch != "\r" && ch != "\n" { out = "${out}${ch}" }
+        i = i + 1u64
+    }
+    out
+}
+
+fn patch_id_oid_prefix(text: str) -> Option<str> {
+    if text.len() < 40u64 { return Option.None }
+    let candidate = text[0..40u64].clone()
+    if !std.enc.is_lower_hex(candidate.clone()) { return Option.None }
+    Option.Some(candidate)
+}
+
+fn patch_id_line_oid(line: str) -> Option<str> {
+    if line.starts_with("commit ") {
+        return patch_id_oid_prefix(line[7..line.len()].clone())
+    }
+    if line.starts_with("From ") {
+        return patch_id_oid_prefix(line[5..line.len()].clone())
+    }
+    Option.None
+}
+
+struct PatchHeaderState {
+    before: i64,
+    after: i64,
+    ok: bool,
+}
+
+fn patch_id_scan_header(line: str, before_in: i64, after_in: i64) -> PatchHeaderState {
+    let rest = line[4..line.len()].clone()
+    let q = 0u64
+    while q < rest.len() && rest[q..q + 1u64].clone() >= "0" && rest[q..q + 1u64].clone() <= "9" { q = q + 1u64 }
+    let before = 1i64
+    let after = 1i64
+    let pos = q
+    if pos < rest.len() && rest[pos..pos + 1u64].clone() == "," {
+        let start = pos + 1u64
+        let mut_end = start
+        while mut_end < rest.len() && rest[mut_end..mut_end + 1u64].clone() >= "0" && rest[mut_end..mut_end + 1u64].clone() <= "9" { mut_end = mut_end + 1u64 }
+        before = try { std.num.parse_i64(rest[start..mut_end].clone())? } catch { _ => 0i64 }
+        pos = mut_end
+    }
+    if pos >= rest.len() || rest[pos..pos + 1u64].clone() != " " { return PatchHeaderState { before: before_in, after: after_in, ok: false } }
+    if pos + 1u64 >= rest.len() || rest[pos + 1u64..pos + 2u64].clone() != "+" { return PatchHeaderState { before: before_in, after: after_in, ok: false } }
+    let r = pos + 2u64
+    let rstart = r
+    let rend = r
+    while rend < rest.len() && rest[rend..rend + 1u64].clone() >= "0" && rest[rend..rend + 1u64].clone() <= "9" { rend = rend + 1u64 }
+    if rend == rstart { return PatchHeaderState { before: before_in, after: after_in, ok: false } }
+    if rend < rest.len() && rest[rend..rend + 1u64].clone() == "," {
+        let astart = rend + 1u64
+        let aend = astart
+        while aend < rest.len() && rest[aend..aend + 1u64].clone() >= "0" && rest[aend..aend + 1u64].clone() <= "9" { aend = aend + 1u64 }
+        after = try { std.num.parse_i64(rest[astart..aend].clone())? } catch { _ => 0i64 }
+    }
+    let _ = before_in
+    PatchHeaderState { before, after, ok: true }
+}
+
+pub fn patch_id_compute(raw: str, stable: bool, verbatim: bool) -> Vec<str> {
+    let results: Vec<str> = []
+    let lines = std.text.lines(raw.clone())
+    let previous = patch_id_zero()
+    let li = 0u64
+    while li < lines.len() {
+        let result = patch_id_zero()
+        let current = ""
+        let has_content = false
+        let before = -1i64
+        let after = -1i64
+        let binary = false
+        let pre_oid = ""
+        let post_oid = ""
+        let next_oid = patch_id_zero()
+        while li < lines.len() {
+            let line = lines[li].clone()
+            li = li + 1u64
+            if line.starts_with("\\ ") && line.len() > 12u64 {
+                if verbatim { current = "${current}${line}\n" }
+                continue
+            }
+            let oid_candidate = patch_id_line_oid(line.clone())
+            match oid_candidate {
+                .Some(found) => {
+                    next_oid = found
+                    break
+                }
+                .None => (),
+            }
+            if !has_content && !line.starts_with("diff ") { continue }
+            if before == -1i64 {
+                if line.starts_with("GIT binary patch") || line.starts_with("Binary files") {
+                    binary = true
+                    before = 0i64
+                    after = 0i64
+                    current = "${current}${pre_oid}${post_oid}"
+                    if stable {
+                        result = patch_id_add_hex(result.clone(), std.enc.hex_str(std.crypto.sha1(current.clone())))
+                        current = ""
+                    }
+                    continue
+                } else if line.starts_with("index ") {
+                    let rest = line[6..line.len()].clone()
+                    let dots = match std.text.find_sub_in(rest.clone(), 0u64, rest.len(), "..") { .Some(v) => v, .None => 0u64 }
+                    if dots > 0u64 {
+                        let tail = rest[dots + 2u64..rest.len()].clone()
+                        let sp = match std.text.find_sub_in(tail.clone(), 0u64, tail.len(), " ") { .Some(v) => v, .None => tail.len() }
+                        pre_oid = rest[0..dots].clone()
+                        post_oid = tail[0..sp].clone()
+                    }
+                    continue
+                } else if line.starts_with("--- ") {
+                    before = 1i64
+                    after = 1i64
+                } else if !(line.len() > 0u64 && ((line[0..1u64].clone() >= "a" && line[0..1u64].clone() <= "z") || (line[0..1u64].clone() >= "A" && line[0..1u64].clone() <= "Z"))) {
+                    if has_content { break } else { continue }
+                }
+            }
+            if binary {
+                if line.starts_with("diff ") {
+                    binary = false
+                    before = -1i64
+                }
+                continue
+            }
+            if before == 0i64 && after == 0i64 {
+                if line.starts_with("@@ -") {
+                    let scanned = patch_id_scan_header(line.clone(), before, after)
+                    if scanned.ok {
+                        before = scanned.before
+                        after = scanned.after
+                        continue
+                    }
+                }
+                if !line.starts_with("diff ") {
+                    break
+                }
+                if stable {
+                    result = patch_id_add_hex(result.clone(), std.enc.hex_str(std.crypto.sha1(current.clone())))
+                    current = ""
+                }
+                before = -1i64
+                after = -1i64
+            }
+            if line.starts_with("-") || line.starts_with(" ") { before = before - 1i64 }
+            if line.starts_with("+") || line.starts_with(" ") { after = after - 1i64 }
+            let piece = if verbatim { "${line}\n" } else { patch_id_remove_space(line.clone()) }
+            current = "${current}${piece}"
+            has_content = true
+        }
+        if has_content {
+            result = patch_id_add_hex(result.clone(), std.enc.hex_str(std.crypto.sha1(current.clone())))
+            results.push("${result} ${previous}")
+        }
+        if next_oid != patch_id_zero() { previous = next_oid }
+    }
+    results
+}
+
+pub fn commit_patch_id(git_dir: str, commit_oid: str) -> Option<str> needs { std.sys.Fs } {
+    let loaded: Option<Commit> = try { Option.Some(read_commit(git_dir, commit_oid.clone())?) } catch { _ => Option.None }
+    let commit = match loaded { .Some(v) => v, .None => return Option.None }
+    if commit.parents.len() > 1u64 { return Option.None }
+    let old_tree: Option<str> = if commit.parents.len() == 1u64 {
+        match peel_to_tree_oid(git_dir, commit.parents[0].clone()) { .Some(v) => Option.Some(v), .None => Option.None }
+    } else { Option.None }
+    let entries = diff_trees(git_dir, old_tree, Option.Some(commit.tree.clone()), default_diff_options())
+    let patch = diff_patch(git_dir, entries, 3u64)
+    let ids = patch_id_compute(patch, false, false)
+    if ids.is_empty() { return Option.None }
+    let line = ids[0].clone()
+    let sp = match std.text.find_sub_in(line.clone(), 0u64, line.len(), " ") { .Some(v) => v, .None => line.len() }
+    Option.Some(line[0..sp].clone())
+}

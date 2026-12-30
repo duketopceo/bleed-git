@@ -248,3 +248,30 @@ test "stash apply index, drop, show, and clear preserve stock contracts" {
         assert std.sys.Stdio.Capture.stdout_text()? == ""
     }
 }
+
+test "cherry reports equivalent patches and interpret-trailers appends values" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_setup_repo()?
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "feature"]), "/work") == 0
+        std.sys.Fs.write("/repo/f.txt", b"a\nb\nc\nfeature\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qam", "feature"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        merge_test_clear()
+        std.sys.Fs.write("/repo/f.txt", b"a\nb\nc\nmain\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qam", "main"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "cherry", "main", "feature"]), "/work") == 0
+        let cherry_out = std.sys.Stdio.Capture.stdout_text()?
+        assert cherry_out.len() > 3u64
+        merge_test_clear()
+        std.sys.Fs.write("/repo/msg.txt", b"subject\n\nbody\n")?
+        assert run_in(merge_test_args(["interpret-trailers", "--trailer", "Signed-off-by: A <a@b>", "/repo/msg.txt"]), "/work") == 0
+        let trailer_out = std.sys.Stdio.Capture.stdout_text()?
+        assert std.text.find_sub_in(trailer_out, 0u64, trailer_out.len(), "Signed-off-by: A <a@b>").is_some()
+        merge_test_clear()
+        assert run_in(merge_test_args(["interpret-trailers", "--parse", "/repo/msg.txt"]), "/work") == 0
+    }
+}

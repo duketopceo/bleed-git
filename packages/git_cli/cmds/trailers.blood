@@ -1,0 +1,189 @@
+namespace git_cli
+
+struct TrailerAdd {
+    key: str,
+    value: str,
+}
+
+fn trailer_trim_end(text: str) -> str {
+    let end = text.len()
+    while end > 0u64 {
+        let ch = text[end - 1u64..end].clone()
+        if ch == "\n" || ch == "\r" || ch == " " || ch == "\t" { end = end - 1u64 } else { break }
+    }
+    text[0..end].clone()
+}
+
+fn trailer_line_valid(line: str) -> bool {
+    if line.len() == 0u64 || line.starts_with(" ") || line.starts_with("\t") { return false }
+    let colon = match std.text.find_sub_in(line.clone(), 0u64, line.len(), ": ") { .Some(v) => v, .None => return false }
+    if colon == 0u64 { return false }
+    line[0..colon].clone().trim().len() > 0u64
+}
+
+fn trailer_key(line: str) -> str {
+    let colon = match std.text.find_sub_in(line.clone(), 0u64, line.len(), ": ") { .Some(v) => v, .None => return line.clone() }
+    std.text.lower(line[0..colon].clone().trim())
+}
+
+fn trailer_value(line: str) -> str {
+    let colon = match std.text.find_sub_in(line.clone(), 0u64, line.len(), ": ") { .Some(v) => v, .None => return "" }
+    line[colon + 2u64..line.len()].clone().trim()
+}
+
+fn trailer_split_block(text: str) -> Vec<str> {
+    let lines = std.text.lines(text.clone())
+    let start = lines.len()
+    let i = lines.len()
+    while i > 0u64 {
+        let line = lines[i - 1u64].clone()
+        if line.trim().len() == 0u64 { break }
+        if trailer_line_valid(line.clone()) || line.starts_with(" ") || line.starts_with("\t") {
+            start = i - 1u64
+            i = i - 1u64
+        } else { break }
+    }
+    let out: Vec<str> = []
+    if start < lines.len() {
+        let j = start
+        while j < lines.len() { out.push(lines[j].clone()); j = j + 1u64 }
+    }
+    out
+}
+
+fn trailer_parse_spec(spec: str) -> TrailerAdd {
+    let pos = match std.text.find_sub_in(spec.clone(), 0u64, spec.len(), ":") { .Some(v) => v, .None => match std.text.find_sub_in(spec.clone(), 0u64, spec.len(), "=") { .Some(w) => w + 1u64, .None => 0u64 } }
+    let sep_len = if pos > 0u64 && pos < spec.len() && spec[pos..pos + 1u64].clone() == ":" { 1u64 } else { 1u64 }
+    if pos == 0u64 || pos >= spec.len() {
+        TrailerAdd { key: spec.trim(), value: "" }
+    } else {
+        TrailerAdd { key: spec[0..pos].clone().trim(), value: spec[pos + sep_len..spec.len()].clone().trim() }
+    }
+}
+
+fn trailer_format(add: TrailerAdd) -> str {
+    if add.value.len() == 0u64 { "${add.key}:" } else { "${add.key}: ${add.value}" }
+}
+
+fn trailer_apply(text: str, adds: Vec<TrailerAdd>, only: bool, where_mode: str, if_exists: str) -> str {
+    let trimmed = trailer_trim_end(text.clone())
+    let all_lines = std.text.lines(trimmed.clone())
+    let existing = trailer_split_block(trimmed.clone())
+    let existing_start = all_lines.len() - existing.len()
+    let trailer_lines: Vec<str> = []
+    for line in existing.clone() { trailer_lines.push(line.clone()) }
+    let result_trailers: Vec<str> = []
+    for add in adds.clone() {
+        let formatted = trailer_format(add.clone())
+        let key = std.text.lower(add.key)
+        let found_idx = -1i64
+        let i = 0u64
+        while i < trailer_lines.len() {
+            if trailer_key(trailer_lines[i].clone()) == key { found_idx = try { std.num.parse_i64("${i}")? } catch { _ => 0i64 } }
+            i = i + 1u64
+        }
+        if found_idx >= 0i64 {
+            if if_exists == "doNothing" || if_exists == "omit" {
+                continue
+            } else if if_exists == "replace" {
+                let fi = try { std.num.parse_u64("${found_idx}")? } catch { _ => 0u64 }
+                let replaced: Vec<str> = []
+                let j = 0u64
+                while j < trailer_lines.len() {
+                    if j == fi { replaced.push(formatted.clone()) } else { replaced.push(trailer_lines[j].clone()) }
+                    j = j + 1u64
+                }
+                trailer_lines = replaced
+                continue
+            }
+        }
+        if where_mode == "start" || where_mode == "before" {
+            result_trailers.push(formatted.clone())
+        } else {
+            trailer_lines.push(formatted.clone())
+        }
+    }
+    if only {
+        let block: Vec<str> = []
+        for item in result_trailers.clone() { block.push(item.clone()) }
+        for item in trailer_lines.clone() { block.push(item.clone()) }
+        if block.is_empty() { return "" }
+        let out = ""
+        for item in block { out = "${out}${item}\n" }
+        return out
+    }
+    let body_lines: Vec<str> = []
+    let k = 0u64
+    while k < existing_start { body_lines.push(all_lines[k].clone()); k = k + 1u64 }
+    let out = ""
+    for line in body_lines { out = "${out}${line}\n" }
+    if trailer_lines.is_empty() && result_trailers.is_empty() { return out }
+    if body_lines.len() > 0u64 { out = "${out}\n" }
+    for item in result_trailers.clone() { out = "${out}${item}\n" }
+    for item in trailer_lines.clone() { out = "${out}${item}\n" }
+    out
+}
+
+pub fn run_interpret_trailers(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let adds: Vec<TrailerAdd> = []
+    let in_place = false
+    let only = false
+    let where_mode = "end"
+    let if_exists = "add"
+    let files: Vec<str> = []
+    let i = 0u64
+    while i < opts.command_args.len() {
+        let arg = opts.command_args[i].clone()
+        if arg == "--trailer" {
+            i = i + 1u64
+            if i >= opts.command_args.len() { write_stderr("error: option `trailer' requires a value\n"); return 129 }
+            adds.push(trailer_parse_spec(opts.command_args[i].clone()))
+        } else if arg.starts_with("--trailer=") {
+            adds.push(trailer_parse_spec(arg[10..arg.len()].clone()))
+        } else if arg == "--in-place" { in_place = true
+        } else if arg == "--trim-empty" {
+        } else if arg == "--parse" || arg == "--only-trailers" { only = true
+        } else if arg == "--only-input" || arg == "--unfold" || arg == "--no-divider" || arg == "--divider" {
+        } else if arg == "--where" {
+            i = i + 1u64
+            if i >= opts.command_args.len() { write_stderr("error: option `where' requires a value\n"); return 129 }
+            where_mode = opts.command_args[i].clone()
+        } else if arg.starts_with("--where=") { where_mode = arg[8..arg.len()].clone()
+        } else if arg == "--if-exists" {
+            i = i + 1u64
+            if i >= opts.command_args.len() { write_stderr("error: option `if-exists' requires a value\n"); return 129 }
+            if_exists = opts.command_args[i].clone()
+        } else if arg.starts_with("--if-exists=") { if_exists = arg[12..arg.len()].clone()
+        } else if arg == "--if-missing" || arg == "--no-in-place" || arg == "--no-trim-empty" || arg == "--no-only-trailers" {
+        } else if arg == "-h" || arg == "--help" {
+            write_stdout("usage: git interpret-trailers [--in-place] [--trim-empty]\n                              [(--trailer (<key>|<key-alias>)[(=|:)<value>])...]\n                              [--parse] [<file>...]\n")
+            return 0
+        } else if arg.starts_with("-") {
+            write_stderr("error: unknown option `$arg'\n")
+            return 129
+        } else { files.push(arg.clone()) }
+        i = i + 1u64
+    }
+    if in_place && files.is_empty() {
+        write_stderr("fatal: --in-place needs files\n")
+        return 128
+    }
+    if files.is_empty() {
+        let raw = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }
+        let text = std.text.from_utf8_slice(raw) ?? ""
+        let out = trailer_apply(text, adds, only, where_mode, if_exists)
+        write_stdout(out)
+        return 0
+    }
+    for file in files {
+        let raw = try { std.sys.Fs.read(file.clone())? } catch { _ => { write_stderr("error: could not read ${file}\n"); return 1 } }
+        let text = std.text.from_utf8_slice(raw) ?? ""
+        let out = trailer_apply(text, adds.clone(), only, where_mode.clone(), if_exists.clone())
+        if in_place {
+            let _ = try { std.sys.Fs.write(file.clone(), std.bytes.of_str(out.clone()))?; true } catch { _ => { write_stderr("error: could not write ${file}\n"); return 1 } }
+        } else {
+            write_stdout(out)
+        }
+    }
+    0u8
+}

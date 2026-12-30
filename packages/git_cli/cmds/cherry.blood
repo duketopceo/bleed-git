@@ -1,0 +1,82 @@
+namespace git_cli
+
+fn cherry_default_upstream(git_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let sym: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let branch = match sym { .Some(v) => if v.starts_with("refs/heads/") { v[11..v.len()].clone() } else { return Option.None }, .None => return Option.None }
+    let cfg = try { load_local_config(git_dir)? } catch { _ => return Option.None }
+    let remote = match git_core.config_get(cfg.clone(), "branch.${branch}.remote") { .Some(v) => v, .None => return Option.None }
+    let merge = match git_core.config_get(cfg.clone(), "branch.${branch}.merge") { .Some(v) => v, .None => return Option.None }
+    let short = if merge.starts_with("refs/heads/") { merge[11..merge.len()].clone() } else { merge.clone() }
+    Option.Some("refs/remotes/${remote}/${short}")
+}
+
+pub fn run_cherry(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let verbose = false
+    let abbrev = 40u64
+    let positionals: Vec<str> = []
+    let i = 0u64
+    while i < opts.command_args.len() {
+        let arg = opts.command_args[i].clone()
+        if arg == "-v" || arg == "--verbose" { verbose = true
+        } else if arg == "--abbrev" { abbrev = 7u64
+        } else if arg.starts_with("--abbrev=") {
+            abbrev = try { std.num.parse_u64(arg[9..arg.len()].clone())? } catch { _ => 7u64 }
+        } else if arg == "--no-abbrev" { abbrev = 40u64
+        } else if arg == "-h" || arg == "--help" {
+            write_stdout("usage: git cherry [-v] [<upstream> [<head> [<limit>]]]\n")
+            return 0
+        } else if arg.starts_with("-") {
+            write_stderr("error: unknown option `$arg'\n")
+            return 129
+        } else { positionals.push(arg.clone()) }
+        i = i + 1u64
+    }
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let upstream_name = if positionals.len() > 0u64 { positionals[0].clone() } else {
+        match cherry_default_upstream(git_dir.clone()) { .Some(v) => v, .None => { write_stderr("fatal: no upstream configured for HEAD\n"); return 128 } }
+    }
+    let upstream_oid = match git_core.resolve_revision(git_dir.clone(), upstream_name.clone()) {
+        .Some(raw) => match git_core.peel_to_commit(git_dir.clone(), raw) { .Some(v) => v, .None => { write_stderr("fatal: unknown commit ${upstream_name}\n"); return 128 } }
+        .None => { write_stderr("fatal: unknown commit ${upstream_name}\n"); return 128 }
+    }
+    let head_name = if positionals.len() > 1u64 { positionals[1].clone() } else { "HEAD".clone() }
+    let head_raw = match git_core.resolve_revision(git_dir.clone(), head_name.clone()) { .Some(v) => v, .None => { write_stderr("fatal: unknown commit ${head_name}\n"); return 128 } }
+    let head_oid = match git_core.peel_to_commit(git_dir.clone(), head_raw) { .Some(v) => v, .None => { write_stderr("fatal: unknown commit ${head_name}\n"); return 128 } }
+    let limit_oid: Option<str> = if positionals.len() > 2u64 {
+        match git_core.resolve_revision(git_dir.clone(), positionals[2].clone()) {
+            .Some(v) => match git_core.peel_to_commit(git_dir.clone(), v) { .Some(c) => Option.Some(c), .None => Option.None }
+            .None => { write_stderr("fatal: unknown commit ${positionals[2]}\n"); return 128 }
+        }
+    } else { Option.None }
+    let upstream_ids: Vec<str> = []
+    let upstream_excluded: Vec<str> = []
+    let upstream_nodes = try { git_core.walk_tips(git_dir.clone(), [upstream_oid.clone()], [])? } catch { _ => [] }
+    for node in upstream_nodes {
+        upstream_excluded.push(node.oid.clone())
+        match git_core.commit_patch_id(git_dir.clone(), node.oid.clone()) {
+            .Some(id) => upstream_ids.push(id),
+            .None => (),
+        }
+    }
+    let excluded: Vec<str> = upstream_excluded.clone()
+    let nodes = try { git_core.walk_tips(git_dir.clone(), [head_oid.clone()], excluded)? } catch { _ => [] }
+    let ordered: Vec<git_core.CommitNode> = []
+    let ni = nodes.len()
+    while ni > 0u64 { ordered.push(nodes[ni - 1u64].clone()); ni = ni - 1u64 }
+    for node in ordered {
+        let pid = git_core.commit_patch_id(git_dir.clone(), node.oid.clone())
+        let found = false
+        match pid.clone() {
+            .Some(id) => {
+                for existing in upstream_ids.clone() { if existing == id { found = true; break } }
+            }
+            .None => (),
+        }
+        let mark = if found { "-" } else { "+" }
+        let shown = if abbrev < 40u64 { git_core.abbreviate_oid(git_dir.clone(), node.oid.clone(), abbrev) } else { node.oid.clone() }
+        let subject = git_core.commit_summary(node.commit.message.clone())
+        if verbose { write_stdout("${mark} ${shown} ${subject}\n") } else { write_stdout("${mark} ${shown}\n") }
+    }
+    0u8
+}
