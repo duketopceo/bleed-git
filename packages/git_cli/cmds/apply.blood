@@ -1,0 +1,367 @@
+namespace git_cli
+
+struct PairU64 {
+    a: u64,
+    b: u64,
+}
+
+struct PatchLine {
+    kind: str,
+    text: str,
+}
+
+struct PatchHunk {
+    old_start: u64,
+    old_count: u64,
+    new_start: u64,
+    new_count: u64,
+    lines: Vec<PatchLine>,
+}
+
+struct PatchFile {
+    old_path: str,
+    new_path: str,
+    hunks: Vec<PatchHunk>,
+    new_file: bool,
+    deleted: bool,
+    old_mode: u32,
+    new_mode: u32,
+    index_old: str,
+    index_new: str,
+}
+
+fn apply_parse_range(part: str) -> PairU64 {
+    match std.text.find_sub_in(part.clone(), 0u64, part.len(), ",") {
+        .Some(pos) => {
+            let a = try { std.num.parse_u64(part[0..pos].clone())? } catch { _ => 0u64 }
+            let b = try { std.num.parse_u64(part[pos + 1u64..part.len()].clone())? } catch { _ => 1u64 }
+            PairU64 { a: a, b: b }
+        }
+        .None => {
+            let a = try { std.num.parse_u64(part.clone())? } catch { _ => 0u64 }
+            PairU64 { a: a, b: 1u64 }
+        }
+    }
+}
+
+fn apply_strip(path: str, strip: u64) -> str {
+    if path == "/dev/null" { return path.clone() }
+    let clean = path.trim()
+    if strip == 0u64 { return clean }
+    let parts = std.text.split(clean, "/")
+    let out = ""
+    let i = 0u64
+    while i < parts.len() {
+        if i >= strip {
+            if out.len() > 0u64 { out = "${out}/" }
+            out = "${out}${parts[i]}"
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+fn apply_parse_mode(text: str) -> u32 {
+    if text.contains("100755") { git_core.MODE_EXECUTABLE } else if text.contains("120000") { git_core.MODE_SYMLINK } else { git_core.MODE_REGULAR }
+}
+
+fn apply_parse_patch(text: str) -> Vec<PatchFile> {
+    let lines = std.text.lines(text.clone())
+    let files: Vec<PatchFile> = []
+    let i = 0u64
+    while i < lines.len() {
+        let line = lines[i].clone()
+        if !line.starts_with("diff --git ") {
+            i = i + 1u64
+            continue
+        }
+        let old_path = ""
+        let new_path = ""
+        let hunks: Vec<PatchHunk> = []
+        let new_file = false
+        let deleted = false
+        let old_mode = git_core.MODE_REGULAR
+        let new_mode = git_core.MODE_REGULAR
+        let index_old = ""
+        let index_new = ""
+        let toks = std.text.split(line.clone(), " ")
+        if toks.len() >= 4u64 {
+            old_path = toks[2].clone()
+            new_path = toks[3].clone()
+        }
+        i = i + 1u64
+        while i < lines.len() && !lines[i].starts_with("diff --git ") {
+            let cur = lines[i].clone()
+            if cur.starts_with("new file mode ") {
+                new_file = true
+                new_mode = apply_parse_mode(cur)
+                old_mode = new_mode
+            } else if cur.starts_with("deleted file mode ") {
+                deleted = true
+                old_mode = apply_parse_mode(cur)
+                new_mode = old_mode
+            } else if cur.starts_with("old mode ") {
+                old_mode = apply_parse_mode(cur)
+            } else if cur.starts_with("new mode ") {
+                new_mode = apply_parse_mode(cur)
+            } else if cur.starts_with("index ") {
+                let rest = cur[6..cur.len()].clone()
+                let parts = std.text.split(rest, " ")
+                if parts.len() > 0u64 {
+                    let pair = std.text.split(parts[0].clone(), "..")
+                    if pair.len() >= 2u64 {
+                        index_old = pair[0].clone()
+                        index_new = pair[1].clone()
+                    }
+                }
+            } else if cur.starts_with("--- ") {
+                old_path = cur[4..cur.len()].clone()
+                if old_path == "/dev/null" { new_file = true }
+            } else if cur.starts_with("+++ ") {
+                new_path = cur[4..cur.len()].clone()
+                if new_path == "/dev/null" { deleted = true }
+            } else if cur.starts_with("@@ ") {
+                let close = match std.text.find_sub_in(cur.clone(), 3u64, cur.len(), " @@") { .Some(p) => p, .None => cur.len() }
+                let inner = cur[3..close].clone()
+                let pieces = std.text.split(inner, " ")
+                let old_s = 1u64
+                let old_c = 1u64
+                let new_s = 1u64
+                let new_c = 1u64
+                if pieces.len() >= 2u64 {
+                    let op = apply_parse_range(pieces[0].clone())
+                    let np = apply_parse_range(pieces[1].clone())
+                    old_s = op.a
+                    old_c = op.b
+                    new_s = np.a
+                    new_c = np.b
+                }
+                i = i + 1u64
+                let hlines: Vec<PatchLine> = []
+                let seen_old = 0u64
+                let seen_new = 0u64
+                while i < lines.len() && (seen_old < old_c || seen_new < new_c) {
+                    let hl = lines[i].clone()
+                    if hl.starts_with("\\") {
+                        i = i + 1u64
+                        continue
+                    }
+                    let kind = if hl.len() > 0u64 { hl[0..1u64].clone() } else { " " }
+                    let content = if hl.len() > 0u64 { hl[1..hl.len()].clone() } else { "" }
+                    if kind == " " {
+                        seen_old = seen_old + 1u64
+                        seen_new = seen_new + 1u64
+                    } else if kind == "-" {
+                        seen_old = seen_old + 1u64
+                    } else if kind == "+" {
+                        seen_new = seen_new + 1u64
+                    } else {
+                        break
+                    }
+                    hlines.push(PatchLine { kind: kind, text: content })
+                    i = i + 1u64
+                }
+                hunks.push(PatchHunk { old_start: old_s, old_count: old_c, new_start: new_s, new_count: new_c, lines: hlines })
+                continue
+            }
+            i = i + 1u64
+        }
+        if old_path.len() > 0u64 && new_path.len() > 0u64 {
+            files.push(PatchFile {
+                old_path: old_path, new_path: new_path, hunks: hunks,
+                new_file: new_file, deleted: deleted, old_mode: old_mode, new_mode: new_mode,
+                index_old: index_old, index_new: index_new,
+            })
+        }
+    }
+    files
+}
+
+fn apply_hunk_match(lines: Vec<str>, idx: u64, hunk: PatchHunk) -> bool {
+    let p = idx
+    for hl in hunk.lines.clone() {
+        if hl.kind == "+" { continue }
+        if p >= lines.len() { return false }
+        if lines[p] != hl.text { return false }
+        p = p + 1u64
+    }
+    true
+}
+
+fn apply_apply_one(text: str, hunks: Vec<PatchHunk>, reverse: bool) -> Option<str> {
+    let src = std.text.split(text.clone(), "\n")
+    let had_nl = text.ends_with("\n")
+    let lines: Vec<str> = []
+    let limit = if had_nl && src.len() > 0u64 { src.len() - 1u64 } else { src.len() }
+    let i = 0u64
+    while i < limit { lines.push(src[i].clone()); i = i + 1u64 }
+    let effective: Vec<PatchHunk> = []
+    if reverse {
+        let k = hunks.len()
+        while k > 0u64 {
+            let h = hunks[k - 1u64].clone()
+            let rl: Vec<PatchLine> = []
+            for hl in h.lines.clone() {
+                let kind = if hl.kind == "+" { "-" } else if hl.kind == "-" { "+" } else { hl.kind.clone() }
+                rl.push(PatchLine { kind: kind, text: hl.text.clone() })
+            }
+            effective.push(PatchHunk { old_start: h.new_start, old_count: h.new_count, new_start: h.old_start, new_count: h.old_count, lines: rl })
+            k = k - 1u64
+        }
+    } else {
+        for h in hunks { effective.push(h.clone()) }
+    }
+    let out: Vec<str> = []
+    let cursor = 0u64
+    let offset = 0u64
+    let signed_offset = 0i64
+    for h in effective {
+        let expected = if h.old_start > 0u64 { h.old_start - 1u64 } else { 0u64 }
+        let shifted = expected.to_i64() + signed_offset
+        let tentative = if shifted > 0i64 && shifted.to_u64() > cursor { shifted.to_u64() } else { cursor }
+        let found = tentative
+        let ok = false
+        while found <= lines.len() {
+            if apply_hunk_match(lines.clone(), found, h.clone()) {
+                ok = true
+                break
+            }
+            if found >= lines.len() { break }
+            found = found + 1u64
+        }
+        if !ok {
+            let before = tentative
+            while before > cursor {
+                before = before - 1u64
+                if apply_hunk_match(lines.clone(), before, h.clone()) { found = before; ok = true; break }
+            }
+        }
+        if !ok { return Option.None }
+        while cursor < found { out.push(lines[cursor].clone()); cursor = cursor + 1u64 }
+        for hl in h.lines.clone() {
+            if hl.kind == " " {
+                out.push(hl.text.clone())
+                cursor = cursor + 1u64
+            } else if hl.kind == "-" {
+                cursor = cursor + 1u64
+            } else if hl.kind == "+" {
+                out.push(hl.text.clone())
+            }
+        }
+        signed_offset = found.to_i64() - expected.to_i64()
+    }
+    while cursor < lines.len() { out.push(lines[cursor].clone()); cursor = cursor + 1u64 }
+    let result = ""
+    let j = 0u64
+    while j < out.len() {
+        result = "${result}${out[j]}"
+        if j + 1u64 < out.len() || had_nl { result = "${result}\n" }
+        j = j + 1u64
+    }
+    Option.Some(result)
+}
+
+fn apply_remove_index(entries: Vec<git_core.IndexEntry>, name: str) -> Vec<git_core.IndexEntry> {
+    let out: Vec<git_core.IndexEntry> = []
+    for e in entries {
+        if e.name != name { out.push(e.clone()) }
+    }
+    out
+}
+
+fn apply_set_index(entries: Vec<git_core.IndexEntry>, name: str, oid: str, mode: u32) -> Vec<git_core.IndexEntry> {
+    let out = apply_remove_index(entries, name.clone())
+    out.push(git_core.zero_stat_entry(name, oid, mode, 0u8))
+    git_core.sort_index_entries(mut out)
+}
+
+pub fn run_apply(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let check = false
+    let reverse = false
+    let index_mode = false
+    let strip = 1u64
+    let threeway = false
+    let patch_file = ""
+    let i = 0u64
+    while i < opts.command_args.len() {
+        let arg = opts.command_args[i].clone()
+        if arg == "--check" { check = true
+        } else if arg == "--reverse" || arg == "-R" { reverse = true
+        } else if arg == "--index" { index_mode = true
+        } else if arg == "--3way" || arg == "-3" { threeway = true; index_mode = true
+        } else if arg.starts_with("-p") {
+            let val = if arg == "-p" && i + 1u64 < opts.command_args.len() {
+                i = i + 1u64
+                opts.command_args[i].clone()
+            } else { arg[2..arg.len()].clone() }
+            strip = try { std.num.parse_u64(val)? } catch { _ => 1u64 }
+        } else if arg.starts_with("--whitespace") || arg == "--verbose" || arg == "--stat" || arg == "--summary" || arg == "--quiet" || arg == "-q" || arg == "--cached" {
+        } else if arg.starts_with("-") {
+            write_stderr("error: unknown option `$arg'\n")
+            return 129
+        } else { patch_file = arg.clone() }
+        i = i + 1u64
+    }
+    if threeway && !check {
+        write_stderr("error: --3way is not available for this patch\n")
+        return 1
+    }
+    let raw = if patch_file.len() > 0u64 {
+        match try { std.sys.Fs.read(patch_file.clone())? } catch { _ => return 1 } {
+            data => data,
+        }
+    } else {
+        try { read_stdin_bytes()? } catch { _ => return 1 }
+    }
+    let text = std.text.from_utf8_slice(raw) ?? ""
+    let files = apply_parse_patch(text.clone())
+    if files.len() == 0u64 {
+        write_stderr("error: patch is malformed\n")
+        return 128
+    }
+    let repo = match try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } } {
+        r => r,
+    }
+    let index_raw = match try { git_core.read_index(repo.git_dir.clone())? } catch { _ => git_core.empty_index() } {
+        idx => idx,
+    }
+    let entries = index_raw.entries.clone()
+    let new_entries = entries.clone()
+    let work_tree = repo.work_tree.clone()
+    for pf in files.clone() {
+        let old_rel = apply_strip(pf.old_path.clone(), strip)
+        let new_rel = apply_strip(pf.new_path.clone(), strip)
+        let rel = if reverse { if old_rel == "/dev/null" { new_rel.clone() } else { old_rel.clone() } } else if new_rel == "/dev/null" { old_rel.clone() } else { new_rel.clone() }
+        let is_delete = if reverse { pf.new_file } else { pf.deleted }
+        let is_new = if reverse { pf.deleted } else { pf.new_file }
+        let abs = std.path.join(work_tree.clone(), rel.clone())
+        let before = if is_new { "" } else {
+            let read_res = try { std.sys.Fs.read(abs.clone())? } catch { _ => { write_stderr("error: ${rel}: No such file or directory\n"); return 1 } }
+            std.text.from_utf8_slice(read_res) ?? ""
+        }
+        let after_opt = apply_apply_one(before, pf.hunks.clone(), reverse)
+        let after = match after_opt {
+            .Some(v) => v,
+            .None => { write_stderr("error: patch failed: ${rel}\n"); return 1 }
+        }
+        if check { continue }
+        if is_delete {
+            let _ = try { std.sys.Fs.remove(abs.clone())?; true } catch { _ => true }
+            new_entries = apply_remove_index(new_entries, rel.clone())
+        } else {
+            let parent = std.path.parent(abs.clone()) ?? ""
+            if parent.len() > 0u64 { let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { _ => false } }
+            let _ = try { std.sys.Fs.write(abs.clone(), std.bytes.of_str(after.clone()))?; true } catch { _ => { write_stderr("error: cannot write ${rel}\n"); return 1 } }
+            if index_mode {
+                let oid = try { git_core.write(repo.git_dir.clone(), "blob", std.bytes.of_str(after.clone()))? } catch { _ => { write_stderr("error: cannot hash ${rel}\n"); return 1 } }
+                let mode = if is_new { pf.new_mode } else { pf.new_mode }
+                new_entries = apply_set_index(new_entries, rel.clone(), oid, mode)
+            }
+        }
+    }
+    if !check && index_mode {
+        let new_index = git_core.Index { version: 2u32, entries: git_core.sort_index_entries(mut new_entries) }
+        let _ = try { git_core.write_index(repo.git_dir.clone(), new_index)?; true } catch { _ => { write_stderr("error: cannot write index\n"); return 1 } }
+    }
+    0u8
+}

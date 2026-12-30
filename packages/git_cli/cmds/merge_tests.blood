@@ -275,3 +275,26 @@ test "cherry reports equivalent patches and interpret-trailers appends values" {
         assert run_in(merge_test_args(["interpret-trailers", "--parse", "/repo/msg.txt"]), "/work") == 0
     }
 }
+
+test "apply checks, applies, indexes, and reverses a unified patch" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_setup_repo()?
+        std.sys.Fs.write("/repo/f.txt", b"a\nB\nc\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "diff"]), "/work") == 0
+        let patch = std.sys.Stdio.Capture.stdout_text()?
+        std.sys.Fs.write("/repo/.git/p.diff", std.bytes.of_str(patch))?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "--", "f.txt"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "apply", "--check", "/repo/.git/p.diff"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "apply", "--index", "/repo/.git/p.diff"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "status", "--porcelain"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "M  f.txt\n"
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "apply", "-R", "/repo/.git/p.diff"]), "/work") == 0
+        let restored = std.text.from_utf8_slice(std.sys.Fs.read("/repo/f.txt")?)? 
+        assert restored == "a\nb\nc\n"
+    }
+}

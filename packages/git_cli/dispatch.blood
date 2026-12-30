@@ -157,6 +157,9 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "cherry" {
         return run_cherry(opts)
     }
+    if name == "apply" {
+        return run_apply(opts)
+    }
     if name == "merge" {
         return run_merge(opts)
     }
