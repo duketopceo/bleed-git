@@ -31,14 +31,16 @@ split (142 implemented, 6 partial, 4 deferred) and the 16 implementation units.
 
 ## Film
 
-Sources live in `showcase/film/` (`build_launch.py`, `bleed-git-launch.json`,
-`launch-audio.wav`). The rendered film and poster are in `showcase/assets/`.
-Build output is produced with Bloodshot 0.1.1; see
-`docs/plans/2026-12-29-002-oss-release-plan.md` for release gates and known
-limits.
+Source lives in `showcase/film/build_x_video.py`. The rendered 15 s 1080p60 MP4
+and poster are in `showcase/assets/bleed-git-x.mp4` and
+`showcase/assets/bleed-git-x-poster.jpg`.
+
+```sh
+uv run --with skia-python --with numpy python3 showcase/film/build_x_video.py
+```
 
 ## Notes
 
 - Fonts in `showcase/assets/fonts/` are OFL-licensed (license files included).
-- HTTPS, CI, and Blood lint are reported as open or not run, matching verified
-  state. Do not change those labels without new command output.
+- `blood lint` exits 0 with zero warnings; HTTPS clone remains refused until Blood
+  adds TLS 1.3. Do not change gate labels without new command output.

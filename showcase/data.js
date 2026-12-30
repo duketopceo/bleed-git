@@ -554,7 +554,7 @@ window.BLEED_GIT_DATA = {
         "O4 safety & concurrency suite: 10 tests pass, stock fsck clean",
         "O5 CI workflow committed (.github/workflows/ci.yml)",
         "O6 source packaging & SHA-256 checksums script (scripts/package-release.sh)",
-        "O7 X animated blood film (21 s), Bloodshot film (16.8 s), posters, and local showcase",
+        "O7 15 s Git vs Git launch film, poster, and local showcase",
         "Fresh R12 benchmark: 21 of 21 cases pass (1.52x aggregate, 3.88 MB binary)"
       ],
       "before": [
@@ -569,13 +569,13 @@ window.BLEED_GIT_DATA = {
       ]
     },
     "film": {
-      "duration": "22.0 s",
-      "frames": 1320,
+      "duration": "15.0 s",
+      "frames": 900,
       "resolution": "1920 × 1080",
       "fps": "60 fps",
       "audio": "AAC stereo · 48 kHz",
       "score": "Original score · −14 LUFS",
-      "renderer": "Skia 60fps · Git vs Git X cut",
+      "renderer": "Skia 60fps · Git vs Git",
       "src": "assets/bleed-git-x.mp4",
       "poster": "assets/bleed-git-x-poster.jpg"
     }
