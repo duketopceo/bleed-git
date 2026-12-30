@@ -1,0 +1,178 @@
+namespace git_cli
+
+priv fn et_args(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { out.push(item.clone()) }
+    out
+}
+
+priv fn et_clear() needs { std.sys.Stdio.CaptureControl, std.sys.Net } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+}
+
+priv fn et_env() needs { std.sys.Env.TestControl, std.sys.Net } {
+    std.sys.Env.Test.set("HOME", "/home/tester")
+    std.sys.Env.Test.set("USER", "tester")
+    std.sys.Env.Test.set("GIT_CONFIG_NOSYSTEM", "1")
+    std.sys.Env.Test.set("GIT_AUTHOR_NAME", "bench")
+    std.sys.Env.Test.set("GIT_AUTHOR_EMAIL", "bench@example.com")
+    std.sys.Env.Test.set("GIT_COMMITTER_NAME", "bench")
+    std.sys.Env.Test.set("GIT_COMMITTER_EMAIL", "bench@example.com")
+    std.sys.Env.Test.set("GIT_AUTHOR_DATE", "2026-01-01T00:00:00+0000")
+    std.sys.Env.Test.set("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+0000")
+}
+
+priv fn et_repo() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Env.TestControl, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } fails { std.sys.IoError } {
+    et_env()
+    et_clear()
+    assert run_in(et_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+    std.sys.Fs.write("/repo/a.txt", b"one\ntwo\n")?
+    et_clear()
+    assert run_in(et_args(["-C", "/repo", "add", "a.txt"]), "/work") == 0
+    et_clear()
+    assert run_in(et_args(["-C", "/repo", "commit", "-qm", "first"]), "/work") == 0
+    et_clear()
+}
+
+priv fn et_rev(rev: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Stdio.CaptureControl, std.sys.Net } fails { std.Malformed } {
+    et_clear()
+    assert run_in(et_args(["-C", "/repo", "rev-parse", rev.clone()]), "/work") == 0
+    let out = std.sys.Stdio.Capture.stdout_text()?.trim().clone()
+    et_clear()
+    out
+}
+
+test "refs creates updates renames and deletes branches" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        et_repo()?
+        let c1 = et_rev("HEAD")?
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "refs", "create", "refs/heads/topic", c1.clone()]), "/work") == 0
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "refs", "exists", "refs/heads/topic"]), "/work") == 0
+        assert run_in(et_args(["-C", "/repo", "refs", "rename", "refs/heads/topic", "refs/heads/other"]), "/work") == 0
+        assert run_in(et_args(["-C", "/repo", "refs", "exists", "refs/heads/other"]), "/work") == 0
+        assert run_in(et_args(["-C", "/repo", "refs", "exists", "refs/heads/topic"]), "/work") == 1
+        assert run_in(et_args(["-C", "/repo", "refs", "delete", "refs/heads/other"]), "/work") == 0
+        assert run_in(et_args(["-C", "/repo", "refs", "exists", "refs/heads/other"]), "/work") == 1
+    }
+}
+
+test "remote add verbose get-url set-url and remove" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        et_repo()?
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "remote", "add", "origin", "https://example.com/a.git"]), "/work") == 0
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "remote"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "origin\n"
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "remote", "-v"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "origin\thttps://example.com/a.git (fetch)\norigin\thttps://example.com/a.git (push)\n"
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "remote", "get-url", "origin"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "https://example.com/a.git\n"
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "remote", "set-url", "origin", "https://example.com/b.git"]), "/work") == 0
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "remote", "get-url", "origin"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "https://example.com/b.git\n"
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "remote", "remove", "origin"]), "/work") == 0
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "remote"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "credential-store stores retrieves and erases credentials" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        et_env()
+        et_clear()
+        std.sys.Stdio.Capture.feed_text("protocol=https\nhost=example.com\nusername=me\npassword=secret\n\n")
+        assert run_in(et_args(["credential-store", "--file", "/creds", "store"]), "/work") == 0
+        assert std.text.from_utf8_slice(std.sys.Fs.read("/creds")?)? == "https://me:secret@example.com\n"
+        et_clear()
+        std.sys.Stdio.Capture.feed_text("protocol=https\nhost=example.com\nusername=me\n\n")
+        assert run_in(et_args(["credential-store", "--file", "/creds", "get"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "username=me\npassword=secret\n"
+        et_clear()
+        std.sys.Stdio.Capture.feed_text("protocol=https\nhost=example.com\nusername=me\n\n")
+        assert run_in(et_args(["credential-store", "--file", "/creds", "erase"]), "/work") == 0
+        assert std.text.from_utf8_slice(std.sys.Fs.read("/creds")?)? == ""
+    }
+}
+
+test "replace lists formats deletes and refuses duplicate without force" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        et_repo()?
+        let c1 = et_rev("HEAD")?
+        std.sys.Fs.write("/repo/a.txt", b"one\ntwo\nthree\n")?
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "add", "a.txt"]), "/work") == 0
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "commit", "-qm", "second"]), "/work") == 0
+        let c2 = et_rev("HEAD")?
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "replace", c1.clone(), c2.clone()]), "/work") == 0
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "replace", "-l"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "${c1}\n"
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "replace", "-l", "--format=medium"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "${c1} -> ${c2}\n"
+        et_clear()
+        let pat = "${c1[0..4]}*"
+        assert run_in(et_args(["-C", "/repo", "replace", "-l", pat]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "${c1}\n"
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "replace", c1.clone(), c2.clone()]), "/work") == 255
+        assert std.sys.Stdio.Capture.stderr_text()? == "error: replace ref 'refs/replace/${c1}' already exists\n"
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "replace", "-f", c1.clone(), c2.clone()]), "/work") == 0
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "replace", "-d", c1.clone()]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Deleted replace ref '${c1}'\n"
+    }
+}
+
+test "graft rejects identical commit and accepts parent removal" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        et_repo()?
+        let c1 = et_rev("HEAD")?
+        std.sys.Fs.write("/repo/a.txt", b"one\ntwo\nthree\n")?
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "add", "a.txt"]), "/work") == 0
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "commit", "-qm", "second"]), "/work") == 0
+        let c2 = et_rev("HEAD")?
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "replace", "--graft", c2.clone(), c1.clone()]), "/work") == 255
+        assert std.sys.Stdio.Capture.stderr_text()? == "error: new commit is the same as the old one: '${c2}'\n"
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "replace", "--graft", c2.clone()]), "/work") == 0
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "replace", "-l"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "${c2}\n"
+    }
+}
+
+test "blame pads line numbers to width of last line" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        et_repo()?
+        let body = ""
+        let i = 1u64
+        while i <= 10u64 { body = "${body}line${i}\n"; i = i + 1u64 }
+        std.sys.Fs.write("/repo/a.txt", std.bytes.of_str(body))?
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "add", "a.txt"]), "/work") == 0
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "commit", "-qm", "ten"]), "/work") == 0
+        et_clear()
+        assert run_in(et_args(["-C", "/repo", "blame", "-s", "a.txt"]), "/work") == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains(" 1) line1\n")
+        assert out.contains("10) line10\n")
+    }
+}

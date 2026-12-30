@@ -232,6 +232,18 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "blame" || name == "annotate" {
         return run_blame(opts)
     }
+    if name == "replace" {
+        return run_replace(opts)
+    }
+    if name == "refs" {
+        return run_refs(opts)
+    }
+    if name == "remote" {
+        return run_remote(opts)
+    }
+    if name == "credential-store" {
+        return run_credential_store(opts)
+    }
     if name == "archive" {
         return run_archive(opts)
     }

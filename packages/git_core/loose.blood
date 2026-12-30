@@ -185,8 +185,23 @@ pub fn read_depth(git_dir: str, oid: str, depth: u64) -> GitObject needs { std.s
     }
 }
 
+pub fn replacement_oid(git_dir: str, oid: str) -> Option<str> needs { std.sys.Fs } {
+    let path = std.path.join(std.path.join(git_dir, "refs"), std.path.join("replace", oid))
+    match try_read_file(path) {
+        .Some(raw) => {
+            let text = std.text.from_utf8_slice(raw) ?? ""
+            let trimmed = text.trim()
+            if is_hex_oid(trimmed) && trimmed != oid { .Some(trimmed.clone()) } else { .None }
+        }
+        .None => .None
+    }
+}
+
 pub fn read(git_dir: str, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
-    read_depth(git_dir, oid, 0u64)?
+    match replacement_oid(git_dir, oid.clone()) {
+        .Some(target) => read_depth(git_dir, target, 0u64)?,
+        .None => read_depth(git_dir, oid, 0u64)?
+    }
 }
 
 pub fn read_meta(git_dir: str, oid: str) -> ObjectMeta needs { std.sys.Fs } fails { GitError } {
