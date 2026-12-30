@@ -297,11 +297,23 @@ pub fn run_commit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         write_stderr("fatal: ${text}\n")
         return 128
     } }
-    let amend_message: Option<str> = match old_commit.clone() {
-        .Some(old) => if parsed.amend { Option.Some(old.message.clone()) } else { Option.None },
+    let merge_heads: Vec<str> = merge_read_heads(git_dir)
+    let has_merge_head = !merge_heads.is_empty()
+    let squash_msg: Option<str> = merge_read_state(git_dir, "SQUASH_MSG")
+    let merge_msg: Option<str> = merge_read_state(git_dir, "MERGE_MSG")
+    let fallback_message: Option<str> = match old_commit.clone() {
+        .Some(old) => if parsed.amend {
+            Option.Some(old.message.clone())
+        } else if has_merge_head {
+            merge_msg
+        } else if squash_msg is .Some(_) {
+            squash_msg
+        } else {
+            merge_msg
+        },
         .None => Option.None,
     }
-    let raw_message = try { commit_read_message(parsed, amend_message)? } catch { err => { report_error(err); return exit_code(err) } }
+    let raw_message = try { commit_read_message(parsed, fallback_message)? } catch { err => { report_error(err); return exit_code(err) } }
     let message = git_core.cleanup_commit_message(raw_message)
     if message.len() == 0u64 && !parsed.allow_empty_message {
         write_stderr("Aborting commit due to empty commit message.\n")
@@ -311,7 +323,7 @@ pub fn run_commit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         .Some(old) => old.tree == tree_oid,
         .None => entries.len() == 0u64,
     }
-    if is_empty && !parsed.allow_empty && !parsed.amend {
+    if is_empty && !parsed.allow_empty && !parsed.amend && !has_merge_head {
         let head_ref: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
         match head_ref {
             .Some(target) => if target.starts_with("refs/heads/") {
@@ -359,10 +371,14 @@ pub fn run_commit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
             .None => [],
         }
     } else {
-        match old_head.clone() {
+        let base_parents: Vec<str> = match old_head.clone() {
             .Some(oid) => [oid.clone()],
             .None => [],
         }
+        for mh in merge_heads {
+            base_parents.push(mh.clone())
+        }
+        base_parents
     }
     let new_commit = git_core.Commit {
         tree: tree_oid.clone(),
@@ -414,6 +430,9 @@ pub fn run_commit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         write_stderr("fatal: ${text}\n")
         return 128
     } }
+    merge_remove_state(git_dir)
+    seq_remove_file(git_dir, "CHERRY_PICK_HEAD")
+    seq_remove_file(git_dir, "REVERT_HEAD")
     if !parsed.quiet {
         let branch_name = match symbolic_target.clone() {
             .Some(target) => if target.starts_with("refs/heads/") { target[11..target.len()].clone() } else { "HEAD" },

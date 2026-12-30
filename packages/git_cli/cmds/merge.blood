@@ -15,6 +15,7 @@ struct MergeCli {
     abort: bool
     continue_run: bool
     quiet: bool
+    allow_unrelated: bool
     strategy: str
     prefer: u8
 }
@@ -33,11 +34,12 @@ fn merge_parse(args: Vec<str>) -> MergeCli fails { CliError } {
     let abort = false
     let continue_run = false
     let quiet = false
+    let allow_unrelated = false
     let strategy = "ort"
     let prefer = 0u8
     let i = 0u64
     while i < args.len() {
-        let arg = args[i].clone()
+        let arg = args[i]
         if arg == "-m" {
             i = i + 1u64
             if i >= args.len() { fail .CommandUsage("error: switch `m' requires a value\n") }
@@ -47,7 +49,7 @@ fn merge_parse(args: Vec<str>) -> MergeCli fails { CliError } {
         } else if arg.starts_with("--message=") {
             message = Option.Some(arg[10..arg.len()].clone())
         } else if arg == "--no-ff" { no_ff = true
-        } else if arg == "--ff" { () 
+        } else if arg == "--ff" { ()
         } else if arg == "--ff-only" { ff_only = true
         } else if arg == "--no-commit" { no_commit = true
         } else if arg == "--commit" { no_commit = false
@@ -55,8 +57,8 @@ fn merge_parse(args: Vec<str>) -> MergeCli fails { CliError } {
         } else if arg == "--abort" { abort = true
         } else if arg == "--continue" { continue_run = true
         } else if arg == "-q" || arg == "--quiet" { quiet = true
-        } else if arg == "-v" || arg == "--verbose" || arg == "--no-edit" || arg == "--no-stat" || arg == "--stat" || arg == "--no-progress" || arg == "--progress" || arg == "--no-verify" { ()
-        } else if arg == "--allow-unrelated-histories" { ()
+        } else if arg == "-v" || arg == "--verbose" || arg == "--no-edit" || arg == "--no-stat" || arg == "--stat" || arg == "--no-progress" || arg == "--progress" || arg == "--no-verify" || arg == "--no-rerere-autoupdate" || arg == "--rerere-autoupdate" { ()
+        } else if arg == "--allow-unrelated-histories" { allow_unrelated = true
         } else if arg == "-s" || arg == "--strategy" {
             i = i + 1u64
             if i >= args.len() { fail .CommandUsage("error: option `strategy' requires a value\n") }
@@ -65,28 +67,28 @@ fn merge_parse(args: Vec<str>) -> MergeCli fails { CliError } {
         } else if arg == "-X" || arg == "--strategy-option" {
             i = i + 1u64
             if i >= args.len() { fail .CommandUsage("error: option `strategy-option' requires a value\n") }
-            let x = args[i].clone()
-            if x == "ours" { prefer = 1u8 } else if x == "theirs" { prefer = 2u8 } else if x == "union" { prefer = 3u8 } else { fail .CommandUsage("error: unknown option `$x'\n") }
+            let x = args[i]
+            if x == "ours" { prefer = 1u8 } else if x == "theirs" { prefer = 2u8 } else if x == "union" { prefer = 3u8 } else { fail .CommandUsage("error: unknown option `${x}'\n") }
         } else if arg.starts_with("--strategy-option=") {
-            let x = arg[18..arg.len()].clone()
-            if x == "ours" { prefer = 1u8 } else if x == "theirs" { prefer = 2u8 } else if x == "union" { prefer = 3u8 } else { fail .CommandUsage("error: unknown option `$x'\n") }
+            let x = arg[18..arg.len()]
+            if x == "ours" { prefer = 1u8 } else if x == "theirs" { prefer = 2u8 } else if x == "union" { prefer = 3u8 } else { fail .CommandUsage("error: unknown option `${x}'\n") }
         } else if arg == "-h" || arg == "--help" {
             fail .CommandUsage(merge_usage())
         } else if arg.starts_with("-") {
-            fail .CommandUsage("error: unknown option `$arg'\n${merge_usage()}")
+            fail .CommandUsage("error: unknown option `${arg}'\n${merge_usage()}")
         } else {
             targets.push(arg.clone())
         }
         i = i + 1u64
     }
-    if strategy != "ort" && strategy != "recursive" && strategy != "ours" {
+    if strategy != "ort" && strategy != "recursive" && strategy != "ours" && strategy != "octopus" {
         fail .CommandUsage("fatal: Could not find merge strategy '${strategy}'.\n")
     }
-    MergeCli { targets, message, no_ff, ff_only, no_commit, squash, abort, continue_run, quiet, strategy, prefer }
+    MergeCli { targets, message, no_ff, ff_only, no_commit, squash, abort, continue_run, quiet, allow_unrelated, strategy, prefer }
 }
 
 fn merge_remove_state(git_dir: str) needs { std.sys.Fs } {
-    for name in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] {
+    for name in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "SQUASH_MSG"] {
         let _ = try { std.sys.Fs.remove(std.path.join(git_dir, name))?; true } catch { std.sys.IoError { .. } => false }
     }
 }
@@ -108,10 +110,17 @@ fn merge_write_file(path: str, text: str) -> () needs { std.sys.Fs } {
     let _ = ok
 }
 
-fn merge_write_state(git_dir: str, head_oid: str, theirs: str, message: str) needs { std.sys.Fs } {
-    merge_write_file(std.path.join(git_dir, "MERGE_HEAD"), "${theirs}\n")
+fn merge_write_state_multi(git_dir: str, head_oid: str, theirs_oids: Vec<str>, message: str) needs { std.sys.Fs } {
+    let head_lines = ""
+    for oid in theirs_oids { head_lines = "${head_lines}${oid}\n" }
+    merge_write_file(std.path.join(git_dir, "MERGE_HEAD"), head_lines)
     merge_write_file(std.path.join(git_dir, "MERGE_MSG"), message)
     merge_write_file(std.path.join(git_dir, "MERGE_MODE"), "")
+    merge_write_file(std.path.join(git_dir, "ORIG_HEAD"), "${head_oid}\n")
+}
+
+fn merge_write_squash_state(git_dir: str, head_oid: str, message: str) needs { std.sys.Fs } {
+    merge_write_file(std.path.join(git_dir, "SQUASH_MSG"), message)
     merge_write_file(std.path.join(git_dir, "ORIG_HEAD"), "${head_oid}\n")
 }
 
@@ -119,7 +128,7 @@ fn merge_diffstat(git_dir: str, old_tree: str, new_tree: str) -> str needs { std
     let entries = git_core.diff_trees(git_dir, Option.Some(old_tree.clone()), Option.Some(new_tree.clone()), git_core.default_diff_options())
     if entries.is_empty() { return "" }
     let out = git_core.diff_stat(entries, git_dir)
-    for entry in entries.clone() {
+    for entry in entries {
         if entry.status == "A" {
             out = "${out} create mode ${git_core.format_mode6(entry.new_mode)}\n"
         } else if entry.status == "D" {
@@ -137,16 +146,26 @@ fn merge_read_state(git_dir: str, name: str) -> Option<str> needs { std.sys.Fs }
     Option.Some(raw.trim())
 }
 
+fn merge_read_heads(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let raw = match merge_read_state(git_dir, "MERGE_HEAD") { .Some(v) => v, .None => return out }
+    for line in std.text.lines(raw) {
+        let t = line.trim()
+        if t.len() > 0u64 { out.push(t) }
+    }
+    out
+}
+
 fn merge_head_update(opts: GlobalOptions, git_dir: str, old_oid: str, new_oid: str, message: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let symbolic: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
-    let target = match symbolic.clone() { .Some(v) => v.clone(), .None => "HEAD" }
+    let target = match symbolic { .Some(v) => v.clone(), .None => "HEAD" }
     let logs: Vec<str> = []
-    let has_sym = match symbolic.clone() { .Some(_) => true, .None => false }
+    let has_sym = match symbolic { .Some(_) => true, .None => false }
     if has_sym { logs.push(target.clone()) }
     logs.push("HEAD")
     let committer = git_core.format_signature(resolve_identity(opts, Option.None, "committer"))
     try {
-        git_core.update_ref(git_dir, git_core.RefUpdate { name: "HEAD", new_oid: Option.Some(new_oid.clone()), old_oid: Option.Some(old_oid.clone()), no_deref: false, message: message.clone(), ident: committer.clone(), log_refs: logs.clone() })?;
+        git_core.update_ref(git_dir, git_core.RefUpdate { name: "HEAD", new_oid: Option.Some(new_oid.clone()), old_oid: Option.Some(old_oid.clone()), no_deref: false, message: message.clone(), ident: committer.clone(), log_refs: logs })?;
         Option.None
     } catch {
         git_core.RefUpdateError.Message(text) => Option.Some(text.clone())
@@ -154,16 +173,134 @@ fn merge_head_update(opts: GlobalOptions, git_dir: str, old_oid: str, new_oid: s
     }
 }
 
-fn merge_commit_it(opts: GlobalOptions, git_dir: str, work_tree: str, head_oid: str, theirs: Option<str>, tree: str, message: str) -> MergeCommitOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+fn merge_commit_multi(opts: GlobalOptions, git_dir: str, head_oid: str, extra_parents: Vec<str>, tree: str, message: str) -> MergeCommitOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let author = resolve_identity(opts, Option.None, "author")
     let committer = resolve_identity(opts, Option.None, "committer")
     let parents: Vec<str> = [head_oid.clone()]
-    match theirs.clone() { .Some(v) => parents.push(v), .None => () }
-    let oid = try { git_core.write_commit(git_dir, git_core.Commit { tree: tree.clone(), parents: parents.clone(), author: author.clone(), committer: committer.clone(), message: message.clone() })? } catch { git_core.GitError.Message(text) => return MergeCommitOutcome { oid: "", error: Option.Some(text.clone()) } }
+    for p in extra_parents { parents.push(p.clone()) }
+    let oid = try { git_core.write_commit(git_dir, git_core.Commit { tree: tree.clone(), parents: parents, author: author, committer: committer, message: message.clone() })? } catch { git_core.GitError.Message(text) => return MergeCommitOutcome { oid: "", error: Option.Some(text.clone()) } }
     let reflog_message = "merge: ${git_core.commit_summary(message)}"
     match merge_head_update(opts, git_dir, head_oid, oid, reflog_message) {
         .Some(err) => MergeCommitOutcome { oid: "", error: Option.Some(err) },
         .None => { merge_remove_state(git_dir); MergeCommitOutcome { oid: oid.clone(), error: Option.None } }
+    }
+}
+
+// Compute a virtual merge base tree when criss-cross history yields 2+ merge bases.
+fn merge_virtual_base_tree(git_dir: str, bases: Vec<str>, depth: u64) -> str needs { std.sys.Fs } fails { git_core.GitError } {
+    if bases.is_empty() { return seq_empty_tree(git_dir) }
+    let acc_oid = bases[0].clone()
+    let acc_tree = match git_core.peel_to_tree_oid(git_dir, acc_oid) { .Some(v) => v, .None => seq_empty_tree(git_dir) }
+    if bases.len() == 1u64 || depth > 4u64 { return acc_tree }
+    let i = 1u64
+    while i < bases.len() {
+        let next_oid = bases[i]
+        let next_tree = match git_core.peel_to_tree_oid(git_dir, next_oid) { .Some(v) => v, .None => seq_empty_tree(git_dir) }
+        let sub_bases = git_core.merge_bases(git_dir, acc_oid, next_oid)
+        let sub_base_tree = if sub_bases.is_empty() {
+            seq_empty_tree(git_dir)
+        } else if sub_bases.len() == 1u64 {
+            match git_core.peel_to_tree_oid(git_dir, sub_bases[0]) { .Some(v) => v, .None => seq_empty_tree(git_dir) }
+        } else {
+            merge_virtual_base_tree(git_dir, sub_bases, depth + 1u64)?
+        }
+        let merged = git_core.merge_trees3(git_dir, sub_base_tree, acc_tree, next_tree, "base1", "base2", false, 0u8)?
+        acc_tree = merged.worktree_tree
+        acc_oid = next_oid.clone()
+        i = i + 1u64
+    }
+    acc_tree
+}
+
+fn merge_octopus_run(opts: GlobalOptions, parsed: MergeCli, git_dir: str, work_tree: str, head_oid: str, head_tree: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let resolved_oids: Vec<str> = []
+    let resolved_names: Vec<str> = []
+    for raw in parsed.targets {
+        let oid_raw = match git_core.parse_revision(git_dir, raw) { .Some(v) => v, .None => { write_stderr("merge: ${raw} - not something we can merge\n"); return 1 } }
+        let c_oid = match git_core.peel_to_commit(git_dir, oid_raw) { .Some(v) => v, .None => { write_stderr("merge: ${raw} - not something we can merge\n"); return 1 } }
+        if !git_core.is_ancestor(git_dir, c_oid, head_oid) {
+            let dup = false
+            for existing in resolved_oids {
+                if existing == c_oid { dup = true }
+            }
+            if !dup {
+                resolved_oids.push(c_oid)
+                resolved_names.push(raw.clone())
+            }
+        }
+    }
+    if resolved_oids.is_empty() {
+        write_stdout("Already up to date.\n")
+        return 0u8
+    }
+    if parsed.ff_only {
+        write_stderr("fatal: Not possible to fast-forward, aborting.\n")
+        return 128
+    }
+
+    let acc_tree = head_tree.clone()
+    let i = 0u64
+    while i < resolved_oids.len() {
+        let t_oid = resolved_oids[i]
+        let t_name = resolved_names[i]
+        let t_commit = try { git_core.read_commit(git_dir, t_oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        let bases = git_core.merge_bases(git_dir, head_oid, t_oid)
+        if bases.is_empty() && !parsed.allow_unrelated {
+            write_stderr("fatal: refusing to merge unrelated histories\n")
+            return 128
+        }
+        let base_tree = try { merge_virtual_base_tree(git_dir, bases, 0u64)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        let outcome = if parsed.strategy == "ours" {
+            let ours_entries = try { git_core.flatten_tree(git_dir, head_tree)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+            git_core.MergeOutcome { worktree_tree: head_tree.clone(), entries: ours_entries, conflicts: [] }
+        } else {
+            try { git_core.merge_trees3(git_dir, base_tree, acc_tree, t_commit.tree, "HEAD", t_name, false, parsed.prefer)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        }
+        if !outcome.conflicts.is_empty() {
+            write_stderr("Simple merge did not work, trying automatic merge.\n")
+            write_stderr("ERROR: Merge conflict in ${outcome.conflicts[0]}\n")
+            write_stderr("Merge with strategy octopus failed.\n")
+            return 2u8
+        }
+        acc_tree = outcome.worktree_tree
+        i = i + 1u64
+    }
+
+    let entries = try { git_core.checkout_apply_tree(git_dir, work_tree, Option.Some(head_tree.clone()), acc_tree, true)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let _ = try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: entries })?; true } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+
+    let desc = ""
+    let di = 0u64
+    while di < resolved_names.len() {
+        if di > 0u64 { desc = "${desc}, " }
+        desc = "${desc}'${resolved_names[di]}'"
+        di = di + 1u64
+    }
+    let default_msg = "Merge branches ${desc}\n"
+    let message = match parsed.message { .Some(v) => "${v}\n", .None => default_msg }
+
+    if parsed.squash {
+        merge_write_squash_state(git_dir, head_oid, "Squashed commit of the following:\n\n${message}")
+        write_stdout("Squash commit -- not updating HEAD\n")
+        write_stderr("Automatic merge went well; stopped before committing as requested\n")
+        return 0u8
+    }
+    if parsed.no_commit {
+        merge_write_state_multi(git_dir, head_oid, resolved_oids, message)
+        write_stderr("Automatic merge went well; stopped before committing as requested\n")
+        return 0u8
+    }
+    let committed = merge_commit_multi(opts, git_dir, head_oid, resolved_oids, acc_tree, message)
+    match committed.error {
+        .Some(err) => { write_stderr("fatal: ${err}\n"); return 128 }
+        .None => {
+            if !parsed.quiet {
+                let strat_label = if parsed.strategy == "ours" { "ours" } else { "octopus" }
+                write_stdout("Merge made by the '${strat_label}' strategy.\n")
+                write_stdout(merge_diffstat(git_dir, head_tree, acc_tree))
+            }
+            return 0u8
+        }
     }
 }
 
@@ -175,7 +312,11 @@ pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     let resolved_head: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
     let head_oid = match resolved_head { .Some(v) => v, .None => { write_stderr("fatal: Non-fast-forward commit does not make sense into an empty head\n"); return 128 } }
     if parsed.abort {
-        let orig = match merge_read_state(git_dir, "ORIG_HEAD") { .Some(v) => v, .None => { write_stderr("fatal: There is no merge to abort (MERGE_HEAD missing).\n"); return 128 } }
+        if merge_read_state(git_dir, "MERGE_HEAD") is .None {
+            write_stderr("fatal: There is no merge to abort (MERGE_HEAD missing).\n")
+            return 128
+        }
+        let orig = match merge_read_state(git_dir, "ORIG_HEAD") { .Some(v) => v, .None => head_oid.clone() }
         let tree = match git_core.peel_to_tree_oid(git_dir, orig) { .Some(v) => v, .None => { write_stderr("fatal: Could not parse object '${orig}'\n"); return 128 } }
         let entries = try { git_core.checkout_apply_tree(git_dir, work_tree, Option.None, tree, true)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
         let _ = try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: entries })?; true } catch { git_core.GitError.Message(_) => false }
@@ -184,29 +325,29 @@ pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         return 0u8
     }
     if parsed.continue_run {
-        let theirs = match merge_read_state(git_dir, "MERGE_HEAD") { .Some(v) => v, .None => { write_stderr("fatal: There is no merge in progress (MERGE_HEAD missing).\n"); return 128 } }
+        let extra_parents = merge_read_heads(git_dir)
+        if extra_parents.is_empty() {
+            write_stderr("fatal: There is no merge in progress (MERGE_HEAD missing).\n")
+            return 128
+        }
         let idx = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
         let stage0: Vec<git_core.IndexEntry> = []
-        for entry in idx.entries.clone() { if git_core.entry_stage(entry) == 0u8 { stage0.push(entry.clone()) } else { write_stderr("fatal: Exiting because of unfinished merge.\n"); return 128 } }
+        for entry in idx.entries { if git_core.entry_stage(entry) == 0u8 { stage0.push(entry.clone()) } else { write_stderr("fatal: Exiting because of unfinished merge.\n"); return 128 } }
         let tree = try { git_core.write_root_tree(git_dir, stage0)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
-        let msg = match merge_read_state(git_dir, "MERGE_MSG") { .Some(v) => v, .None => "" }
-        let committed = merge_commit_it(opts, git_dir, work_tree, head_oid, Option.Some(theirs), tree, msg)
+        let msg = match merge_read_state(git_dir, "MERGE_MSG") { .Some(v) => "${v}\n", .None => "Merge commit\n" }
+        let committed = merge_commit_multi(opts, git_dir, head_oid, extra_parents, tree, msg)
         match committed.error { .Some(err) => { write_stderr("fatal: ${err}\n"); return 128 }, .None => return 0u8 }
     }
     if parsed.targets.len() == 0u64 {
         write_stderr("fatal: No commit specified and merge.defaultToUpstream not set.\n")
         return 128
     }
-    if parsed.targets.len() > 1u64 {
-        write_stderr("fatal: octopus merges are not supported\n")
-        return 129
-    }
     if merge_read_state(git_dir, "MERGE_HEAD") is .Some(_) {
         write_stderr("fatal: You have not concluded your merge (MERGE_HEAD exists).\nPlease, commit your changes before you merge.\n")
         return 128
     }
     let idx = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
-    for entry in idx.entries.clone() {
+    for entry in idx.entries {
         if git_core.entry_stage(entry) != 0u8 { write_stderr("error: Merging is not possible because you have unmerged files.\n"); return 128 }
     }
     let status = try { git_core.compute_status(git_dir, work_tree, git_core.StatusOptions { untracked_mode: 0u8, show_ignored: false, pathspec: [] })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
@@ -214,20 +355,26 @@ pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         write_stderr("error: Your local changes to the following files would be overwritten by merge:\n\t${status.entries[0].path}\nPlease commit your changes or stash them before you merge.\nAborting\n")
         return 2u8
     }
-    let target_raw = parsed.targets[0].clone()
+    let head_commit = try { git_core.read_commit(git_dir, head_oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    if parsed.targets.len() > 1u64 {
+        return merge_octopus_run(opts, parsed, git_dir, work_tree, head_oid, head_commit.tree)
+    }
+
+    let target_raw = parsed.targets[0]
     let target_oid = match git_core.parse_revision(git_dir, target_raw) { .Some(v) => v, .None => { write_stderr("merge: ${target_raw} - not something we can merge\n"); return 1 } }
     let theirs_oid = match git_core.peel_to_commit(git_dir, target_oid) { .Some(v) => v, .None => { write_stderr("merge: ${target_raw} - not something we can merge\n"); return 1 } }
-    let head_commit = try { git_core.read_commit(git_dir, head_oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     let theirs_commit = try { git_core.read_commit(git_dir, theirs_oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
-    if theirs_oid == head_oid { write_stdout("Already up to date.\n"); return 0u8 }
+    if theirs_oid == head_oid || git_core.is_ancestor(git_dir, theirs_oid, head_oid) {
+        write_stdout("Already up to date.\n")
+        return 0u8
+    }
     let bases = git_core.merge_bases(git_dir, head_oid, theirs_oid)
-    if bases.is_empty() {
+    if bases.is_empty() && !parsed.allow_unrelated {
         write_stderr("fatal: refusing to merge unrelated histories\n")
         return 128
     }
-    let base_oid = bases[0].clone()
-    let ff = base_oid == head_oid
-    let local_branch: Option<str> = try { git_core.resolve_ref(git_dir, "refs/heads/${target_raw}".clone())? } catch { git_core.GitError.Message(_) => Option.None }
+    let ff = bases.len() == 1u64 && bases[0] == head_oid
+    let local_branch: Option<str> = try { git_core.resolve_ref(git_dir, "refs/heads/${target_raw}")? } catch { git_core.GitError.Message(_) => Option.None }
     let label = target_raw.clone()
     let desc = match local_branch { .Some(_) => "branch '${target_raw}'", .None => "commit '${target_raw}'" }
     if ff && !parsed.no_ff && !parsed.squash {
@@ -244,21 +391,20 @@ pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         write_stderr("fatal: Not possible to fast-forward, aborting.\n")
         return 128
     }
-    let base_commit = try { git_core.read_commit(git_dir, base_oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let base_tree = try { merge_virtual_base_tree(git_dir, bases, 0u64)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     let outcome = if parsed.strategy == "ours" {
         let ours_entries = try { git_core.flatten_tree(git_dir, head_commit.tree)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
         git_core.MergeOutcome { worktree_tree: head_commit.tree.clone(), entries: ours_entries, conflicts: [] }
     } else {
-        try { git_core.merge_trees3(git_dir, base_commit.tree, head_commit.tree, theirs_commit.tree, "HEAD", label, false, parsed.prefer)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        try { git_core.merge_trees3(git_dir, base_tree, head_commit.tree, theirs_commit.tree, "HEAD", label, false, parsed.prefer)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     }
     let entries = try { git_core.checkout_apply_tree(git_dir, work_tree, Option.Some(head_commit.tree.clone()), outcome.worktree_tree, true)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
-    // Keep checkout stat data for stage-0 entries while preserving unmerged stages.
     let final_entries: Vec<git_core.IndexEntry> = []
     if outcome.conflicts.len() == 0u64 {
-        for checked in entries.clone() { final_entries.push(checked.clone()) }
+        for checked in entries { final_entries.push(checked.clone()) }
     } else {
         let checked_scan = 0u64
-        for entry in outcome.entries.clone() {
+        for entry in outcome.entries {
             if git_core.entry_stage(entry) == 0u8 {
                 while checked_scan < entries.len() && entries[checked_scan].name < entry.name {
                     checked_scan = checked_scan + 1u64
@@ -274,18 +420,34 @@ pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     let _ = try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: final_entries })?; true } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     let default_msg = "Merge ${desc}\n"
     let message = match parsed.message { .Some(v) => "${v}\n", .None => default_msg }
-    merge_write_state(git_dir, head_oid, theirs_oid, message)
+
+    if parsed.squash {
+        let squash_msg = match parsed.message {
+            .Some(v) => "${v}\n",
+            .None => "Squashed commit of the following:\n\ncommit ${theirs_oid}\n\n    ${git_core.commit_summary(theirs_commit.message)}\n",
+        }
+        merge_write_squash_state(git_dir, head_oid, squash_msg)
+        if outcome.conflicts.len() > 0u64 {
+            write_stdout("Auto-merging ${outcome.conflicts[0]}\nCONFLICT (content): Merge conflict in ${outcome.conflicts[0]}\n")
+            write_stderr("Automatic merge failed; fix conflicts and then commit the result.\n")
+            return 1u8
+        }
+        write_stdout("Squash commit -- not updating HEAD\n")
+        write_stderr("Automatic merge went well; stopped before committing as requested\n")
+        return 0u8
+    }
+
+    merge_write_state_multi(git_dir, head_oid, [theirs_oid.clone()], message)
     if outcome.conflicts.len() > 0u64 {
         write_stdout("Auto-merging ${outcome.conflicts[0]}\nCONFLICT (content): Merge conflict in ${outcome.conflicts[0]}\n")
         write_stderr("Automatic merge failed; fix conflicts and then commit the result.\n")
         return 1u8
     }
-    if parsed.no_commit || parsed.squash {
-        if parsed.squash { write_stdout("Squash commit -- not updating HEAD\n") }
+    if parsed.no_commit {
         write_stderr("Automatic merge went well; stopped before committing as requested\n")
         return 0u8
     }
-    let committed = merge_commit_it(opts, git_dir, work_tree, head_oid, Option.Some(theirs_oid.clone()), outcome.worktree_tree, message)
+    let committed = merge_commit_multi(opts, git_dir, head_oid, [theirs_oid.clone()], outcome.worktree_tree, message)
     match committed.error {
         .Some(err) => { write_stderr("fatal: ${err}\n"); return 128 }
         .None => {

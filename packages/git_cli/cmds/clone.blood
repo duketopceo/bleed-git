@@ -28,7 +28,8 @@ fn clone_copy_dir(src: str, dst: str) -> () needs { std.sys.Fs } fails { git_cor
 }
 
 fn clone_resolve_source(cwd: str, raw: str) -> Option<git_core.Repo> needs { std.sys.Fs } {
-    let resolved = std.path.normalize(if std.path.is_abs(raw) { raw.clone() } else { std.path.join(cwd, raw) })
+    let cleaned = if raw.starts_with("file://") { raw[7..raw.len()].clone() } else { raw.clone() }
+    let resolved = std.path.normalize(if std.path.is_abs(cleaned) { cleaned.clone() } else { std.path.join(cwd, cleaned) })
     let head_path = std.path.join(resolved, "HEAD")
     let objects_path = std.path.join(resolved, "objects")
     let looks_bare = clone_exists(head_path) && clone_exists(objects_path)
@@ -197,6 +198,23 @@ fn run_clone_with(opts: GlobalOptions, checkout: (str, str, str) -> CloneCheckou
     if branch is .Some(_) {
         let head_line = "ref: refs/heads/${head_branch}\n"
         let _ = try { std.sys.Fs.write(std.path.join(dest_git, "HEAD"), std.bytes.of_str(head_line))?; true } catch { std.sys.IoError { .. } => false }
+    }
+    let origin_url = if positional[0].starts_with("file://") {
+        positional[0].clone()
+    } else {
+        std.path.normalize(if std.path.is_abs(positional[0]) { positional[0].clone() } else { std.path.join(opts.cwd, positional[0]) })
+    }
+    try { clone_write_remote_config(dest_git, origin_url, head_branch, filter_arg)? } catch { err => { report_error(err); return 128 } }
+    if !bare {
+        let src_refs = try { git_core.list_refs(source_git)? } catch { git_core.GitError.Message(_) => [] }
+        let dest_repo_r = git_core.Repo { git_dir: dest_git.clone(), work_tree: Option.Some(dest_abs.clone()), is_bare: false }
+        let ident_r = committer_ident(opts, Option.Some(dest_repo_r))
+        for sr in src_refs {
+            if sr.name.starts_with("refs/heads/") {
+                let bshort = sr.name[11..sr.name.len()]
+                let _ = try { fetch_update_tracking_ref(dest_git, "refs/remotes/origin/${bshort}", sr.oid, ident_r, "clone: from ${origin_url}")? } catch { _ => false }
+            }
+        }
     }
     if !bare {
         let head_oid: Option<str> = try { git_core.resolve_ref(dest_git, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }

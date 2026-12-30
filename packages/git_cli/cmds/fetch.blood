@@ -369,19 +369,25 @@ pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw
     }
     if write_fetch_head {
         let fetch_head_text = ""
-        let lines: Vec<str> = []
-        for item in branch_reflist.clone() {
+        let merge_lines: Vec<str> = []
+        let other_lines: Vec<str> = []
+        for item in branch_reflist {
             let short = item.name[11..item.name.len()].clone()
             let is_merge = match merge_ref {
                 .Some(merge) => merge == item.name,
-                .None => false,
+                .None => match head_target {
+                    .Some(ht) => ht == item.name,
+                    .None => false,
+                },
             }
-            let marker = if is_merge { "" } else { "not-for-merge" }
-            lines.push("${item.oid}\t${marker}\tbranch '${short}' of ${url_raw}\n")
+            if is_merge {
+                merge_lines.push("${item.oid}\t\tbranch '${short}' of ${url_raw}\n")
+            } else {
+                other_lines.push("${item.oid}\tnot-for-merge\tbranch '${short}' of ${url_raw}\n")
+            }
         }
-        for line in lines {
-            fetch_head_text.push(line)
-        }
+        for line in merge_lines { fetch_head_text.push(line) }
+        for line in other_lines { fetch_head_text.push(line) }
         let fetch_head_path = std.path.join(git_dir, "FETCH_HEAD")
         pack_fs_write_atomic(fetch_head_path, std.bytes.of_str(fetch_head_text))?
     }
@@ -411,15 +417,199 @@ fn fetch_current_branch_short(git_dir: str) -> Option<str> needs { std.sys.Fs } 
     }
 }
 
+fn fetch_copy_objects_missing(src_objects: str, dst_objects: str) -> () needs { std.sys.Fs } fails { git_core.GitError } {
+    let entries = try { std.sys.Fs.list(src_objects)? } catch { std.sys.IoError { .. } => return () }
+    for entry in entries {
+        let name = entry.name
+        if entry.kind is .Dir {
+            if name == "pack" {
+                let src_pack = std.path.join(src_objects, "pack")
+                let dst_pack = std.path.join(dst_objects, "pack")
+                let _ = try { std.sys.Fs.make_dir_all(dst_pack)?; true } catch { std.sys.IoError { .. } => false }
+                let pack_files = try { std.sys.Fs.list(src_pack)? } catch { std.sys.IoError { .. } => [] }
+                for pf in pack_files {
+                    if pf.kind is .File && (pf.name.ends_with(".pack") || pf.name.ends_with(".idx")) {
+                        let from = std.path.join(src_pack, pf.name)
+                        let to = std.path.join(dst_pack, pf.name)
+                        if !clone_exists(to) {
+                            let data = try { std.sys.Fs.read(from)? } catch { std.sys.IoError { .. } => fail .Message("could not read '${from}'") }
+                            try { std.sys.Fs.write(to, data)?; } catch { std.sys.IoError { .. } => fail .Message("could not write '${to}'") }
+                        }
+                    }
+                }
+            } else if name.len() == 2u64 && std.enc.is_lower_hex(name) {
+                let src_sub = std.path.join(src_objects, name)
+                let dst_sub = std.path.join(dst_objects, name)
+                let loose = try { std.sys.Fs.list(src_sub)? } catch { std.sys.IoError { .. } => [] }
+                for lf in loose {
+                    if lf.kind is .File {
+                        let to = std.path.join(dst_sub, lf.name)
+                        if !clone_exists(to) {
+                            let _ = try { std.sys.Fs.make_dir_all(dst_sub)?; true } catch { std.sys.IoError { .. } => false }
+                            let from = std.path.join(src_sub, lf.name)
+                            let data = try { std.sys.Fs.read(from)? } catch { std.sys.IoError { .. } => fail .Message("could not read '${from}'") }
+                            try { std.sys.Fs.write(to, data)?; } catch { std.sys.IoError { .. } => fail .Message("could not write '${to}'") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn fetch_strip_file_scheme(url: str) -> str {
+    if url.starts_with("file://") {
+        url[7..url.len()].clone()
+    } else {
+        url.clone()
+    }
+}
+
+fn fetch_match_src_ref(src_git_dir: str, refs: Vec<git_core.RefEntry>, spec: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    if spec == "HEAD" {
+        let oid: Option<str> = try { git_core.resolve_ref(src_git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+        return match oid { .Some(v) => Option.Some(("HEAD", v)), .None => Option.None }
+    }
+    for r in refs {
+        if r.name == spec { return Option.Some((r.name.clone(), r.oid.clone())) }
+    }
+    let as_head = "refs/heads/${spec}"
+    for r in refs {
+        if r.name == as_head { return Option.Some((r.name.clone(), r.oid.clone())) }
+    }
+    let as_tag = "refs/tags/${spec}"
+    for r in refs {
+        if r.name == as_tag { return Option.Some((r.name.clone(), r.oid.clone())) }
+    }
+    Option.None
+}
+
+fn fetch_local_run(
+    opts: GlobalOptions,
+    git_dir: str,
+    remote_name: str,
+    url_raw: str,
+    is_direct_url: bool,
+    refspecs: Vec<str>,
+    merge_ref: Option<str>,
+    current_branch: Option<str>,
+    no_tags: bool,
+    write_fetch_head: bool,
+    quiet: bool,
+) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let local_path = fetch_strip_file_scheme(url_raw)
+    let src_repo = match clone_resolve_source(opts.cwd, local_path) {
+        .Some(r) => r,
+        .None => {
+            write_stderr("fatal: '${url_raw}' does not appear to be a git repository\nfatal: Could not read from remote repository.\n")
+            return 128
+        }
+    }
+    let src_git_dir = src_repo.git_dir
+    try {
+        fetch_copy_objects_missing(std.path.join(src_git_dir, "objects"), std.path.join(git_dir, "objects"))?
+    } catch {
+        git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 }
+    }
+    let src_refs = try { git_core.list_refs(src_git_dir)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    let src_head_sym: Option<str> = try { git_core.read_symbolic_ref(src_git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let repo = git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.None, is_bare: false }
+    let ident = committer_ident(opts, Option.Some(repo))
+    let merge_lines: Vec<str> = []
+    let other_lines: Vec<str> = []
+
+    if !refspecs.is_empty() {
+        for raw_spec in refspecs {
+            let spec = if raw_spec.starts_with("+") { raw_spec[1..raw_spec.len()].clone() } else { raw_spec.clone() }
+            let parts = std.text.split(spec, ":")
+            let src_spec = parts[0]
+            let dst_spec = if parts.len() > 1u64 { parts[1] } else { "" }
+            let matched = match fetch_match_src_ref(src_git_dir, src_refs, src_spec) {
+                .Some(pair) => pair,
+                .None => { write_stderr("fatal: couldn't find remote ref ${src_spec}\n"); return 128 }
+            }
+            let matched_name = matched.0
+            let matched_oid = matched.1
+            if dst_spec.len() > 0u64 {
+                let dst_full = if dst_spec.starts_with("refs/") { dst_spec.clone() } else { "refs/heads/${dst_spec}" }
+                let _ = try { fetch_update_tracking_ref(git_dir, dst_full, matched_oid, ident, "fetch: ${matched_name}")? } catch { err => { report_error(err); return 128 } }
+            } else if !is_direct_url && matched_name.starts_with("refs/heads/") {
+                let short = matched_name[11..matched_name.len()]
+                let tracking = "refs/remotes/${remote_name}/${short}"
+                let _ = try { fetch_update_tracking_ref(git_dir, tracking, matched_oid, ident, "fetch: ${matched_name}")? } catch { err => { report_error(err); return 128 } }
+            } else if matched_name.starts_with("refs/tags/") {
+                let _ = try { fetch_update_tracking_ref(git_dir, matched_name, matched_oid, ident, "fetch: ${matched_name}")? } catch { err => { report_error(err); return 128 } }
+            }
+            let label = if matched_name.starts_with("refs/heads/") {
+                "branch '${matched_name[11..matched_name.len()]}' of ${url_raw}"
+            } else if matched_name.starts_with("refs/tags/") {
+                "tag '${matched_name[10..matched_name.len()]}' of ${url_raw}"
+            } else {
+                "${url_raw}"
+            }
+            merge_lines.push("${matched_oid}\t\t${label}\n")
+        }
+    } else {
+        let preferred_merge: Option<str> = match merge_ref {
+            .Some(m) => Option.Some(m.clone()),
+            .None => match current_branch {
+                .Some(cb) => Option.Some("refs/heads/${cb}"),
+                .None => src_head_sym.clone(),
+            },
+        }
+        let has_preferred = false
+        match preferred_merge {
+            .Some(pm) => {
+                for r in src_refs {
+                    if r.name == pm { has_preferred = true }
+                }
+            }
+            .None => ()
+        }
+        let effective_merge = if has_preferred { preferred_merge } else { src_head_sym.clone() }
+        for r in src_refs {
+            if r.name.starts_with("refs/heads/") {
+                let short = r.name[11..r.name.len()]
+                if !is_direct_url {
+                    let tracking = "refs/remotes/${remote_name}/${short}"
+                    let _ = try { fetch_update_tracking_ref(git_dir, tracking, r.oid, ident, "fetch: ${r.name}")? } catch { err => { report_error(err); return 128 } }
+                }
+                let is_merge = match effective_merge {
+                    .Some(em) => em == r.name,
+                    .None => false,
+                }
+                if is_merge {
+                    merge_lines.push("${r.oid}\t\tbranch '${short}' of ${url_raw}\n")
+                } else {
+                    other_lines.push("${r.oid}\tnot-for-merge\tbranch '${short}' of ${url_raw}\n")
+                }
+            } else if !no_tags && r.name.starts_with("refs/tags/") {
+                let _ = try { fetch_update_tracking_ref(git_dir, r.name, r.oid, ident, "fetch: ${r.name}")? } catch { err => { report_error(err); return 128 } }
+            }
+        }
+    }
+
+    if write_fetch_head {
+        let fetch_head_text = ""
+        for line in merge_lines { fetch_head_text.push(line) }
+        for line in other_lines { fetch_head_text.push(line) }
+        let fetch_head_path = std.path.join(git_dir, "FETCH_HEAD")
+        try { pack_fs_write_atomic(fetch_head_path, std.bytes.of_str(fetch_head_text))? } catch { err => { report_error(err); return 128 } }
+    }
+    let _ = quiet
+    0u8
+}
+
 pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
-    let args = opts.command_args.clone()
+    let args = opts.command_args
     let quiet = false
+    let no_tags = false
     let write_fetch_head = true
     let filter_arg = ""
     let positional: Vec<str> = []
     let i = 0u64
     while i < args.len() {
-        let arg = args[i].clone()
+        let arg = args[i]
         if arg == "-q" || arg == "--quiet" { quiet = true }
         else if arg == "--no-write-fetch-head" { write_fetch_head = false }
         else if arg.starts_with("--filter=") { filter_arg = arg[9..arg.len()].clone() }
@@ -429,9 +619,10 @@ pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             filter_arg = args[i].clone()
         }
         else if arg == "--refetch" || arg == "--depth" { if arg == "--depth" { i = i + 1u64 } }
-        else if arg == "--no-tags" || arg == "--prune" || arg == "--no-prune" || arg == "--tags" { () }
-        else if arg == "-h" || arg == "--help" { write_stderr("usage: git fetch [<options>] [<repository>]\n"); return 129 }
-        else if arg.starts_with("-") { write_stderr("fatal: 'fetch' option '$arg' is not implemented in this build\n"); return 129 }
+        else if arg == "--no-tags" { no_tags = true }
+        else if arg == "--prune" || arg == "--no-prune" || arg == "--tags" || arg == "-v" || arg == "--verbose" || arg == "--progress" || arg == "--no-progress" { () }
+        else if arg == "-h" || arg == "--help" { write_stderr("usage: git fetch [<options>] [<repository> [<refspec>...]]\n"); return 129 }
+        else if arg.starts_with("-") { write_stderr("fatal: 'fetch' option '${arg}' is not implemented in this build\n"); return 129 }
         else { positional.push(arg.clone()) }
         i = i + 1u64
     }
@@ -443,15 +634,23 @@ pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     let current_branch = fetch_current_branch_short(git_dir)
     let mut_remote = ""
     let mut_url = ""
+    let is_direct_url = false
     let remote_raw = if positional.len() > 0u64 { positional[0].clone() } else { "" }
+    let refspecs: Vec<str> = []
+    let ri = 1u64
+    while ri < positional.len() {
+        refspecs.push(positional[ri].clone())
+        ri = ri + 1u64
+    }
     if remote_raw.contains("://") {
         mut_remote = "origin"
         mut_url = remote_raw.clone()
+        is_direct_url = true
     } else {
         let remote_name = if remote_raw.len() > 0u64 {
             remote_raw.clone()
         } else {
-            let configured: Option<str> = match current_branch.clone() {
+            let configured: Option<str> = match current_branch {
                 .Some(branch) => git_core.config_get(cfg, "branch.${branch}.remote"),
                 .None => Option.None,
             }
@@ -464,21 +663,30 @@ pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         match git_core.config_get(cfg, "remote.${remote_name}.url") {
             .Some(url) => mut_url = url.clone(),
             .None => {
-                write_stderr("fatal: '${remote_name}' does not appear to be a git repository\nfatal: Could not read from remote repository.\n")
-                return 128
+                if remote_raw.len() > 0u64 && clone_resolve_source(opts.cwd, remote_raw) is .Some(_) {
+                    mut_url = remote_raw.clone()
+                    is_direct_url = true
+                } else {
+                    write_stderr("fatal: '${remote_name}' does not appear to be a git repository\nfatal: Could not read from remote repository.\n")
+                    return 128
+                }
             }
         }
     }
     let remote_name = mut_remote
     let url_raw = mut_url
+    let merge_ref: Option<str> = match current_branch {
+        .Some(branch) => git_core.config_get(cfg, "branch.${branch}.merge"),
+        .None => Option.None,
+    }
     let is_http = url_raw.starts_with("http://") || url_raw.starts_with("https://")
+    let is_file_or_local = url_raw.starts_with("file://") || (!url_raw.contains("://"))
+    if is_file_or_local {
+        return fetch_local_run(opts, git_dir, remote_name, url_raw, is_direct_url, refspecs, merge_ref, current_branch, no_tags, write_fetch_head, quiet)
+    }
     if !is_git_url(url_raw) && !is_http {
         write_stderr("fatal: unsupported transport for '${url_raw}'\n")
         return 128
-    }
-    let merge_ref: Option<str> = match current_branch.clone() {
-        .Some(branch) => git_core.config_get(cfg, "branch.${branch}.merge"),
-        .None => Option.None,
     }
     let mut_io_opt: Option<PktIo> = Option.None
     let connect_error = ""

@@ -15,6 +15,26 @@ fn pull_nested(opts: GlobalOptions, command: str, args: Vec<str>) -> GlobalOptio
     }
 }
 
+fn pull_fetch_head_targets(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let raw = try { std.sys.Fs.read_text(std.path.join(git_dir, "FETCH_HEAD"))? } catch {
+        std.sys.IoError { .. } => return out
+        std.Malformed { .. } => return out
+    }
+    for line in std.text.lines(raw) {
+        if line.trim().len() == 0u64 { continue }
+        let cols = std.text.split(line, "\t")
+        if cols.len() >= 2u64 {
+            let oid = cols[0].trim()
+            let marker = cols[1].trim()
+            if marker != "not-for-merge" && git_core.is_hex_oid(oid) {
+                out.push(oid.clone())
+            }
+        }
+    }
+    out
+}
+
 pub fn run_pull(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
     let fetch_args: Vec<str> = []
     let rebase = false
@@ -22,36 +42,45 @@ pub fn run_pull(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     let no_ff = false
     let squash = false
     let no_commit = false
+    let quiet = false
+    let allow_unrelated = false
     let positional: Vec<str> = []
     let i = 0u64
     while i < opts.command_args.len() {
-        let arg = opts.command_args[i].clone()
+        let arg = opts.command_args[i]
         if arg == "--rebase" || arg == "--rebase=true" { rebase = true
         } else if arg == "--rebase=false" || arg == "--no-rebase" { rebase = false
         } else if arg == "--ff-only" { ff_only = true
         } else if arg == "--no-ff" { no_ff = true
-        } else if arg == "--ff" { () 
+        } else if arg == "--ff" { ()
         } else if arg == "--squash" { squash = true
         } else if arg == "--no-commit" { no_commit = true
-        } else if arg == "-q" || arg == "--quiet" { fetch_args.push("-q") }
-        else if arg == "-v" || arg == "--verbose" || arg == "--no-stat" || arg == "--stat" || arg == "--progress" || arg == "--no-progress" || arg == "--no-edit" || arg == "--allow-unrelated-histories" || arg == "--autostash" || arg == "--no-autostash" { () }
-        else if arg == "-h" || arg == "--help" {
+        } else if arg == "--allow-unrelated-histories" { allow_unrelated = true
+        } else if arg == "-q" || arg == "--quiet" { quiet = true; fetch_args.push("-q") }
+        else if arg == "-v" || arg == "--verbose" || arg == "--no-stat" || arg == "--stat" || arg == "--progress" || arg == "--no-progress" || arg == "--no-edit" || arg == "--autostash" || arg == "--no-autostash" || arg == "--no-tags" || arg == "--tags" {
+            if arg == "--no-tags" || arg == "--tags" { fetch_args.push(arg.clone()) }
+        } else if arg == "-h" || arg == "--help" {
             write_stdout("usage: git pull [<options>] [<repository> [<refspec>...]]\n")
             return 0
         } else if arg.starts_with("-") {
-            write_stderr("error: unknown option `$arg'\n")
+            write_stderr("error: unknown option `${arg}'\n")
             return 129
         } else { positional.push(arg.clone()) }
         i = i + 1u64
     }
-    for arg in positional.clone() { fetch_args.push(arg.clone()) }
+    for arg in positional { fetch_args.push(arg.clone()) }
     let rc = run_fetch(pull_nested(opts, "fetch", fetch_args))
     if rc != 0u8 { return rc }
     let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
-    let target_oid = match git_core.resolve_revision(repo.git_dir, "FETCH_HEAD") { .Some(v) => v, .None => "" }
+    let targets = pull_fetch_head_targets(repo.git_dir)
+    if targets.is_empty() {
+        write_stderr("There is no tracking information for the current branch.\nPlease specify which branch you want to merge with.\n")
+        return 1
+    }
     if rebase {
         let args: Vec<str> = []
-        if target_oid.len() > 0u64 { args.push(target_oid.clone()) }
+        if quiet { args.push("-q") }
+        args.push(targets[0].clone())
         return run_rebase(pull_nested(opts, "rebase", args))
     }
     let margs: Vec<str> = []
@@ -59,6 +88,8 @@ pub fn run_pull(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if no_ff { margs.push("--no-ff") }
     if squash { margs.push("--squash") }
     if no_commit { margs.push("--no-commit") }
-    if target_oid.len() > 0u64 { margs.push(target_oid.clone()) }
+    if allow_unrelated { margs.push("--allow-unrelated-histories") }
+    if quiet { margs.push("-q") }
+    for t in targets { margs.push(t.clone()) }
     run_merge(pull_nested(opts, "merge", margs))
 }

@@ -156,10 +156,11 @@ pub fn run_replay_history(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys
     let head_oid = newbase.clone()
     let inverse = revert.len() > 0u64
     for picked in commits.clone() {
-        let outcome = replay_apply_one(opts, git_dir, work_tree, head_oid, picked, inverse, false, false)
-        if !outcome.conflicts.is_empty() { return 1u8 }
-        if outcome.oid.len() == 0u64 { return 128u8 }
-        head_oid = outcome.oid.clone()
+        let res = replay_apply_one(opts, git_dir, work_tree, head_oid, picked, inverse, false, false, false, Option.None)
+        if res.exit_code != 0u8 { return res.exit_code }
+        if !res.outcome.conflicts.is_empty() { return 1u8 }
+        if res.outcome.oid.len() == 0u64 { return 128u8 }
+        head_oid = res.outcome.oid.clone()
     }
     if action == "print" {
         fin_restore(opts, git_dir, work_tree, old_head, target_ref, old_target)

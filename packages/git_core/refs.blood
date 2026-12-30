@@ -86,7 +86,7 @@ priv fn symbolic_chain_contains(git_dir: str, start: str, wanted: str) -> bool n
 }
 
 pub fn read_ref_value(git_dir: str, name: str) -> Option<RefValue> needs { std.sys.Fs } fails { GitError } {
-    if repo_ref_storage(git_dir) == "reftable" {
+    if name != "FETCH_HEAD" && repo_ref_storage(git_dir) == "reftable" {
         match reftable_lookup(git_dir, name)? {
             .Some(rec) => {
                 if rec.kind == "symbolic" {
@@ -116,6 +116,18 @@ pub fn read_ref_value(git_dir: str, name: str) -> Option<RefValue> needs { std.s
         }
         if is_hex_oid(value) {
             return .Some(RefValue.Direct(value.clone()))
+        }
+        if name == "FETCH_HEAD" {
+            let fl = std.text.lines(text)
+            if fl.len() > 0u64 {
+                let parts = std.text.split(fl[0], "\t")
+                if parts.len() > 0u64 {
+                    let head_tok = parts[0].trim()
+                    if is_hex_oid(head_tok) {
+                        return .Some(RefValue.Direct(head_tok.clone()))
+                    }
+                }
+            }
         }
         fail .Message("invalid ref content for '${name}'")
     }
