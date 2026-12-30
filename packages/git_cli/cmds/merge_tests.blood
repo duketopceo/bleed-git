@@ -439,3 +439,32 @@ test "merge-recursive low-level writes index stages without moving HEAD" {
         assert std.sys.Stdio.Capture.stdout_text()?.contains(" 1\tf.txt\n")
     }
 }
+
+test "merge diffstat counts newline-only changes like stock" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_env()
+        merge_test_clear()
+        assert run_in(merge_test_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        std.sys.Fs.write("/repo/f.txt", b"a")?
+        std.sys.Fs.write("/repo/g.txt", b"x\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "add", "f.txt", "g.txt"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "base"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "side"]), "/work") == 0
+        std.sys.Fs.write("/repo/f.txt", b"a\nb\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qam", "side"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        std.sys.Fs.write("/repo/g.txt", b"y\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qam", "main"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "merge", "--no-edit", "side"]), "/work") == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains(" f.txt | 3 ++-\n")
+        assert out.contains(" 1 file changed, 2 insertions(+), 1 deletion(-)\n")
+    }
+}

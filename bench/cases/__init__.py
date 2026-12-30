@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from typing import Dict
 
-from bench.cases import core, maintenance, objects, packs, porcelain, refs, transport
+from bench.cases import core, maintenance, objects, packs, porcelain, refs, transport, workflows
 from bench.fixtures import CaseSpec, Context
 
-_MODULES = (core, objects, porcelain, packs, maintenance, transport, refs)
+_MODULES = (core, objects, porcelain, packs, maintenance, transport, refs, workflows)
 
 CASES: Dict[str, CaseSpec] = {}
 for _module in _MODULES:

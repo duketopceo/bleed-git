@@ -48,7 +48,18 @@ pub fn diff_numstat(entries: Vec<DiffEntry>, git_dir: str, zero: bool) -> str ne
     for entry in entries.clone() {
         let old_split = if entry.status == "A" { SplitText { lines: [], final_newline: false } } else { diff_blob_lines(git_dir, entry.old_oid) }
         let new_split = if entry.status == "D" { SplitText { lines: [], final_newline: false } } else { diff_blob_lines(git_dir, entry.new_oid) }
-        let ops = myers_diff(old_split.lines, new_split.lines)
+        let old_lines = old_split.lines.clone()
+        let new_lines = new_split.lines.clone()
+        let missing = "\\ No newline at end of file"
+        if !old_split.final_newline && old_lines.len() > 0u64 {
+            let last = old_lines.len() - 1u64
+            old_lines[last] = "${old_lines[last]}${missing}"
+        }
+        if !new_split.final_newline && new_lines.len() > 0u64 {
+            let last = new_lines.len() - 1u64
+            new_lines[last] = "${new_lines[last]}${missing}"
+        }
+        let ops = myers_diff(old_lines, new_lines)
         let adds = 0u64
         let dels = 0u64
         for op in ops.clone() {
@@ -81,7 +92,18 @@ pub fn diff_stat(entries: Vec<DiffEntry>, git_dir: str) -> str needs { std.sys.F
     for entry in entries.clone() {
         let old_split = if entry.status == "A" { SplitText { lines: [], final_newline: false } } else { diff_blob_lines(git_dir, entry.old_oid) }
         let new_split = if entry.status == "D" { SplitText { lines: [], final_newline: false } } else { diff_blob_lines(git_dir, entry.new_oid) }
-        let ops = myers_diff(old_split.lines, new_split.lines)
+        let old_lines = old_split.lines.clone()
+        let new_lines = new_split.lines.clone()
+        let missing = "\\ No newline at end of file"
+        if !old_split.final_newline && old_lines.len() > 0u64 {
+            let last = old_lines.len() - 1u64
+            old_lines[last] = "${old_lines[last]}${missing}"
+        }
+        if !new_split.final_newline && new_lines.len() > 0u64 {
+            let last = new_lines.len() - 1u64
+            new_lines[last] = "${new_lines[last]}${missing}"
+        }
+        let ops = myers_diff(old_lines, new_lines)
         let adds = 0u64
         let dels = 0u64
         for op in ops.clone() {
