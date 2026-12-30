@@ -76,3 +76,20 @@ test "grep and blame search tracked content and attribute origins" {
         ie_clear()
     }
 }
+
+test "archive writes tar and zip outputs" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        ie_setup()?
+        assert run_in(ie_args(["-C", "/repo", "archive", "--output=/repo/out.tar", "HEAD"]), "/work") == 0
+        let tar = std.sys.Fs.read("/repo/out.tar")?
+        assert tar.len() == 10240u64
+        assert tar[0] == 112u8
+        ie_clear()
+        assert run_in(ie_args(["-C", "/repo", "archive", "--format=zip", "--output=/repo/out.zip", "HEAD"]), "/work") == 0
+        let zip = std.sys.Fs.read("/repo/out.zip")?
+        assert zip.len() > 100u64
+        assert zip[0] == 80u8
+        assert zip[1] == 75u8
+        ie_clear()
+    }
+}
