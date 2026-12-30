@@ -2,6 +2,6 @@ Package {
     name: "git_cli"
     version: "0.1.0"
     entry: "git_cli.main"
-    caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random]
+    caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler]
     deps: [Dep { name: "git_core", caps: [.Fs] }]
 }

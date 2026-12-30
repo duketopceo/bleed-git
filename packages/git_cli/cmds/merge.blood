@@ -91,11 +91,28 @@ fn merge_remove_state(git_dir: str) needs { std.sys.Fs } {
     }
 }
 
+fn merge_write_file(path: str, text: str) -> () needs { std.sys.Fs } {
+    let ok = try {
+        let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path.clone()), .ReadWriteCreateTrunc)?
+        let wrote = try {
+            std.sys.Fs.write_all(fd, std.bytes.of_str(text.clone()))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        std.sys.Fs.close_quiet(move fd)
+        wrote
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let _ = ok
+}
+
 fn merge_write_state(git_dir: str, head_oid: str, theirs: str, message: str) needs { std.sys.Fs } {
-    let _ = try { std.sys.Fs.write(std.path.join(git_dir, "MERGE_HEAD"), std.bytes.of_str("${theirs}\n"))?; true } catch { std.sys.IoError { .. } => false }
-    let _ = try { std.sys.Fs.write(std.path.join(git_dir, "MERGE_MSG"), std.bytes.of_str(message))?; true } catch { std.sys.IoError { .. } => false }
-    let _ = try { std.sys.Fs.write(std.path.join(git_dir, "MERGE_MODE"), std.bytes.of_str(""))?; true } catch { std.sys.IoError { .. } => false }
-    let _ = try { std.sys.Fs.write(std.path.join(git_dir, "ORIG_HEAD"), std.bytes.of_str("${head_oid}\n"))?; true } catch { std.sys.IoError { .. } => false }
+    merge_write_file(std.path.join(git_dir, "MERGE_HEAD"), "${theirs}\n")
+    merge_write_file(std.path.join(git_dir, "MERGE_MSG"), message.clone())
+    merge_write_file(std.path.join(git_dir, "MERGE_MODE"), "")
+    merge_write_file(std.path.join(git_dir, "ORIG_HEAD"), "${head_oid}\n")
 }
 
 fn merge_diffstat(git_dir: str, old_tree: str, new_tree: str) -> str needs { std.sys.Fs } {

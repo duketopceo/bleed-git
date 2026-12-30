@@ -5,6 +5,23 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env,
     run_in(args, cwd)
 }
 
+pub fn run_parallel(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Threads } {
+    let cwd = std.path.resolve(".") ?? "."
+    let parsed = try { parse_global(args, cwd)? } catch { err => {
+        report_error(err)
+        return exit_code(err)
+    } }
+    if !parsed.is_help_requested && !parsed.is_version_requested {
+        if parsed.command == Option.Some("grep") {
+            let fast = grep_try_parallel(parsed.clone())
+            if fast != Option.None {
+                return match fast { .Some(code) => code, .None => 1u8 }
+            }
+        }
+    }
+    dispatch(parsed)
+}
+
 pub fn run_in(args: Vec<str>, initial_cwd: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
     let parsed = try { parse_global(args, initial_cwd)? } catch { err => {
         report_error(err)

@@ -70,35 +70,77 @@ fn blame_parse(args: Vec<str>) -> BlameOptions fails { CliError } {
 
 fn blame_tree_blob(git_dir: str, tree_oid: str, path: str) -> Option<str> needs { std.sys.Fs } {
     let parts = path.split("/")
-    let mut_tree = tree_oid.clone()
+    let current = tree_oid.clone()
     let idx = 0u64
     while idx < parts.len() {
-        let entries: Option<Vec<git_core.TreeEntry>> = try { Option.Some(git_core.read_tree(git_dir, mut_tree.clone())?) } catch { _ => Option.None }
-        let entries2 = match entries { .Some(v) => v, .None => return Option.None }
-        let next = ""
+        let comp = parts[idx].clone()
+        let obj: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, current.clone())?) } catch { _ => Option.None }
+        let data = match obj { .Some(v) => if v.kind == "tree" { v.data } else { return Option.None }, .None => return Option.None }
+        let len = data.len()
+        let i = 0u64
         let found = false
-        for e in entries2 {
-            if e.name == parts[idx] {
-                found = true
-                next = e.oid.clone()
-                if idx + 1u64 < parts.len() && !git_core.mode_is_tree(e.mode) { return Option.None }
-                if idx + 1u64 == parts.len() && git_core.mode_is_tree(e.mode) { return Option.None }
-                break
+        let next_oid = ""
+        let next_mode = 0u32
+        while i < len {
+            let mode = 0u32
+            let mode_start = i
+            let valid = true
+            while i < len && data[i] != 32u8 {
+                let b = data[i]
+                if b < 48u8 || b > 55u8 { valid = false; break }
+                mode = mode * 8u32 + (b - 48u8).to_u32()
+                i = i + 1u64
+            }
+            if !valid || i >= len || i == mode_start { return Option.None }
+            i = i + 1u64
+            let name_start = i
+            while i < len && data[i] != 0u8 { i = i + 1u64 }
+            if i >= len || i == name_start { return Option.None }
+            let name_end = i
+            i = i + 1u64
+            if i + 20u64 > len { return Option.None }
+            let oid_start = i
+            i = i + 20u64
+            if name_end - name_start == comp.len() {
+                let same = true
+                let k = 0u64
+                while k < comp.len() {
+                    if data[name_start + k] != comp.byte(k) { same = false; break }
+                    k = k + 1u64
+                }
+                if same {
+                    found = true
+                    next_mode = mode
+                    next_oid = std.enc.hex_str(data[oid_start..oid_start + 20u64])
+                    break
+                }
             }
         }
         if !found { return Option.None }
-        mut_tree = next.clone()
+        if idx + 1u64 < parts.len() {
+            if !git_core.mode_is_tree(next_mode) { return Option.None }
+        } else {
+            if git_core.mode_is_tree(next_mode) { return Option.None }
+            return Option.Some(next_oid.clone())
+        }
+        current = next_oid.clone()
         idx = idx + 1u64
     }
-    Option.Some(mut_tree.clone())
+    Option.None
+}
+fn blame_blob_lines(git_dir: str, commit: git_core.Commit, path: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    match blame_blob_info(git_dir, commit, path) {
+        .Some(v) => Option.Some(v.1),
+        .None => Option.None,
+    }
 }
 
-fn blame_blob_lines(git_dir: str, commit: git_core.Commit, path: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+fn blame_blob_info(git_dir: str, commit: git_core.Commit, path: str) -> Option<(str, Vec<str>)> needs { std.sys.Fs } {
     let blob_oid = match blame_tree_blob(git_dir, commit.tree.clone(), path.clone()) { .Some(v) => v, .None => return Option.None }
-    let obj: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, blob_oid)?) } catch { _ => Option.None }
+    let obj: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, blob_oid.clone())?) } catch { _ => Option.None }
     let data = match obj { .Some(v) => v.data, .None => return Option.None }
     let sp = git_core.split_text_bytes(data)
-    Option.Some(sp.lines)
+    Option.Some((blob_oid, sp.lines))
 }
 
 fn blame_first_parent_chain(git_dir: str, tip_oid: str) -> Vec<git_core.CommitNode> needs { std.sys.Fs } {
@@ -124,11 +166,17 @@ fn blame_origins(git_dir: str, tip_oid: str, path: str) -> Vec<BlameLine> needs 
     let chain = blame_first_parent_chain(git_dir, tip_oid)
     let n = chain.len()
     let origins: Vec<BlameLine> = []
+    let last_blob = ""
     let ci = n
     while ci > 0u64 {
         ci = ci - 1u64
         let node = chain[ci].clone()
-        let new_lines = match blame_blob_lines(git_dir, node.commit.clone(), path.clone()) { .Some(v) => v, .None => continue }
+        let blob_oid = match blame_tree_blob(git_dir, node.commit.tree.clone(), path.clone()) { .Some(v) => v, .None => continue }
+        if blob_oid == last_blob && origins.len() > 0u64 { continue }
+        let obj: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, blob_oid.clone())?) } catch { _ => Option.None }
+        let data = match obj { .Some(v) => v.data, .None => continue }
+        let new_lines = git_core.split_text_bytes(data).lines
+        last_blob = blob_oid.clone()
         if origins.len() == 0u64 {
             let k = 0u64
             while k < new_lines.len() {
@@ -190,17 +238,40 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     let start = if parsed.has_range && parsed.start_line >= 1u64 { parsed.start_line } else { 1u64 }
     let any_boundary = false
     let max_author = 0u64
+    let scan_oid = ""
+    let scan_commit: Option<git_core.Commit> = Option.None
+    let scan_name = ""
+    let scan_email = ""
+    let scan_date = ""
+    let scan_boundary = false
+    let line_names: Vec<str> = []
+    let line_emails: Vec<str> = []
+    let line_dates: Vec<str> = []
+    let line_boundary: Vec<bool> = []
     let bi = start
     while bi <= end && bi <= n {
-        let bc: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(repo.git_dir.clone(), origins[bi - 1u64].oid.clone())?) } catch { _ => Option.None }
-        match bc {
-            .Some(v) => {
-                if v.parents.len() == 0u64 { any_boundary = true }
-                let ma = mm_apply(mm_entries.clone(), MailContact { name: v.author.name.clone(), email: v.author.email.clone() })
-                if ma.name.len() > max_author { max_author = ma.name.len() }
-            },
-            .None => (),
+        let oid_now = origins[bi - 1u64].oid.clone()
+        if oid_now != scan_oid {
+            scan_oid = oid_now.clone()
+            let bc: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(repo.git_dir.clone(), oid_now)?.clone()) } catch { _ => Option.None }
+            scan_commit = bc
+            match scan_commit.clone() {
+                .Some(v) => {
+                    scan_boundary = v.parents.len() == 0u64
+                    if scan_boundary { any_boundary = true }
+                    let ma = mm_apply(mm_entries.clone(), MailContact { name: v.author.name.clone(), email: v.author.email.clone() })
+                    scan_name = ma.name.clone()
+                    scan_email = ma.email.clone()
+                    scan_date = blame_date(v.author.clone())
+                    if ma.name.len() > max_author { max_author = ma.name.len() }
+                },
+                .None => (),
+            }
         }
+        line_names.push(scan_name.clone())
+        line_emails.push(scan_email.clone())
+        line_dates.push(scan_date.clone())
+        line_boundary.push(scan_boundary)
         bi = bi + 1u64
     }
     let num_width = 1u64
@@ -208,72 +279,118 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     while nw >= 10u64 { num_width = num_width + 1u64; nw = nw / 10u64 }
     let prev_oid = ""
     let prev_orig = 0u64
+    let cache_oid = ""
+    let cache_commit: Option<git_core.Commit> = Option.None
+    let cache_id = ""
+    let cache_boundary = false
+    let cache_author_name = ""
+    let cache_author_email = ""
+    let cache_date = ""
+    let cache_author_padded = ""
+    let out = std.bytes.Bytes.new()
     let fin = start
     while fin <= end && fin <= n {
         let o = origins[fin - 1u64].clone()
-        let commit: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(repo.git_dir.clone(), o.oid.clone())?) } catch { _ => Option.None }
-        let c = match commit { .Some(v) => v, .None => { write_stderr("fatal: cannot read commit ${o.oid}\n"); return 128 } }
-        let is_boundary = c.parents.len() == 0u64
+        let slot = fin - start
+        if o.oid != cache_oid {
+            cache_oid = o.oid.clone()
+            let bnd = line_boundary[slot]
+            cache_boundary = bnd
+            if parsed.porcelain {
+                let loaded: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(repo.git_dir.clone(), o.oid.clone())?) } catch { _ => Option.None }
+                cache_commit = loaded
+            } else {
+                cache_author_name = line_names[slot].clone()
+                cache_author_email = line_emails[slot].clone()
+                cache_date = line_dates[slot].clone()
+                cache_author_padded = blame_pad(line_names[slot].clone(), max_author)
+            }
+            if parsed.full_hash {
+                cache_id = if bnd { "^${o.oid[0..39]}" } else { o.oid.clone() }
+            } else if bnd {
+                cache_id = "^${git_core.abbreviate_oid(repo.git_dir.clone(), o.oid.clone(), parsed.abbrev)}"
+            } else if any_boundary {
+                cache_id = git_core.abbreviate_oid(repo.git_dir.clone(), o.oid.clone(), parsed.abbrev + 1u64)
+            } else {
+                cache_id = git_core.abbreviate_oid(repo.git_dir.clone(), o.oid.clone(), parsed.abbrev)
+            }
+        }
+        let is_boundary = cache_boundary
         if parsed.porcelain {
+            let c = match cache_commit.clone() { .Some(v) => v, .None => { write_stderr("fatal: cannot read commit ${o.oid}\n"); return 128 } }
             let is_new = fin == start || o.oid != prev_oid || o.orig_line != prev_orig + 1u64
             if is_new {
                 let glen = 1u64
                 while fin + glen <= end && fin + glen <= n && origins[fin - 1u64 + glen].oid == o.oid && origins[fin - 1u64 + glen].orig_line == o.orig_line + glen { glen = glen + 1u64 }
-                write_stdout("${o.oid} ${o.orig_line} ${fin} ${glen}\n")
+                out.push_str("${o.oid} ${o.orig_line} ${fin} ${glen}\n")
             } else {
-                write_stdout("${o.oid} ${o.orig_line} ${fin}\n")
+                out.push_str("${o.oid} ${o.orig_line} ${fin}\n")
             }
             if parsed.line_porcelain || (is_new && (fin == start || o.oid != prev_oid)) {
                 let ma = mm_apply(mm_entries.clone(), MailContact { name: c.author.name.clone(), email: c.author.email.clone() })
                 let mc = mm_apply(mm_entries.clone(), MailContact { name: c.committer.name.clone(), email: c.committer.email.clone() })
-                write_stdout("author ${ma.name}\n")
-                write_stdout("author-mail <${ma.email}>\n")
-                write_stdout("author-time ${c.author.timestamp}\n")
-                write_stdout("author-tz ${c.author.zone}\n")
-                write_stdout("committer ${mc.name}\n")
-                write_stdout("committer-mail <${mc.email}>\n")
-                write_stdout("committer-time ${c.committer.timestamp}\n")
-                write_stdout("committer-tz ${c.committer.zone}\n")
-                write_stdout("summary ${git_core.commit_subject(c.message.clone())}\n")
+                out.push_str("author ${ma.name}\n")
+                out.push_str("author-mail <${ma.email}>\n")
+                out.push_str("author-time ${c.author.timestamp}\n")
+                out.push_str("author-tz ${c.author.zone}\n")
+                out.push_str("committer ${mc.name}\n")
+                out.push_str("committer-mail <${mc.email}>\n")
+                out.push_str("committer-time ${c.committer.timestamp}\n")
+                out.push_str("committer-tz ${c.committer.zone}\n")
+                out.push_str("summary ${git_core.commit_subject(c.message.clone())}\n")
                 if c.parents.len() > 0u64 {
                     let pcommit: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(repo.git_dir.clone(), c.parents[0].clone())?) } catch { _ => Option.None }
                     match pcommit {
                         .Some(pc) => {
                             let prev_exists = match blame_tree_blob(repo.git_dir.clone(), pc.tree.clone(), path.clone()) { .Some(_) => true, .None => false }
-                            if prev_exists { write_stdout("previous ${c.parents[0]} ${path}\n") }
+                            if prev_exists { out.push_str("previous ${c.parents[0]} ${path}\n") }
                         },
                         .None => (),
                     }
                 }
-                if is_boundary { write_stdout("boundary\n") }
-                write_stdout("filename ${path}\n")
+                if is_boundary { out.push_str("boundary\n") }
+                out.push_str("filename ${path}\n")
             }
-            write_stdout("\t${o.content}\n")
+            out.push_str("\t${o.content}\n")
         } else {
-            let id = if parsed.full_hash {
-                if is_boundary { "^${o.oid[0..39]}" } else { o.oid.clone() }
-            } else if is_boundary {
-                "^${git_core.abbreviate_oid(repo.git_dir.clone(), o.oid.clone(), parsed.abbrev)}"
-            } else if any_boundary {
-                git_core.abbreviate_oid(repo.git_dir.clone(), o.oid.clone(), parsed.abbrev + 1u64)
-            } else {
-                git_core.abbreviate_oid(repo.git_dir.clone(), o.oid.clone(), parsed.abbrev)
-            }
-            let ma2 = mm_apply(mm_entries.clone(), MailContact { name: c.author.name.clone(), email: c.author.email.clone() })
-            let num = blame_num_pad(fin, num_width)
+            out.push_str(cache_id.clone())
+            let num_s = "${fin}"
+            let pad_spaces = if num_width > num_s.len() { num_width - num_s.len() } else { 0u64 }
             if parsed.suppress_author {
-                write_stdout("${id} ${num}) ${o.content}\n")
+                out.push_byte(32u8)
+                let ps = 0u64
+                while ps < pad_spaces { out.push_byte(32u8); ps = ps + 1u64 }
+                out.push_str(num_s)
+                out.push_str(") ")
             } else if parsed.show_email {
-                write_stdout("${id} (<${ma2.email}> ${blame_date(c.author.clone())} ${num}) ${o.content}\n")
+                out.push_str(" (<")
+                out.push_str(cache_author_email.clone())
+                out.push_str("> ")
+                out.push_str(cache_date.clone())
+                out.push_byte(32u8)
+                let ps = 0u64
+                while ps < pad_spaces { out.push_byte(32u8); ps = ps + 1u64 }
+                out.push_str(num_s)
+                out.push_str(") ")
             } else {
-                let padded = blame_pad(ma2.name.clone(), max_author)
-                write_stdout("${id} (${padded} ${blame_date(c.author.clone())} ${num}) ${o.content}\n")
+                out.push_str(" (")
+                out.push_str(cache_author_padded.clone())
+                out.push_byte(32u8)
+                out.push_str(cache_date.clone())
+                out.push_byte(32u8)
+                let ps = 0u64
+                while ps < pad_spaces { out.push_byte(32u8); ps = ps + 1u64 }
+                out.push_str(num_s)
+                out.push_str(") ")
             }
+            out.push_str(o.content.clone())
+            out.push_byte(10u8)
         }
         prev_oid = o.oid.clone()
         prev_orig = o.orig_line.clone()
         fin = fin + 1u64
     }
+    if out.len() > 0u64 { write_stdout(out.into_str_lossy()) }
     0
 }
 

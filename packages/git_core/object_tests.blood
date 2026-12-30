@@ -95,6 +95,27 @@ test "loose write and read round trip with abbreviation" {
     }
 }
 
+test "object prefix lookup narrows to fanout and detects ambiguity" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        let git_dir = "/repo/.git"
+        let oid = write(git_dir, "blob", b"hello\n")?
+        match resolve_object_prefix(git_dir, "ce01362") {
+            .Some(found) => assert found == oid,
+            .None => assert false,
+        }
+        std.sys.Fs.write("/repo/.git/objects/ce/013625030ba8dba906f756967f9e9ca394464b", b"x")?
+        match resolve_object_prefix(git_dir, "ce01362") {
+            .Some(_) => assert false,
+            .None => (),
+        }
+        match resolve_object_prefix(git_dir, oid) {
+            .Some(found) => assert found == oid,
+            .None => assert false,
+        }
+    }
+}
+
 test "corrupt loose object fails read with corrupt zlib message" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/repo/.git")?

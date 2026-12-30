@@ -28,7 +28,19 @@ pub fn seq_write_file(git_dir: str, name: str, text: str) needs { std.sys.Fs } {
     let target = std.path.join(git_dir, name.clone())
     let parent = std.path.parent(target.clone()) ?? git_dir
     let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
-    let _ = try { std.sys.Fs.write(target, std.bytes.of_str(text))?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try {
+        let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(target.clone()), .ReadWriteCreateTrunc)?
+        let wrote = try {
+            std.sys.Fs.write_all(fd, std.bytes.of_str(text.clone()))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        std.sys.Fs.close_quiet(move fd)
+        wrote
+    } catch {
+        std.sys.IoError { .. } => false
+    }
 }
 
 pub fn seq_read_file(git_dir: str, name: str) -> Option<str> needs { std.sys.Fs } {

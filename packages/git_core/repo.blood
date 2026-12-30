@@ -193,12 +193,40 @@ pub fn resolve_revision(git_dir: str, name: str) -> Option<str> needs { std.sys.
 }
 
 pub fn resolve_object_prefix(git_dir: str, prefix: str) -> Option<str> needs { std.sys.Fs } {
+    if prefix.len() < 2u64 || !std.enc.is_lower_hex(prefix.clone()) {
+        let match_oid: Option<str> = .None
+        for full in list_oids(git_dir) {
+            if full.starts_with(prefix) {
+                match match_oid {
+                    .Some(existing) => if existing != full { return .None },
+                    .None => match_oid = .Some(full.clone()),
+                }
+            }
+        }
+        return match_oid
+    }
     let match_oid: Option<str> = .None
-    for full in list_oids(git_dir) {
+    let fanout = std.path.join(std.path.join(git_dir, "objects"), prefix[0..2].clone())
+    let files = try { std.sys.Fs.list(fanout)? } catch { std.sys.IoError { .. } => [] }
+    for child in files {
+        if child.hidden || !(child.kind is .File) || child.name.len() != 38u64 {
+            continue
+        }
+        let full = "${prefix[0..2]}${child.name}"
         if full.starts_with(prefix) {
             match match_oid {
                 .Some(existing) => if existing != full { return .None },
                 .None => match_oid = .Some(full.clone()),
+            }
+        }
+    }
+    if has_pack_files(git_dir) {
+        for full in packed_oids(git_dir) {
+            if full.starts_with(prefix) {
+                match match_oid {
+                    .Some(existing) => if existing != full { return .None },
+                    .None => match_oid = .Some(full.clone()),
+                }
             }
         }
     }
