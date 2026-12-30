@@ -1,5 +1,5 @@
 {
-  "captured": "2026-12-29",
+  "captured": "2026-12-30",
   "host": "Apple M1 Max",
   "gates": [
     {
@@ -7,7 +7,7 @@
       "label": "Blood build",
       "status": "pass",
       "command": "~/.blood/bin/blood build packages/git_cli/main.blood -o bin/git",
-      "outcome": "exit 0 · 3.88 MB binary (git version 2.56.1 · blood 0.0.23)"
+      "outcome": "exit 0 · 4.32 MB single binary including TLS 1.3 + X.509 (git version 2.56.1 · blood 0.0.23)"
     },
     {
       "id": "check",
@@ -21,7 +21,7 @@
       "label": "Blood test suite",
       "status": "pass",
       "command": "~/.blood/bin/blood test",
-      "outcome": "174 passed · 0 failed · 0 skipped"
+      "outcome": "182 passed · 0 failed · 0 skipped"
     },
     {
       "id": "lint",
@@ -42,7 +42,21 @@
       "label": "Safety & concurrency suite",
       "status": "pass",
       "command": "python3 -m unittest bench/test_safety.py",
-      "outcome": "10 tests · OK · stock git fsck --full --strict clean"
+      "outcome": "10 tests · OK · KTD15 TLS refusal + stock git fsck --full --strict clean"
+    },
+    {
+      "id": "o10",
+      "label": "O10 partial-command & CLI suite",
+      "status": "pass",
+      "command": "python3 -m unittest bench/test_o10.py",
+      "outcome": "12 tests · OK · merge/rebase/cherry-pick/revert/pull/install/doctor"
+    },
+    {
+      "id": "https_tls13",
+      "label": "O9 pure-Blood TLS 1.3 HTTPS",
+      "status": "pass",
+      "command": "python3 -m unittest bench/test_https.py",
+      "outcome": "7 tests · OK · P-256, P-384, RSA-2048/PSS, redirects, untrusted/wrong-host/expired rejections + live GitHub/GitLab/Codeberg"
     },
     {
       "id": "parity",
@@ -56,31 +70,31 @@
       "label": "R12 benchmark gate",
       "status": "pass",
       "command": "python3 bench/parity.py --impl blood --binary ./bin/git --compare bench/results/baseline-stock-git.json",
-      "outcome": "21 of 21 cases at or below stock median wall time and peak RSS"
+      "outcome": "21 of 21 cases at or below stock median wall time and peak RSS (0 waivers)"
     },
     {
       "id": "ci",
       "label": "Remote CI",
       "status": "pass",
-      "command": ".github/workflows/ci.yml (run 52680745326)",
-      "outcome": "PASS on macos-15 (2m35s) and ubuntu-24.04 (1m48s)"
+      "command": ".github/workflows/ci.yml (run 52739371799)",
+      "outcome": "PASS on macos-15 (2m22s) and ubuntu-24.04 (1m15s)"
     }
   ],
   "limits": [
     {
-      "label": "HTTPS",
-      "title": "HTTPS refuses by default.",
-      "body": "Blood std lacks TLS 1.3 and X.509 verification. Plain HTTP smart transport works end to end."
+      "label": "SSH",
+      "title": "SSH remotes remain unsupported.",
+      "body": "Blood 0.0.23 std.sys.Process lacks streaming child stdin/stdout pipes. Local, file://, git://, http://, and pure-Blood TLS 1.3 https:// work end to end."
     },
     {
-      "label": "TRANSPORT",
-      "title": "Protocol v2 only.",
-      "body": "git:// and smart HTTP speak v2. The daemon is IPv4 and serves sessions sequentially."
+      "label": "TLS / PROTO",
+      "title": "TLS 1.3 & Protocol v2 only.",
+      "body": "HTTPS negotiates RFC 8446 TLS 1.3 with full X.509 verification (no TLS 1.2 fallback, no skip-verify). git:// and smart HTTP/HTTPS speak protocol v2."
     },
     {
       "label": "COMMANDS",
-      "title": "Six commands are partial.",
-      "body": "Merge and replay edge cases remain deferred. Octopus merges, rename conflicts, and interactive rebase are not implemented."
+      "title": "Two commands are partial.",
+      "body": "Non-interactive rebase, octopus merge, criss-cross bases, cherry-pick/revert -m & ranges are shipped. Interactive rebase (-i) and submodule--helper remain partial."
     },
     {
       "label": "FORMATS",
@@ -89,26 +103,23 @@
     }
   ],
   "release": {
-    "target": "v0.1.0 · experimental developer preview · MIT",
+    "target": "v0.3.0 · pure-Blood TLS 1.3 HTTPS · MIT",
     "ready": [
-      "MIT license and THIRD-PARTY-NOTICES.md",
-      "O1 docs: README, install, compatibility, architecture, benchmark method, CHANGELOG, CONTRIBUTING, SECURITY",
-      "O2 single gate runner: scripts/release-check.py (all 9 local gates pass)",
-      "O3 blood lint: exit 0 with zero warnings",
-      "O4 safety & concurrency suite: 10 tests pass, stock fsck clean",
-      "O5 GitHub Actions CI passing on macos-15 and ubuntu-24.04 (run 52680745326)",
-      "O6 source packaging & SHA-256 checksums script (scripts/package-release.sh)",
-      "O7 single 22 s Transfuse-style blood explainer film, poster, and local showcase",
-      "O8 public open-source repo & v0.1.0 GitHub Release live at github.com/duketopceo/bleed-git",
-      "Fresh R12 benchmark: 21 of 21 cases pass (1.52x aggregate, 3.88 MB binary)"
+      "O9 pure-Blood RFC 8446 TLS 1.3 + X.509 v3 HTTPS transport (zero FFI, zero OpenSSL) — verified live on GitHub, GitLab, and Codeberg",
+      "O10 partial-command closure: 146 implemented, 2 partial, 4 deferred (cherry-pick/revert -m & ranges, octopus/criss-cross/squash merge, rebase --onto/--keep-base/--root, local & file:// fetch/pull)",
+      "Built-in pure-Blood bleed-git install, bleed-git doctor [--json], and curl-pipeable scripts/install.sh with SHA256SUMS verification",
+      "All 12 local release gates green via scripts/release-check.py --with-r12 (182 Blood tests, 0 lint warnings, G8c TLS 1.3 suite, 21/21 R12 pass)",
+      "GitHub Actions CI passing on macos-15 and ubuntu-24.04 (run 52739371799)",
+      "Public MIT repo & v0.3.0 GitHub Release live at github.com/duketopceo/bleed-git",
+      "22 s Transfuse-style 1080p60 launch explainer film ready for X"
     ],
     "before": [
-      "Phase 0 complete — v0.1.0 tagged and published with source, darwin-arm64 binary, and SHA256SUMS"
+      "v0.1.0, v0.2.0, and v0.3.0 tagged and published with source archive, darwin-arm64 binary, and SHA256SUMS"
     ],
     "after": [
-      "HTTPS via Blood-native TLS 1.3 and X.509 verification (O9)",
-      "Finish partial commands: six remaining surfaces (O10)",
-      "SSH transport, cross-platform CI, and packaged binaries (O11–O12)"
+      "SSH transport (once Blood std.sys.Process adds streaming child pipes)",
+      "Interactive rebase (-i) and submodule--helper completion",
+      "Linux x86_64 prebuilt release binaries alongside darwin-arm64"
     ]
   },
   "film": {

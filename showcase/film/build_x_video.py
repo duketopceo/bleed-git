@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Render the 22-second Transfuse-style funny blood explainer for Bleed-Git (1920x1080, 60fps).
+"""Render the 22-second Transfuse-style funny blood explainer for Bleed-Git v0.3.0 (1920x1080, 60fps).
 
 Big visuals, big words, big numbers, minimal small type:
   Scene 1 (0.0-3.2s):   "Git has run on C for 21 years." / "Time for fresh Blood." + giant bouncy blood-drop wipe
-  Scene 2 (3.2-7.6s):   "Drain the C. Pump in Blood." — giant IV bag -> Git tank (142 cmds, 0% C) flushing C99/malloc/libgit2 into a shaking trash bin
-  Scene 3 (7.6-12.4s):  "Faster. Lighter. Smaller." — 3 giant sloshing glass beakers (5.7x, 2.89x, 3.85x) with sweat drops on C Git + "21 / 21 BENCHMARKS WON"
-  Scene 4 (12.4-15.6s): "Even Stock Git approves." — giant 2-line `$ git fsck --strict` -> `100% PASS` + [ BLOODWORK: CLEAN ] stamp
-  Scene 5 (15.6-18.8s): ECG flatline -> "Clone GitHub over HTTPS?" -> giant [ NO. ] + "No TLS 1.3 in Blood yet."
-  Scene 6 (18.8-22.0s): Heartbeat restart + splatter -> giant pulsing Git-in-Blood droplet + Bleed-Git
+  Scene 2 (3.2-7.6s):   "Drain the C. Pump in Blood." — giant IV bag -> Git tank (146 cmds, 0% C) flushing malloc/C99/OpenSSL/libgit2 into a shaking trash bin
+  Scene 3 (7.6-12.4s):  "Faster. Lighter. Smaller." — 3 giant sloshing glass beakers (5.0x smaller incl. TLS 1.3, 2.89x faster, 3.85x less RAM) + sweat drops + "21 / 21 BENCHMARKS WON"
+  Scene 4 (12.4-15.4s): "Even Stock Git approves." — giant 2-line `$ git fsck --strict` -> `100% PASS` + [ BLOODWORK: CLEAN ] stamp + 182 tests
+  Scene 5 (15.4-19.0s): ECG flatline -> "Clone GitHub over HTTPS?" -> [ NO. ] -> DEFIBRILLATOR ZAP -> [ YES. ] PURE BLOOD TLS 1.3 + X.509 · ZERO OPENSSL
+  Scene 6 (19.0-22.0s): Heartbeat restart + splatter -> giant pulsing Git-in-Blood droplet + Bleed-Git v0.3.0 + #ThereWillBeBlood
 
 Run with:
   uv run --with skia-python --with numpy python3 showcase/film/build_x_video.py
@@ -68,7 +68,9 @@ def load_facts() -> dict[str, float]:
     s_tot = sum(c["median_ms"] for c in s_cases.values())
     b_rss_avg = sum(c["peak_rss_mib"] for c in b_cases.values()) / len(b_cases)
     s_rss_avg = sum(c["peak_rss_mib"] for c in s_cases.values()) / len(s_cases)
-    b_bin = blood["facts"]["git_binary_bytes"] / 1_000_000.0
+    live_bin = REPO_ROOT / "bin" / "git"
+    b_bin_bytes = live_bin.stat().st_size if live_bin.is_file() else blood["facts"]["git_binary_bytes"]
+    b_bin = b_bin_bytes / 1_000_000.0
     s_bin = (stock["facts"]["git_binary_bytes"] + stock["facts"]["git_exec_dir_bytes"]) / 1_000_000.0
     return {
         "blood_bin_mb": b_bin,
@@ -400,8 +402,22 @@ def draw_scene_1_hook(canvas: skia.Canvas, t: float, f: Fonts) -> None:
     draw_ecg_line(canvas, 0, W, 248.0, 88.0, t, C_CRIMSON, alpha=0.16, stroke=5.0)
 
     # Full-opacity Frame 0 lockup so X's auto-thumbnail is an instant scroll-stopper!
-    draw_text(canvas, "Git has run on C for 21 years.", W * 0.5, 570.0, f.make("black", 104), C_INK, align="center")
-    draw_text(canvas, "Time for fresh Blood.", W * 0.5, 718.0, f.make("black", 118), C_CRIMSON, align="center")
+    draw_text(canvas, "Git has run on C for 21 years.", W * 0.5, 560.0, f.make("black", 104), C_INK, align="center")
+    draw_text(canvas, "Time for fresh Blood.", W * 0.5, 706.0, f.make("black", 118), C_CRIMSON, align="center")
+    pill_alpha = clamp(1.0 - max(0.0, t - 1.35) / 0.25)
+    if pill_alpha > 0.01:
+        draw_pill(
+            canvas,
+            W * 0.5,
+            856.0,
+            "BLEED-GIT v0.3.0  ·  0% C  ·  PURE BLOOD TLS 1.3",
+            f.make("mono_med", 34),
+            C_INK,
+            C_WHITE,
+            pad_x=44,
+            h=72,
+            alpha=pill_alpha,
+        )
 
     # Top-center glossy Git-in-Blood droplet pulses like a heartbeat, then detaches & drops to splash-wipe!
     if t < 1.50:
@@ -538,7 +554,7 @@ def draw_scene_2_transfusion(canvas: skia.Canvas, t: float, f: Fonts) -> None:
     # GIANT Git icon + GIANT numbers inside engine
     fg_main = C_WHITE if prog > 0.45 else C_INK
     draw_git_branch_icon(canvas, eng_x + 126, eng_y + 252, 1.78, fg_main, C_CRIMSON if prog > 0.45 else C_C_ORANGE)
-    cmds_now = int(round(142 * prog))
+    cmds_now = int(round(146 * prog))
     pct_c = 100 - int(round(100 * prog))
     draw_text(canvas, f"{cmds_now}", eng_x + 250, eng_y + 252, f.make("black", 148), fg_main)
     draw_text(canvas, "GIT COMMANDS", eng_x + 254, eng_y + 320, f.make("black", 42), fg_main)
@@ -548,20 +564,22 @@ def draw_scene_2_transfusion(canvas: skia.Canvas, t: float, f: Fonts) -> None:
     drain_x = eng_x + eng_w * 0.72
     canvas.drawRect(skia.Rect.MakeXYWH(drain_x - 20, eng_y + eng_h, 40, 56), skia.Paint(AntiAlias=True, Color=C_GLASS_EDGE))
 
-    chunks = ["malloc()", "C99", "libgit2"]
+    chunks = ["OpenSSL", "malloc()", "C99", "libgit2"]
     bin_shake = 0.0
     if 0.06 < prog < 0.96:
-        for ci, clbl in enumerate(chunks):
-            cu = (t * 1.15 + ci * 0.33) % 1.0
-            cy = eng_y + eng_h + 62.0 + cu * 135.0
-            rot = math.sin(cu * math.pi * 2.0 + ci) * 18.0
-            if cu > 0.78:
-                bin_shake += math.sin((cu - 0.78) * 55.0)
-            canvas.save()
-            canvas.translate(drain_x + math.sin(ci * 2.3) * 24.0, cy)
-            canvas.rotate(rot)
-            draw_pill(canvas, 0, 0, clbl, f.make("mono_med", 30), C_C_ORANGE, C_WHITE, pad_x=22, h=48, alpha=clamp(1.0 - max(0.0, cu - 0.80) / 0.20))
-            canvas.restore()
+        drop_phase = t * 1.45
+        ci = int(drop_phase) % len(chunks)
+        clbl = chunks[ci]
+        cu = drop_phase % 1.0
+        cy = eng_y + eng_h + 62.0 + cu * 135.0
+        rot = math.sin(cu * math.pi * 2.0 + ci) * 14.0
+        if cu > 0.78:
+            bin_shake = math.sin((cu - 0.78) * 55.0)
+        canvas.save()
+        canvas.translate(drain_x + math.sin(ci * 2.3) * 14.0, cy)
+        canvas.rotate(rot)
+        draw_pill(canvas, 0, 0, clbl, f.make("mono_med", 30), C_C_ORANGE, C_WHITE, pad_x=22, h=48, alpha=clamp(1.0 - max(0.0, cu - 0.80) / 0.20))
+        canvas.restore()
 
     draw_trash_bin(canvas, drain_x, 894.0, bin_shake, f)
 
@@ -745,28 +763,43 @@ def draw_scene_4_lab_proof(canvas: skia.Canvas, t: float, f: Fonts) -> None:
         a2 = ease_out_cubic((t - 0.90) / 0.18)
         draw_text(canvas, "100% PASS · 0 ERRORS", tx + 76, ty + 365, f.make("mono_med", 68), C_GREEN, alpha=a2)
 
-    # Giant tilted green lab stamp centered cleanly in lower-right open space!
-    if t >= 1.55:
-        st = (t - 1.55) / 0.18
+    # Giant tilted green lab stamp centered cleanly in lower open space!
+    if t >= 1.45:
+        st = (t - 1.45) / 0.18
         e = ease_out_back(st)
         canvas.save()
-        canvas.translate(tx + tw * 0.5, ty + 530.0)
+        canvas.translate(tx + tw * 0.5, ty + 522.0)
         canvas.rotate(-4.0)
         sc = 1.75 - 0.75 * clamp(e, 0.0, 1.12)
         canvas.scale(sc, sc)
-        sbox = skia.Rect.MakeXYWH(-345, -68, 690, 136)
+        sbox = skia.Rect.MakeXYWH(-345, -66, 690, 132)
         canvas.drawRoundRect(sbox, 20, 20, skia.Paint(AntiAlias=True, Color=C_GREEN_DK))
         canvas.drawRoundRect(sbox, 20, 20, skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=8.0, Color=C_WHITE))
         draw_text(canvas, "BLOODWORK: CLEAN", 0, 22, f.make("black", 62), C_WHITE, align="center")
         canvas.restore()
 
+    if t >= 1.68:
+        ap = ease_out_cubic((t - 1.68) / 0.22)
+        draw_pill(
+            canvas,
+            W * 0.5,
+            966.0,
+            "182 BLOOD TESTS  ·  0 WARNINGS  ·  CI GREEN",
+            f.make("mono_med", 34),
+            C_INK,
+            C_WHITE,
+            pad_x=46,
+            h=74,
+            alpha=ap,
+        )
+
 
 # ---------------------------------------------------------------------------
-# Scene 5 (15.6 - 18.8s): GIANT ECG Flatline + GIANT [ NO. ] HTTPS Roast!
+# Scene 5 (15.4 - 19.0s): ECG Flatline -> [ NO. ] -> DEFIBRILLATOR ZAP -> [ YES. ] PURE BLOOD TLS 1.3!
 # ---------------------------------------------------------------------------
 
 def draw_scene_5_flatline(canvas: skia.Canvas, t: float, f: Fonts) -> None:
-    """local t: 0..3.2s — Big ECG flatline + huge [ NO. ] + crisp 2-line punchline."""
+    """local t: 0..3.6s — Flatline fakeout [ NO. ] smashed by defibrillator [ YES. ] Pure-Blood TLS 1.3!"""
     canvas.clear(C_TERM_BG)
 
     gp = skia.Paint(AntiAlias=False, Color=skia.Color(52, 211, 128, 16), StrokeWidth=1.0)
@@ -775,76 +808,130 @@ def draw_scene_5_flatline(canvas: skia.Canvas, t: float, f: Fonts) -> None:
     for y in range(0, H, 64):
         canvas.drawLine(0, y, W, y, gp)
 
-    flat = t >= 0.90
-    ecg_col = C_CRIMSON_HI if flat else C_GREEN
-    draw_ecg_line(canvas, 80, W - 80, 160, 74.0, t, ecg_col, flat=flat, alpha=0.92, stroke=6.5)
-    draw_text(canvas, "0 BPM · FLATLINE" if flat else "72 BPM", W - 90, 96, f.make("black", 40), ecg_col, align="right")
+    revived = t >= 1.70
+    flat = (0.65 <= t < 1.70)
+    if revived:
+        ecg_col = C_GREEN
+        bpm_txt = "128 BPM · REVIVED!"
+        ecg_t = t * 1.75
+    elif flat:
+        ecg_col = C_CRIMSON_HI
+        bpm_txt = "0 BPM · FLATLINE"
+        ecg_t = t
+    else:
+        ecg_col = C_GREEN
+        bpm_txt = "72 BPM"
+        ecg_t = t
+
+    draw_ecg_line(canvas, 80, W - 80, 152, 74.0, ecg_t, ecg_col, flat=flat, alpha=0.94, stroke=6.5)
+    draw_text(canvas, bpm_txt, W - 90, 92, f.make("black", 40), ecg_col, align="right")
 
     aq = ease_out_cubic(t / 0.18)
     draw_text(
         canvas,
         "\"Clone GitHub over HTTPS?\"",
         W * 0.5,
-        355.0,
-        f.make("black", 96),
+        336.0,
+        f.make("black", 94),
         C_WHITE,
         align="center",
         alpha=aq,
     )
 
-    if t >= 1.00:
-        st = (t - 1.00) / 0.16
+    # Phase A: [ NO. ] slams at 0.75s, then gets blasted away at 1.70s!
+    if 0.75 <= t < 2.20:
+        st = (t - 0.75) / 0.14
         e = ease_out_back(st)
-        shake = math.sin((t - 1.00) * 90.0) * 16.0 * max(0.0, 1.0 - (t - 1.00) / 0.28)
+        shake = math.sin((t - 0.75) * 90.0) * 15.0 * max(0.0, 1.0 - (t - 0.75) / 0.25)
+        if revived:
+            dt = (t - 1.70) / 0.50
+            fly_x = dt * 620.0
+            fly_y = -dt * 240.0 + (dt * dt) * 480.0
+            fly_rot = -5.0 + dt * 42.0
+            no_alpha = clamp(1.0 - dt * 1.8)
+            sc = 1.0 - dt * 0.25
+        else:
+            fly_x, fly_y, fly_rot, no_alpha = 0.0, 0.0, -5.0, 1.0
+            sc = 2.0 - 1.0 * clamp(e, 0.0, 1.15)
+        if no_alpha > 0.01:
+            canvas.save()
+            canvas.translate(W * 0.5 + shake + fly_x, 578.0 + shake * 0.45 + fly_y)
+            canvas.rotate(fly_rot)
+            canvas.scale(sc, sc)
+            box = skia.Rect.MakeXYWH(-300, -120, 600, 240)
+            p_bg = skia.Paint(AntiAlias=True, Color=C_CRIMSON)
+            p_bg.setAlphaf(no_alpha)
+            p_st = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=10.0, Color=C_WHITE)
+            p_st.setAlphaf(no_alpha)
+            canvas.drawRoundRect(box, 26, 26, p_bg)
+            canvas.drawRoundRect(box, 26, 26, p_st)
+            draw_text(canvas, "NO.", 0, 68, f.make("black", 192), C_WHITE, align="center", alpha=no_alpha)
+            canvas.restore()
+
+    # Defibrillator shockwave ring + electric flash at 1.70s!
+    if 1.70 <= t < 2.25:
+        zt = (t - 1.70) / 0.55
+        if zt < 0.22:
+            flash = skia.Paint(AntiAlias=True, Color=skia.Color(255, 252, 230, int(185 * (1.0 - zt / 0.22))))
+            canvas.drawRect(skia.Rect.MakeWH(W, H), flash)
+        ring = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=max(2.0, 18.0 * (1.0 - zt)), Color=C_GREEN)
+        ring.setAlphaf(clamp(1.0 - zt))
+        canvas.drawCircle(W * 0.5, 578.0, 120.0 + ease_out_cubic(zt) * 760.0, ring)
+
+    # Phase B: Giant [ YES. ] slams in at 1.70s!
+    if revived:
+        yt = (t - 1.70) / 0.16
+        ye = ease_out_back(yt)
+        yshake = math.sin((t - 1.70) * 95.0) * 14.0 * max(0.0, 1.0 - (t - 1.70) / 0.26)
         canvas.save()
-        canvas.translate(W * 0.5 + shake, 595.0 + shake * 0.45)
-        canvas.rotate(-5.0)
-        sc = 2.0 - 1.0 * clamp(e, 0.0, 1.15)
-        canvas.scale(sc, sc)
-        box = skia.Rect.MakeXYWH(-310, -128, 620, 256)
-        canvas.drawRoundRect(box, 26, 26, skia.Paint(AntiAlias=True, Color=C_CRIMSON))
-        canvas.drawRoundRect(box, 26, 26, skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=10.0, Color=C_WHITE))
-        draw_text(canvas, "NO.", 0, 68, f.make("black", 198), C_WHITE, align="center")
+        canvas.translate(W * 0.5 + yshake, 578.0 + yshake * 0.4)
+        canvas.rotate(3.0)
+        ysc = 1.95 - 0.95 * clamp(ye, 0.0, 1.14)
+        canvas.scale(ysc, ysc)
+        ybox = skia.Rect.MakeXYWH(-330, -124, 660, 248)
+        canvas.drawRoundRect(ybox, 26, 26, skia.Paint(AntiAlias=True, Color=C_GREEN_DK))
+        canvas.drawRoundRect(ybox, 26, 26, skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=10.0, Color=C_WHITE))
+        draw_text(canvas, "YES.", 0, 68, f.make("black", 192), C_WHITE, align="center")
         canvas.restore()
 
-    if t >= 1.55:
-        a2 = ease_out_cubic((t - 1.55) / 0.22)
-        draw_text(canvas, "No TLS 1.3 in Blood yet.", W * 0.5, 862.0, f.make("black", 58), C_WHITE, align="center", alpha=a2)
-        draw_text(canvas, "Local · file:// · git:// · HTTP work today.", W * 0.5, 936.0, f.make("mono_med", 38), C_AMBER, align="center", alpha=a2)
+    if t >= 2.02:
+        a2 = ease_out_cubic((t - 2.02) / 0.20)
+        draw_text(canvas, "Pure-Blood TLS 1.3 + X.509.", W * 0.5, 844.0, f.make("black", 62), C_WHITE, align="center", alpha=a2)
+        draw_text(canvas, "Zero OpenSSL  ·  GitHub · GitLab · Codeberg", W * 0.5, 922.0, f.make("mono_med", 38), C_GREEN, align="center", alpha=a2)
 
 
 # ---------------------------------------------------------------------------
-# Scene 6 (18.8 - 22.0s): Heartbeat Restart + GIANT Surgical Mint Finale
+# Scene 6 (19.0 - 22.0s): Heartbeat Restart + GIANT Surgical Mint Finale
 # ---------------------------------------------------------------------------
 
 def draw_scene_6_finale(canvas: skia.Canvas, t: float, f: Fonts) -> None:
     draw_mint_bg(canvas)
-    draw_ecg_line(canvas, 0, W, 345.0, 72.0, t, C_CRIMSON, alpha=0.14, stroke=5.0)
+    draw_ecg_line(canvas, 0, W, 325.0, 72.0, t, C_CRIMSON, alpha=0.14, stroke=5.0)
 
     if t < 0.78:
-        draw_blood_splatter(canvas, W * 0.5, 345.0, t / 0.78, max_r=560.0)
+        draw_blood_splatter(canvas, W * 0.5, 325.0, t / 0.78, max_r=560.0)
 
     e = ease_out_back(t / 0.36)
     pulse = 1.0 + 0.03 * math.sin(t * 7.5) if t > 0.4 else 1.0
     canvas.save()
-    canvas.translate(W * 0.5, 345.0)
+    canvas.translate(W * 0.5, 325.0)
     sc = (0.20 + 0.80 * e) * pulse
     canvas.scale(sc, sc)
-    draw_blood_droplet_git_mark(canvas, 0.0, 0.0, 122.0)
+    draw_blood_droplet_git_mark(canvas, 0.0, 0.0, 118.0)
     canvas.restore()
 
-    a1 = ease_out_cubic((t - 0.20) / 0.28)
-    draw_text(canvas, "Bleed-Git", W * 0.5, 646.0 + 18.0 * (1.0 - a1), f.make("black", 152), C_INK, align="center", alpha=a1)
+    a1 = ease_out_cubic((t - 0.18) / 0.26)
+    draw_text(canvas, "Bleed-Git", W * 0.5, 616.0 + 18.0 * (1.0 - a1), f.make("black", 150), C_INK, align="center", alpha=a1)
 
-    a2 = ease_out_cubic((t - 0.44) / 0.28)
-    draw_text(canvas, "Git, written in Blood.", W * 0.5, 748.0, f.make("black", 66), C_CRIMSON, align="center", alpha=a2)
+    a2 = ease_out_cubic((t - 0.40) / 0.26)
+    draw_text(canvas, "Git + TLS 1.3, written in Blood.", W * 0.5, 712.0, f.make("black", 62), C_CRIMSON, align="center", alpha=a2)
 
-    a3 = ease_out_cubic((t - 0.68) / 0.28)
+    a3 = ease_out_cubic((t - 0.62) / 0.26)
     draw_pill(
         canvas,
         W * 0.5,
-        884.0,
-        "0 lines of C · MIT · github.com/duketopceo/bleed-git",
+        838.0,
+        "v0.3.0  ·  0% C  ·  MIT  ·  github.com/duketopceo/bleed-git",
         f.make("mono_med", 34),
         C_INK,
         C_WHITE,
@@ -852,6 +939,7 @@ def draw_scene_6_finale(canvas: skia.Canvas, t: float, f: Fonts) -> None:
         h=74,
         alpha=a3,
     )
+    draw_text(canvas, "#ThereWillBeBlood", W * 0.5, 954.0, f.make("black", 46), C_CRIMSON, align="center", alpha=a3)
 
 
 def render_frame(canvas: skia.Canvas, frame_idx: int, f: Fonts, facts: dict[str, float]) -> None:
@@ -862,12 +950,12 @@ def render_frame(canvas: skia.Canvas, frame_idx: int, f: Fonts, facts: dict[str,
         draw_scene_2_transfusion(canvas, t - 3.2, f)
     elif t < 12.4:
         draw_scene_3_beakers(canvas, t - 7.6, f, facts)
-    elif t < 15.6:
+    elif t < 15.4:
         draw_scene_4_lab_proof(canvas, t - 12.4, f)
-    elif t < 18.8:
-        draw_scene_5_flatline(canvas, t - 15.6, f)
+    elif t < 19.0:
+        draw_scene_5_flatline(canvas, t - 15.4, f)
     else:
-        draw_scene_6_finale(canvas, t - 18.8, f)
+        draw_scene_6_finale(canvas, t - 19.0, f)
 
 
 # ---------------------------------------------------------------------------
@@ -933,7 +1021,7 @@ def synthesize_audio(wav_path: Path) -> None:
     k = 0
     while True:
         bt = k * step
-        if bt >= 15.55:
+        if bt >= 15.35:
             break
         if bt >= 0.20:
             if k % 2 == 0:
@@ -962,22 +1050,32 @@ def synthesize_audio(wav_path: Path) -> None:
     # Scene 4: 2 punchy ticks + [ BLOODWORK: CLEAN ] slam
     add_tone(12.55, 0.055, 760.0, 880.0, 0.14, 0.0, "sine")
     add_tone(13.30, 0.12, 659.25, 880.0, 0.18, 0.0, "tri")
-    add_kick(13.95, 0.68)
-    add_tone(13.95, 0.28, 587.33, 880.0, 0.24, 0.15, "tri")
+    add_kick(13.85, 0.68)
+    add_tone(13.85, 0.28, 587.33, 880.0, 0.24, 0.15, "tri")
 
-    # Scene 5: Heartbeat beep -> FLATLINE BEEEEEP at 16.50s -> [ NO. ] SLAM at 16.60s!
-    add_flat_beep(15.78, 0.08, 980.0, 0.18)
-    add_flat_beep(16.20, 0.08, 980.0, 0.18)
-    add_flat_beep(16.50, 2.00, 980.0, 0.12)
-    add_kick(16.60, 0.92)
-    add_tone(16.60, 0.28, 128.0, 32.0, 0.56, 0.0, "square")
-    add_hat(16.60, 0.34, 0.09)
+    # Scene 5: Heartbeat -> FLATLINE BEEEEEP at 16.05s -> [ NO. ] SLAM at 16.15s -> DEFIBRILLATOR CHARGE + [ YES. ] ZAP at 17.10s!
+    add_flat_beep(15.55, 0.07, 980.0, 0.18)
+    add_flat_beep(15.86, 0.07, 980.0, 0.18)
+    add_flat_beep(16.05, 0.90, 980.0, 0.13)
+    add_kick(16.15, 0.85)
+    add_tone(16.15, 0.24, 128.0, 34.0, 0.50, 0.0, "square")
+    add_hat(16.15, 0.28, 0.08)
+
+    # Defibrillator charge whine -> SHOCK + [ YES. ] slam!
+    add_tone(16.92, 0.18, 720.0, 2650.0, 0.22, 0.0, "sine", decay=0.95)
+    add_kick(17.10, 0.96)
+    add_hat(17.10, 0.42, 0.11)
+    for freq, pan in [(261.63, -0.25), (329.63, 0.25), (392.00, -0.15), (523.25, 0.20)]:
+        add_tone(17.10, 0.85, freq, freq * 1.005, 0.18, pan, "tri", decay=0.42)
+    add_flat_beep(17.65, 0.07, 1175.0, 0.16)
+    add_flat_beep(18.12, 0.07, 1175.0, 0.16)
+    add_flat_beep(18.58, 0.07, 1175.0, 0.16)
 
     # Scene 6: lub-DUB restart + finale chord
-    add_kick(18.78, 0.56)
-    add_kick(18.96, 0.68)
+    add_kick(18.96, 0.56)
+    add_kick(19.14, 0.68)
     for freq, pan in [(130.81, 0.0), (261.63, -0.25), (329.63, 0.25), (392.00, -0.15), (523.25, 0.20)]:
-        add_tone(18.96, 2.85, freq, freq, 0.15, pan, "sine", decay=0.45)
+        add_tone(19.14, 2.75, freq, freq, 0.15, pan, "sine", decay=0.45)
 
     fade_out = np.clip((DURATION - t) / 0.40, 0.0, 1.0)
     L *= fade_out

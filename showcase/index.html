@@ -40,7 +40,7 @@
         <a href="#build">Build</a>
         <a href="#release">Release</a>
       </nav>
-      <span class="preview-pill" aria-label="Experimental developer preview">Preview</span>
+      <span class="preview-pill" aria-label="Release v0.3.0">v0.3.0</span>
     </div>
   </header>
 
@@ -48,18 +48,18 @@
     <section class="hero" aria-labelledby="hero-title">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Open source · MIT · Blood 0.0.23</p>
+          <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Open source · MIT · Blood 0.0.23 · v0.3.0</p>
           <h1 id="hero-title">
             <span class="line">GIT,</span>
             <span class="line">ENTIRELY</span>
             <span class="line accent"><em>IN BLOOD.</em></span>
           </h1>
-          <p class="hero-deck">A Git engine and CLI written in pure Blood. No FFI. No shims. No stock Git.</p>
+          <p class="hero-deck">A Git engine, CLI, and TLS 1.3 HTTPS stack written in pure Blood. No FFI. No OpenSSL. No stock Git.</p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="#benchmark">Read the evidence</a>
-            <a class="btn btn-ghost" href="#release">Release plan</a>
+            <a class="btn btn-ghost" href="#build">Install v0.3.0</a>
           </div>
-          <p class="hero-footnote">Targets Git 2.56.1 · 21 of 21 R12 cases · 174 Blood tests</p>
+          <p class="hero-footnote">Targets Git 2.56.1 · 21 of 21 R12 cases · 182 Blood tests · Pure-Blood TLS 1.3 HTTPS</p>
         </div>
 
         <div class="hero-media">
@@ -89,12 +89,12 @@
           <span class="spec-label">Geomean speedup · 21 cases</span>
         </div>
         <div class="spec">
-          <span class="spec-value">152</span>
-          <span class="spec-label">Command names · 142 implemented</span>
+          <span class="spec-value">146<span class="spec-slash">/152</span></span>
+          <span class="spec-label">Commands implemented · 2 partial</span>
         </div>
         <div class="spec">
-          <span class="spec-value">174</span>
-          <span class="spec-label">Blood tests passed</span>
+          <span class="spec-value">182</span>
+          <span class="spec-label">Blood tests · Pure TLS 1.3 HTTPS</span>
         </div>
       </div>
     </section>
@@ -161,15 +161,15 @@
         <header class="section-head">
           <p class="kicker">02 / Verification</p>
           <h2 id="verification-title">Passed, not promised.</h2>
-          <p class="section-deck">Six checks pass. Blood lint is open. Remote CI is not configured.</p>
+          <p class="section-deck">All 11 verification checks pass locally and in GitHub Actions CI on macOS 15 and Ubuntu 24.04.</p>
         </header>
 
         <div class="verify-layout">
           <div class="verify-summary">
-            <div class="verify-big"><span id="gate-pass-count">6</span><span class="of">/ <span id="gate-total-count">8</span></span></div>
+            <div class="verify-big"><span id="gate-pass-count">11</span><span class="of">/ <span id="gate-total-count">11</span></span></div>
             <p class="verify-big-label">checks passing</p>
             <div class="verify-breakdown" id="gate-breakdown"></div>
-            <p class="verify-caption" id="verify-caption">Captured 2026-12-29 on Apple M1 Max. Commands and outcomes are shown verbatim.</p>
+            <p class="verify-caption" id="verify-caption">Captured 2026-12-30 on Apple M1 Max. Commands and outcomes are shown verbatim.</p>
           </div>
           <div class="gate-list" id="gate-grid"></div>
         </div>
@@ -180,8 +180,8 @@
       <div class="wrap">
         <header class="section-head">
           <p class="kicker">03 / Command surface</p>
-          <h2 id="surface-title">Ten exceptions, documented.</h2>
-          <p class="section-deck">Of 152 command names, 142 are implemented, 6 partial, and 4 deferred.</p>
+          <h2 id="surface-title">Six exceptions, documented.</h2>
+          <p class="section-deck">Of 152 command names, 146 are implemented, 2 partial, and 4 deferred.</p>
         </header>
 
         <div class="surface-bar-wrap">
@@ -191,7 +191,7 @@
 
         <div class="surface-columns">
           <div class="surface-col">
-            <h3>Partial / 6</h3>
+            <h3>Partial / 2</h3>
             <div class="exception-list" id="partial-list"></div>
           </div>
           <div class="surface-col">
@@ -204,7 +204,7 @@
         <div class="limits-block">
           <div class="limits-head">
             <p class="kicker">Known limits</p>
-            <h3>What v0.1.0 does not do.</h3>
+            <h3>What v0.3.0 does not do.</h3>
           </div>
           <div class="limit-grid" id="limit-grid"></div>
         </div>
@@ -231,7 +231,7 @@
               <article class="package-card">
                 <p class="pkg-index">02</p>
                 <h3>git_cli</h3>
-                <p>Command surface, protocol v2, smart HTTP transport, and the CLI entry point.</p>
+                <p>Command surface, protocol v2, smart HTTP, pure-Blood TLS 1.3 + X.509 HTTPS, and install/doctor.</p>
               </article>
               <article class="package-card">
                 <p class="pkg-index">03</p>
@@ -248,27 +248,27 @@
             </div>
           </div>
 
-          <aside class="build-panel" aria-label="Build commands">
-            <p class="kicker">Build from source</p>
-            <h3>Two commands. No wrapper.</h3>
-            <p class="build-panel-copy">Requires Blood 0.0.23. Run from the repository root.</p>
+          <aside class="build-panel" aria-label="Install and build commands">
+            <p class="kicker">Install or build</p>
+            <h3>One curl. Or build raw.</h3>
+            <p class="build-panel-copy">Installs bleed-git without shadowing stock git. Source builds require Blood 0.0.23.</p>
             <div class="command-block">
               <div class="command-head">
-                <span>Build</span>
-                <button type="button" class="copy-btn" data-copy="~/.blood/bin/blood build packages/git_cli/main.blood -o bin/git" hidden>Copy</button>
+                <span>One-line install (v0.3.0)</span>
+                <button type="button" class="copy-btn" data-copy="curl -fsSL https://raw.githubusercontent.com/duketopceo/bleed-git/main/scripts/install.sh | sh" hidden>Copy</button>
               </div>
-              <pre><code>~/.blood/bin/blood build packages/git_cli/main.blood -o bin/git</code></pre>
-              <p class="command-out">→ ok: built git_cli.main -&gt; bin/git</p>
+              <pre><code>curl -fsSL https://raw.githubusercontent.com/duketopceo/bleed-git/main/scripts/install.sh | sh</code></pre>
+              <p class="command-out">→ Installed bleed-git -&gt; ~/.local/bin/bleed-git</p>
             </div>
             <div class="command-block">
               <div class="command-head">
-                <span>Verify version</span>
-                <button type="button" class="copy-btn" data-copy="./bin/git --version" hidden>Copy</button>
+                <span>Build from source</span>
+                <button type="button" class="copy-btn" data-copy="~/.blood/bin/blood build packages/git_cli/main.blood -o bin/git && ./bin/git doctor" hidden>Copy</button>
               </div>
-              <pre><code>./bin/git --version</code></pre>
-              <p class="command-out">→ git version 2.56.1 (blood 0.0.23)</p>
+              <pre><code>~/.blood/bin/blood build packages/git_cli/main.blood -o bin/git &amp;&amp; ./bin/git doctor</code></pre>
+              <p class="command-out">→ Result: healthy · https:// (pure-Blood TLS 1.3 + X.509)</p>
             </div>
-            <p class="build-note">Workspace check, 174 Blood tests, 12 Python tests, and 21 parity cases are listed in Verification.</p>
+            <p class="build-note">Workspace check, 182 Blood tests, 7 TLS 1.3 HTTPS tests, 12 O10 tests, 10 safety tests, and 21 parity cases are listed in Verification.</p>
           </aside>
         </div>
       </div>
@@ -278,8 +278,8 @@
       <div class="wrap">
         <header class="section-head">
           <p class="kicker">05 / Release</p>
-          <h2 id="release-title">From local proof to open source.</h2>
-          <p class="section-deck">Target: v0.1.0 experimental developer preview, MIT. Phase 0 hardening gates the tag.</p>
+          <h2 id="release-title">v0.3.0 is live on GitHub.</h2>
+          <p class="section-deck">Pure-Blood TLS 1.3 HTTPS, 146/152 commands implemented, CLI install &amp; doctor, MIT licensed.</p>
         </header>
 
         <div class="release-grid" id="release-lists"></div>
@@ -287,10 +287,10 @@
         <div class="release-callout">
           <div>
             <p class="callout-kicker">Current state</p>
-            <h3>Public open-source repo is live.</h3>
-            <p>All 9 verification gates pass — including blood lint (0 warnings), 174 Blood tests, 21/21 parity cases, and GitHub Actions CI on macOS 15 and Ubuntu 24.04.</p>
+            <h3>v0.3.0 open-source release is live.</h3>
+            <p>All 11 verification checks pass — including pure-Blood TLS 1.3 HTTPS (verified on GitHub, GitLab, and Codeberg), 182 Blood tests, 0 lint warnings, 21/21 R12 benchmarks, and CI on macOS 15 and Ubuntu 24.04.</p>
           </div>
-          <a class="btn btn-primary" href="https://github.com/duketopceo/bleed-git" target="_blank" rel="noopener">Open on GitHub</a>
+          <a class="btn btn-primary" href="https://github.com/duketopceo/bleed-git/releases/tag/v0.3.0" target="_blank" rel="noopener">Open v0.3.0 on GitHub</a>
         </div>
       </div>
     </section>
@@ -303,7 +303,7 @@
         <p class="footer-copy">MIT · Copyright 2026 Luke Kimball</p>
       </div>
       <div class="footer-right">
-        <p class="footer-note">Evidence snapshot: 2026-12-29 · Apple M1 Max. Benchmark results are host-specific. Launch film rendered at 1080p60 with Skia.</p>
+        <p class="footer-note">Evidence snapshot: 2026-12-30 · Apple M1 Max. Benchmark results are host-specific. Launch film rendered at 1080p60 with Skia.</p>
         <div class="footer-links">
           <a href="https://github.com/duketopceo/bleed-git" target="_blank" rel="noopener">GitHub</a>
           <a href="data/LICENSE.txt" target="_blank" rel="noopener">License</a>
