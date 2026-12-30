@@ -160,6 +160,9 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "rebase" {
         return run_rebase(opts)
     }
+    if name == "stash" {
+        return run_stash(opts)
+    }
     if name == "show-branch" {
         return run_show_branch(opts)
     }

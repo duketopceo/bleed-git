@@ -5,12 +5,12 @@ built with Blood 0.0.23 and no FFI, shims, or shelling out.
 
 ## Status
 
-U12 core is in the working tree: three-way merge, `merge-file`, non-interactive rebase, `cherry-pick`, and `revert`.
+U12 core implements three-way merge, `merge-file`, non-interactive rebase, `cherry-pick`, `revert`, and `stash`.
 
 - Clean rebase matches stock stdout, stderr, exit code, rebased OIDs, parent chain, worktree, index, and HEAD attachment. `--onto`, conflicts, `--continue`, `--abort`, and `--skip` match stock on linear fixtures.
 - Clean merge, fast-forward, conflict state, abort, and continue match stock on tested fixtures.
 - Unmerged status codes now appear without a false staged deletion alongside `UU`.
-- Known U12 core limits: octopus and recursive criss-cross merges, rename and modify/delete conflict edge cases, positional rebase branch selection, `stash`, `pull`, `apply`, `am`, `format-patch`, `mailinfo`, `mailsplit`, `patch-id`, `fmt-merge-msg`, `interpret-trailers`, `rerere`, `cherry`, and remaining merge helper commands stay deferred.
+- Known U12 core limits: octopus and recursive criss-cross merges, rename and modify/delete conflict edge cases, positional rebase branch selection, `pull`, `apply`, `am`, `format-patch`, `mailinfo`, `mailsplit`, `patch-id`, `fmt-merge-msg`, `interpret-trailers`, `rerere`, `cherry`, and remaining merge helper commands stay deferred.
 
 U11 implements local and smart HTTP push, `receive-pack`, `send-pack`, `http-backend`, `update-server-info`, and `url-parse`.
 

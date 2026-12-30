@@ -1,0 +1,446 @@
+namespace git_cli
+
+struct StashRecord {
+    oid: str
+    message: str
+}
+
+struct StashOptions {
+    action: str
+    include_untracked: bool
+    quiet: bool
+    index: bool
+    message: str
+    selector: str
+}
+
+fn stash_usage() -> str {
+    "usage: git stash list [<log-options>]\n   or: git stash show [-u | --include-untracked | --only-untracked] [<diff-options>] [<stash>]\n   or: git stash drop [-q | --quiet] [<stash>]\n   or: git stash pop [--index] [-q | --quiet] [<stash>]\n   or: git stash apply [--index] [-q | --quiet] [<stash>]\n   or: git stash push [-u | --include-untracked] [-m | --message <message>] [-q | --quiet] [<pathspec>...]\n   or: git stash clear\n"
+}
+
+fn stash_parse(args: Vec<str>) -> StashOptions fails { CliError } {
+    let action = "push"
+    let include_untracked = false
+    let quiet = false
+    let index = false
+    let message = ""
+    let selector = ""
+    let action_set = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "-h" || arg == "--help" {
+            fail .CommandUsage(stash_usage())
+        } else if arg == "-u" || arg == "--include-untracked" {
+            include_untracked = true
+        } else if arg == "-q" || arg == "--quiet" {
+            quiet = true
+        } else if arg == "--index" {
+            index = true
+        } else if arg == "-m" || arg == "--message" {
+            i = i + 1u64
+            if i >= args.len() { fail .CommandUsage("error: switch `m' requires a value\n") }
+            message = args[i].clone()
+        } else if arg.starts_with("--message=") {
+            message = arg[10..arg.len()].clone()
+        } else if arg.starts_with("-m") && arg.len() > 2u64 {
+            message = arg[2..arg.len()].clone()
+        } else if !action_set && (arg == "push" || arg == "save" || arg == "list" || arg == "show" || arg == "pop" || arg == "apply" || arg == "drop" || arg == "clear") {
+            action = if arg == "save" { "push" } else { arg.clone() }
+            action_set = true
+        } else if arg.starts_with("-") {
+            fail .CommandUsage("error: unknown option `${arg}'\n${stash_usage()}")
+        } else {
+            selector = arg.clone()
+        }
+        i = i + 1u64
+    }
+    StashOptions { action, include_untracked, quiet, index, message, selector }
+}
+
+fn stash_log_records(git_dir: str) -> Vec<StashRecord> needs { std.sys.Fs } {
+    let path = git_core.reflog_path(git_dir, "refs/stash")
+    let raw = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+    let lines = std.text.lines(raw)
+    let out: Vec<StashRecord> = []
+    let n = lines.len()
+    let i = 0u64
+    while i < n {
+        let line = lines[n - 1u64 - i].clone()
+        let tab: Option<u64> = try { Option.Some(std.text.find(line.clone(), "\t")?) } catch { std.NotFound { .. } => Option.None }
+        let old_end: u64 = std.text.find(line.clone(), " ") ?? 40u64
+        let after_old = old_end + 1u64
+        let rest = if after_old <= line.len() { line[after_old..line.len()].clone() } else { "" }
+        let new_end: u64 = std.text.find(rest.clone(), " ") ?? 40u64
+        let oid = if new_end <= rest.len() { rest[0..new_end].clone() } else { "" }
+        let msg = match tab {
+            .Some(pos) => if pos + 1u64 <= line.len() { line[pos + 1u64..line.len()].clone() } else { "" },
+            .None => "",
+        }
+        if oid.len() == 40u64 && git_core.is_hex_oid(oid) {
+            out.push(StashRecord { oid, message: msg })
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+fn stash_select(git_dir: str, selector: str, fallback_index: u64) -> Option<str> needs { std.sys.Fs } {
+    let records = stash_log_records(git_dir)
+    if selector.len() == 0u64 {
+        if fallback_index < records.len() {
+            return Option.Some(records[fallback_index].oid.clone())
+        }
+        return Option.None
+    }
+    if selector.starts_with("stash@{") && selector.ends_with("}") {
+        let inside = selector[7..selector.len() - 1u64].clone()
+        let n = try { std.num.parse_u64(inside)? } catch { _ => return Option.None }
+        if n < records.len() { return Option.Some(records[n].oid.clone()) }
+        return Option.None
+    }
+    let resolved: Option<str> = try { git_core.resolve_ref(git_dir, selector.clone())? } catch { _ => Option.None }
+    match resolved {
+        .Some(oid) => Option.Some(oid),
+        .None => if selector.len() == 40u64 && git_core.is_hex_oid(selector.clone()) { Option.Some(selector.clone()) } else { Option.None },
+    }
+}
+
+fn stash_branch_name(git_dir: str) -> str needs { std.sys.Fs } {
+    let sym: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { _ => Option.None }
+    match sym {
+        .Some(target) => if target.starts_with("refs/heads/") { target[11..target.len()].clone() } else { "HEAD" },
+        .None => "(no branch)",
+    }
+}
+
+fn stash_write_commit(git_dir: str, tree: str, parents: Vec<str>, sig: git_core.Signature, message: str) -> Option<str> needs { std.sys.Fs } {
+    let commit = git_core.Commit { tree: tree.clone(), parents: parents.clone(), author: sig.clone(), committer: sig.clone(), message: message.clone() }
+    try { Option.Some(git_core.write_commit(git_dir, commit)?) } catch { _ => Option.None }
+}
+
+fn stash_diffstat(git_dir: str, old_tree: str, new_tree: str) -> str needs { std.sys.Fs } {
+    let entries = git_core.diff_trees(git_dir, Option.Some(old_tree.clone()), Option.Some(new_tree.clone()), git_core.default_diff_options())
+    if entries.is_empty() { return "" }
+    let full = git_core.diff_stat(entries.clone(), git_dir)
+    let out = ""
+    for line in std.text.lines(full) {
+        let changed = try { let _ = std.text.find(line.clone(), "changed")?; true } catch { _ => false }
+        if changed { out = "${out}${line}\n" }
+    }
+    for entry in entries.clone() {
+        if entry.status == "A" { out = "${out} create mode ${git_core.format_mode6(entry.new_mode)}\n" }
+        else if entry.status == "D" { out = "${out} delete mode ${git_core.format_mode6(entry.old_mode)}\n" }
+    }
+    out
+}
+
+fn stash_restore_untracked(git_dir: str, work_tree: str, tree: str, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let entries = try { git_core.flatten_tree(git_dir, tree)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let failed = false
+    for entry in entries.clone() {
+        let abs = std.path.join(work_tree, entry.name.clone())
+        let exists = try { std.sys.Fs.exists(abs)? } catch { _ => false }
+        if exists {
+            if !quiet { write_stderr("${entry.name} already exists, no checkout\n") }
+            failed = true
+            continue
+        }
+        let parent = std.path.parent(abs) ?? ""
+        if parent.len() > 0u64 {
+            let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { _ => false }
+        }
+        let obj = try { git_core.read(git_dir, entry.oid.clone())? } catch { _ => { failed = true; continue } }
+        if entry.mode == git_core.MODE_SYMLINK {
+            let target = try { std.text.from_utf8_slice(obj.data)? } catch { _ => "" }
+            let _ = try { std.sys.Fs.symlink(target, abs)?; true } catch { _ => { failed = true; false } }
+        } else {
+            let _ = try { std.sys.Fs.write(abs, obj.data)?; true } catch { _ => { failed = true; false } }
+        }
+    }
+    if failed { 1u8 } else { 0u8 }
+}
+
+fn stash_write_reflog_lines(git_dir: str, lines: Vec<str>, exists: bool) needs { std.sys.Fs } {
+    let path = git_core.reflog_path(git_dir, "refs/stash")
+    if !exists {
+        let _ = try { std.sys.Fs.remove(path)?; true } catch { _ => false }
+        return ()
+    }
+    let out = ""
+    let i = 0u64
+    while i < lines.len() {
+        out = "${out}${lines[lines.len() - 1u64 - i]}\n"
+        i = i + 1u64
+    }
+    let _ = try { std.sys.Fs.write(path, std.bytes.of_str(out))?; true } catch { _ => false }
+}
+
+fn stash_drop(git_dir: str, n: u64, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let path = git_core.reflog_path(git_dir, "refs/stash")
+    let raw = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+    let lines = std.text.lines(raw)
+    if n >= lines.len() {
+        write_stderr("error: stash@{${n}} is not a valid reference\n")
+        return 1
+    }
+    let idx = lines.len() - 1u64 - n
+    let line = lines[idx].clone()
+    let oid = line[41..61].clone()
+    let full_oid = line[41..81].clone()
+    let remaining: Vec<str> = []
+    for i in 0..lines.len() {
+        if i != idx { remaining.push(lines[i].clone()) }
+    }
+    let oldest_new = if remaining.is_empty() { "" } else {
+        let newest = remaining[remaining.len() - 1u64].clone()
+        newest[41..81].clone()
+    }
+    let _ = try {
+        if oldest_new.len() == 0u64 || remaining.is_empty() {
+            git_core.update_ref(git_dir, git_core.RefUpdate { name: "refs/stash", new_oid: Option.None, old_oid: Option.None, no_deref: true, message: "", ident: "", log_refs: [] })?;
+        } else {
+            git_core.update_ref(git_dir, git_core.RefUpdate { name: "refs/stash", new_oid: Option.Some(oldest_new.clone()), old_oid: Option.None, no_deref: true, message: "", ident: "", log_refs: [] })?;
+        }
+        true
+    } catch { _ => false }
+    stash_write_reflog_lines(git_dir, remaining, !remaining.is_empty())
+    if !quiet { write_stdout("Dropped refs/stash@{${n}} (${full_oid})\n") }
+    0u8
+}
+
+fn stash_push(opts: GlobalOptions, git_dir: str, work_tree: str, parsed: StashOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let head_oid = match git_core.resolve_revision(git_dir, "HEAD") {
+        .Some(oid) => oid,
+        .None => { write_stderr("You do not have the initial commit yet\n"); return 1 }
+    }
+    let head_commit = try { git_core.read_commit(git_dir, head_oid.clone())? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    let index = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
+    let status = try { git_core.compute_status(git_dir, work_tree.clone(), git_core.StatusOptions { untracked_mode: 2u8, show_ignored: false, pathspec: [] })? } catch { _ => git_core.StatusResult { entries: [], head_oid: Option.None, head_ref: Option.None } }
+    let has_tracked = false
+    let untracked_paths: Vec<str> = []
+    for entry in status.entries.clone() {
+        if entry.x == 63u8 && entry.y == 63u8 {
+            untracked_paths.push(entry.path.clone())
+        } else {
+            has_tracked = true
+        }
+    }
+    if !has_tracked && (!parsed.include_untracked || untracked_paths.is_empty()) {
+        if !parsed.quiet { write_stdout("No local changes to save\n") }
+        return 0u8
+    }
+    let index_tree = match git_core.stash_tree(git_dir, index.entries.clone()) {
+        .Some(tree) => tree,
+        .None => { write_stderr("fatal: could not write index tree\n"); return 128 }
+    }
+    let snapshot = git_core.stash_write_entries(git_dir, work_tree.clone(), index.entries.clone())
+    let wip_tree = match git_core.stash_tree(git_dir, snapshot) {
+        .Some(tree) => tree,
+        .None => { write_stderr("fatal: could not write worktree tree\n"); return 128 }
+    }
+    let sig = resolve_identity(opts.clone(), Option.None, "committer")
+    let author_sig = resolve_identity(opts.clone(), Option.None, "author")
+    let sig = git_core.Signature { name: sig.name, email: sig.email, timestamp: sig.timestamp, zone: sig.zone }
+    let branch = stash_branch_name(git_dir)
+    let short = git_core.abbreviate_oid(git_dir, head_oid.clone(), 7u64)
+    let subject = git_core.commit_summary(head_commit.message.clone())
+    let base_msg = "${short} ${subject}"
+    let pretty = if parsed.message.len() > 0u64 { "On ${branch}: ${parsed.message}" } else { "WIP on ${branch}: ${base_msg}" }
+    let index_msg = "index on ${branch}: ${base_msg}"
+    let index_oid = match stash_write_commit(git_dir, index_tree, [head_oid.clone()], sig.clone(), index_msg) {
+        .Some(oid) => oid,
+        .None => { write_stderr("fatal: could not write index commit\n"); return 128 }
+    }
+    let wip_parents: Vec<str> = [head_oid.clone(), index_oid.clone()]
+    let untracked_tree: Option<str> = Option.None
+    if parsed.include_untracked && !untracked_paths.is_empty() {
+        let untracked_entries = git_core.stash_add_tree_entries(git_dir, work_tree.clone(), untracked_paths.clone())
+        let tree = git_core.stash_tree(git_dir, untracked_entries)
+        match tree {
+            .Some(t) => untracked_tree = Option.Some(t),
+            .None => () ,
+        }
+    }
+    let untracked_oid: Option<str> = match untracked_tree.clone() {
+        .Some(tree) => {
+            let msg = "untracked files on ${branch}: ${base_msg}"
+            match stash_write_commit(git_dir, tree, [], sig.clone(), msg) {
+                .Some(oid) => { wip_parents.push(oid.clone()); Option.Some(oid) },
+                .None => Option.None,
+            }
+        }
+        .None => Option.None,
+    }
+    let wip_oid = match stash_write_commit(git_dir, wip_tree, wip_parents, sig.clone(), pretty.clone()) {
+        .Some(oid) => oid,
+        .None => { write_stderr("fatal: could not write stash commit\n"); return 128 }
+    }
+    let ident = git_core.format_signature(author_sig)
+    let old: Option<str> = try { git_core.resolve_ref(git_dir, "refs/stash")? } catch { _ => Option.None }
+    let updated = try {
+        git_core.update_ref(git_dir, git_core.RefUpdate { name: "refs/stash", new_oid: Option.Some(wip_oid.clone()), old_oid: old, no_deref: true, message: pretty.clone(), ident: ident.clone(), log_refs: ["refs/stash"] })?;
+        true
+    } catch { _ => false }
+    if !updated { write_stderr("fatal: could not update refs/stash\n"); return 128 }
+    let cleaned = false
+    for entry in index.entries.clone() {
+        let abs = std.path.join(work_tree, entry.name.clone())
+        let _ = try { std.sys.Fs.remove(abs)?; true } catch { _ => false }
+    }
+    if parsed.include_untracked {
+        for path in untracked_paths.clone() {
+            let abs = std.path.join(work_tree, path.clone())
+            let _ = try { std.sys.Fs.remove(abs)?; true } catch { _ => false }
+        }
+    }
+    let checked: Option<Vec<git_core.IndexEntry>> = try { Option.Some(git_core.checkout_apply_tree(git_dir, work_tree.clone(), Option.Some(wip_tree), head_commit.tree.clone(), true)?) } catch { _ => Option.None }
+    match checked {
+        .Some(entries) => { let _ = try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: entries })?; true } catch { _ => false } }
+        .None => { write_stderr("fatal: could not restore working tree\n"); return 128 }
+    }
+    if !parsed.quiet { write_stdout("Saved working directory and index state ${pretty}\n") }
+    0u8
+}
+
+fn stash_apply(opts: GlobalOptions, git_dir: str, work_tree: str, parsed: StashOptions, drop_after: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let selected = stash_select(git_dir, parsed.selector.clone(), 0u64)
+    let oid = match selected {
+        .Some(value) => value,
+        .None => { write_stderr("No stash entries found.\n"); return 1 }
+    }
+    let stash_commit = try { git_core.read_commit(git_dir, oid.clone())? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    if stash_commit.parents.is_empty() {
+        write_stderr("fatal: stash commit has no base\n")
+        return 128
+    }
+    let base_commit = try { git_core.read_commit(git_dir, stash_commit.parents[0].clone())? } catch { _ => { write_stderr("fatal: invalid stash base\n"); return 128 } }
+    let stash_index_tree = if stash_commit.parents.len() > 1u64 {
+        try { git_core.read_commit(git_dir, stash_commit.parents[1].clone())?.tree } catch { _ => base_commit.tree.clone() }
+    } else { base_commit.tree.clone() }
+    let stash_untracked_tree: Option<str> = if stash_commit.parents.len() > 2u64 {
+        try { Option.Some(git_core.read_commit(git_dir, stash_commit.parents[2].clone())?.tree) } catch { _ => Option.None }
+    } else { Option.None }
+    let head_oid = match git_core.resolve_revision(git_dir, "HEAD") {
+        .Some(v) => v,
+        .None => { write_stderr("fatal: HEAD not found\n"); return 128 }
+    }
+    let head_commit = try { git_core.read_commit(git_dir, head_oid.clone())? } catch { _ => { write_stderr("fatal: HEAD not readable\n"); return 128 } }
+    let current_index = try { read_index_or_error(git_dir)? } catch { _ => git_core.empty_index() }
+    let current_entries = current_index.entries.clone()
+    let head_entries = try { git_core.flatten_tree(git_dir, head_commit.tree.clone())? } catch { _ => [] }
+    let status = try { git_core.compute_status(git_dir, work_tree.clone(), git_core.StatusOptions { untracked_mode: 0u8, show_ignored: false, pathspec: [] })? } catch { _ => git_core.StatusResult { entries: [], head_oid: Option.None, head_ref: Option.None } }
+    let clean = status.entries.is_empty()
+    let outcome = try {
+        if clean || head_commit.tree == base_commit.tree {
+            git_core.MergeOutcome { worktree_tree: stash_commit.tree.clone(), entries: current_entries.clone(), conflicts: [] }
+        } else {
+            git_core.merge_trees3(git_dir, base_commit.tree.clone(), head_commit.tree.clone(), stash_commit.tree.clone(), "HEAD", "stash", false, 0u8)?
+        }
+    } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    let target_tree = if clean || head_commit.tree == base_commit.tree { stash_commit.tree.clone() } else { outcome.worktree_tree.clone() }
+    let checked: Vec<git_core.IndexEntry> = try {
+        git_core.checkout_apply_tree(git_dir, work_tree.clone(), Option.Some(head_commit.tree.clone()), target_tree.clone(), true)?
+    } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    let final_entries: Vec<git_core.IndexEntry> = []
+    if clean || head_commit.tree == base_commit.tree {
+        if parsed.index {
+            final_entries = try { git_core.flatten_tree(git_dir, stash_index_tree.clone())? } catch { _ => [] }
+        } else {
+            final_entries = head_entries.clone()
+            let stash_idx_entries = try { git_core.flatten_tree(git_dir, stash_index_tree.clone())? } catch { _ => [] }
+            for entry in stash_idx_entries.clone() {
+                let in_head = false
+                for h in head_entries.clone() { if h.name == entry.name { in_head = true; break } }
+                if !in_head {
+                    final_entries.push(entry.clone())
+                }
+            }
+            let sorted = git_core.sort_index_entries(mut final_entries)
+            final_entries = sorted
+        }
+    } else {
+        for entry in outcome.entries.clone() { final_entries.push(entry.clone()) }
+    }
+    let _ = try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: final_entries })?; true } catch { _ => false }
+    match stash_untracked_tree {
+        .Some(tree) => {
+            let rc = stash_restore_untracked(git_dir, work_tree.clone(), tree, parsed.quiet)
+            if rc != 0u8 { write_stderr("error: could not restore untracked files from stash\n"); return 1 }
+        }
+        .None => (),
+    }
+    if !clean && outcome.conflicts.len() > 0u64 {
+        for conflict in outcome.conflicts.clone() { write_stderr("CONFLICT (content): Merge conflict in ${conflict}\n") }
+        return 1u8
+    }
+    if drop_after {
+        let n = if parsed.selector.starts_with("stash@{") { try { std.num.parse_u64(parsed.selector[7..parsed.selector.len() - 1u64].clone())? } catch { _ => 0u64 } } else { 0u64 }
+        let _ = stash_drop(git_dir, n, parsed.quiet)
+    }
+    if !parsed.quiet {
+        let status_opts = GlobalOptions {
+            cwd: opts.cwd.clone(),
+            command: Option.Some("status".clone()),
+            command_args: [],
+            config_overrides: opts.config_overrides.clone(),
+            git_dir: opts.git_dir.clone(),
+            work_tree: opts.work_tree.clone(),
+            is_help_requested: false,
+            is_version_requested: false,
+            pathspec_mode: opts.pathspec_mode,
+            is_pathspec_icase: opts.is_pathspec_icase,
+        }
+        let _ = run_status(status_opts)
+    }
+    0u8
+}
+
+pub fn run_stash(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let parsed = try { stash_parse(opts.command_args.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    let work_tree = repo.work_tree.clone()
+    if parsed.action == "push" {
+        return stash_push(opts, git_dir, work_tree, parsed)
+    }
+    if parsed.action == "list" {
+        let records = stash_log_records(git_dir)
+        let i = 0u64
+        while i < records.len() {
+            write_stdout("stash@{${i}}: ${records[i].message}\n")
+            i = i + 1u64
+        }
+        return 0u8
+    }
+    if parsed.action == "show" {
+        let oid = match stash_select(git_dir, parsed.selector.clone(), 0u64) {
+            .Some(v) => v,
+            .None => { write_stderr("No stash entries found.\n"); return 1 }
+        }
+        let commit = try { git_core.read_commit(git_dir, oid.clone())? } catch { _ => return 128 }
+        if commit.parents.is_empty() { return 0u8 }
+        let base = try { git_core.read_commit(git_dir, commit.parents[0].clone())?.tree } catch { _ => "" }
+        if base.len() > 0u64 { write_stdout(stash_diffstat(git_dir, base, commit.tree.clone())) }
+        return 0u8
+    }
+    if parsed.action == "drop" {
+        let n = if parsed.selector.len() == 0u64 { 0u64 } else if parsed.selector.starts_with("stash@{") {
+            try { std.num.parse_u64(parsed.selector[7..parsed.selector.len() - 1u64].clone())? } catch { _ => 999999u64 }
+        } else { 0u64 }
+        return stash_drop(git_dir, n, parsed.quiet)
+    }
+    if parsed.action == "clear" {
+        let _ = try { git_core.update_ref(git_dir, git_core.RefUpdate { name: "refs/stash", new_oid: Option.None, old_oid: Option.None, no_deref: true, message: "", ident: "", log_refs: [] })?; true } catch { _ => false }
+        let path = git_core.reflog_path(git_dir, "refs/stash")
+        let _ = try { std.sys.Fs.remove(path)?; true } catch { _ => false }
+        return 0u8
+    }
+    if parsed.action == "apply" {
+        return stash_apply(opts, git_dir, work_tree, parsed, false)
+    }
+    if parsed.action == "pop" {
+        return stash_apply(opts, git_dir, work_tree, parsed, true)
+    }
+    0u8
+}

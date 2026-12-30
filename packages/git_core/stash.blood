@@ -1,0 +1,69 @@
+namespace git_core
+
+pub fn stash_snapshot_entry(git_dir: str, work_tree: str, name: str, fallback_mode: u32) -> Option<IndexEntry> needs { std.sys.Fs } {
+    let abs = std.path.join(work_tree, name.clone())
+    let st = try {
+        std.sys.Fs.lstat(abs)?
+    } catch {
+        std.sys.IoError { .. } => return Option.None
+    }
+    if st.kind is .Dir {
+        return Option.None
+    }
+    let data = if st.kind is .Symlink {
+        try {
+            let target = std.sys.Fs.read_link(std.path.join(work_tree, name.clone()))?
+            std.bytes.of_str(target)
+        } catch {
+            std.sys.IoError { .. } => return Option.None
+        }
+    } else if st.kind is .File {
+        try {
+            std.sys.Fs.read(abs)?
+        } catch {
+            std.sys.IoError { .. } => return Option.None
+        }
+    } else {
+        return Option.None
+    }
+    let oid = try {
+        write(git_dir, "blob", data)?
+    } catch {
+        GitError.Message(_) => return Option.None
+    }
+    let mode = if fallback_mode == 0u32 { mode_from_stat(st) } else {
+        let actual = mode_from_stat(st)
+        if actual == MODE_SYMLINK || fallback_mode == MODE_SYMLINK { actual } else { actual }
+    }
+    Option.Some(zero_stat_entry(name, oid, mode, 0u8))
+}
+
+pub fn stash_write_entries(git_dir: str, work_tree: str, source: Vec<IndexEntry>) -> Vec<IndexEntry> needs { std.sys.Fs } {
+    let out: Vec<IndexEntry> = []
+    for entry in source.clone() {
+        if entry_stage(entry.clone()) != 0u8 {
+            continue
+        }
+        match stash_snapshot_entry(git_dir, work_tree, entry.name.clone(), entry.mode) {
+            .Some(snap) => out.push(snap),
+            .None => (),
+        }
+    }
+    sort_index_entries(mut out)
+}
+
+pub fn stash_tree(git_dir: str, entries: Vec<IndexEntry>) -> Option<str> needs { std.sys.Fs } {
+    let tree = try { write_root_tree(git_dir, entries)? } catch { GitError.Message(_) => return Option.None }
+    Option.Some(tree)
+}
+
+pub fn stash_add_tree_entries(git_dir: str, work_tree: str, paths: Vec<str>) -> Vec<IndexEntry> needs { std.sys.Fs } {
+    let out: Vec<IndexEntry> = []
+    for path in paths.clone() {
+        match stash_snapshot_entry(git_dir, work_tree, path.clone(), 0u32) {
+            .Some(entry) => out.push(entry),
+            .None => (),
+        }
+    }
+    sort_index_entries(mut out)
+}

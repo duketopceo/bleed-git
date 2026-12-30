@@ -199,3 +199,52 @@ test "rebase conflict stops with stages and continue finishes cleanly" {
         assert head == "ref: refs/heads/feat\n"
     }
 }
+
+test "stash push saves tracked and untracked changes and pop restores them" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_setup_repo()?
+        std.sys.Fs.write("/repo/f.txt", b"changed\n")?
+        std.sys.Fs.write("/repo/u.txt", b"untracked\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "stash", "push", "-u", "-m", "mine"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("Saved working directory and index state On main: mine")
+        assert std.text.from_utf8_slice(std.sys.Fs.read("/repo/f.txt")?)? == "a\nb\nc\n"
+        assert std.sys.Fs.exists("/repo/u.txt")? == false
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "stash", "list"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "stash@{0}: On main: mine\n"
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "stash", "pop"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("Dropped refs/stash@{0}")
+        assert std.text.from_utf8_slice(std.sys.Fs.read("/repo/f.txt")?)? == "changed\n"
+        assert std.text.from_utf8_slice(std.sys.Fs.read("/repo/u.txt")?)? == "untracked\n"
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "stash", "list"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "stash apply index, drop, show, and clear preserve stock contracts" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_setup_repo()?
+        std.sys.Fs.write("/repo/f.txt", b"changed\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "stash", "push", "-q", "-m", "one"]), "/work") == 0
+        std.sys.Fs.write("/repo/f.txt", b"second\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "stash", "push", "-q", "-m", "two"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "stash", "show"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("1 file changed")
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "stash", "drop", "stash@{1}"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("Dropped refs/stash@{1}")
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "stash", "apply"]), "/work") == 0
+        assert std.text.from_utf8_slice(std.sys.Fs.read("/repo/f.txt")?)? == "second\n"
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "stash", "clear"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "stash", "list"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}

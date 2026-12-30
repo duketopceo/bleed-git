@@ -2,7 +2,7 @@
 
 Stock Git 2.56.1 parity target: 149 builtins plus `submodule`, `daemon`, and `http-backend` (152 names).
 
-Status reflects the current working tree: U12 core merge, replay, and rebase are present; the rest of U12 and U13–U16 remain deferred. Unimplemented commands and flags exit 129.
+Status reflects the current working tree: U12 core merge, replay, rebase, and stash are present; the rest of U12 and U13–U16 remain deferred. Unimplemented commands and flags exit 129.
 
 ## Summary
 
@@ -135,7 +135,7 @@ Status reflects the current working tree: U12 core merge, replay, and rebase are
 | `show-ref` | Implemented | Implemented in U4 with `--head`, `-d`/`--dereference`, `--tags`, `--heads`, `--hash`, `--abbrev`, `--verify`, `--exists`, and `--quiet`. |
 | `sparse-checkout` | Deferred | Deferred; exits 129. |
 | `stage` | Implemented | Implemented in U6 as the `add` alias. |
-| `stash` | Deferred | Deferred; exits 129. |
+| `stash` | Implemented | U12: `push`/`save`, `-u`/`--include-untracked`, `-m`, `-q`, `list`, `show`, `apply`, `pop`, `drop`, `clear`, `--index`, selectors, and stock-compatible stash commit and reflog structure. |
 | `status` | Implemented | Implemented in U6 with ignore matching, pathspecs, XY codes `A/M/D/R/C/T`, untracked and ignored entries, and `--porcelain`/`--short`/`--long`. Unmerged index stages wait for U12. |
 | `stripspace` | Implemented | Implemented in U7 for trimming, squeezing, comment stripping, and comment character selection. |
 | `submodule` | Deferred | Deferred; exits 129. |
