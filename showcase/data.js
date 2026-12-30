@@ -277,27 +277,11 @@ window.BLEED_GIT_DATA = {
   },
   "commands": {
     "total": 152,
-    "implemented": 142,
+    "implemented": 146,
     "partial": [
       {
-        "name": "cherry-pick",
-        "note": "U12 core: clean replay, conflicts, --continue, --abort, --skip, --no-commit, and -x. Multi-commit editing options remain deferred."
-      },
-      {
-        "name": "merge",
-        "note": "U12 core: fast-forward, clean three-way, --no-ff, --squash, --no-commit, --abort, --continue, -m, and conflict state. Octopus, recursive criss-cross, and full strategy matrix remain deferred."
-      },
-      {
-        "name": "pull",
-        "note": "In-process fetch then merge or rebase. Local-path fetch remains unsupported."
-      },
-      {
         "name": "rebase",
-        "note": "U12 core: non-interactive merge backend with --onto, pinned replay OIDs, progress, --continue, --abort, and --skip. Positional branch selection and advanced rewrite modes remain deferred."
-      },
-      {
-        "name": "revert",
-        "note": "U12 core: clean revert, conflicts, --continue, --abort, --skip, and --no-commit. Merge mainline selection remains deferred."
+        "note": "Non-interactive merge backend with --onto, --keep-base, --root, positional <branch>, dirty-worktree guard, progress, --continue, --abort, and --skip. Interactive rebase (-i) remains deferred."
       },
       {
         "name": "submodule--helper",
@@ -323,23 +307,23 @@ window.BLEED_GIT_DATA = {
       }
     ],
     "counts": {
-      "implemented": 142,
-      "partial": 6,
+      "implemented": 146,
+      "partial": 2,
       "deferred": 4
     }
   },
   "source": {
     "files": 196,
-    "lines": 44464,
+    "lines": 45344,
     "package_count": 3,
     "packages": {
       "git_cli": {
         "files": 123,
-        "lines": 29781
+        "lines": 30649
       },
       "git_core": {
         "files": 70,
-        "lines": 14654
+        "lines": 14666
       },
       "git_ext": {
         "files": 2,

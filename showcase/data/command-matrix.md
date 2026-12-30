@@ -28,7 +28,7 @@ Status reflects the current working tree after U16. Most named builtins are impl
 | `checkout--worker` | Implemented | Implemented in U7 with the stdin work-item protocol for path parity. |
 | `checkout-index` | Implemented | Implemented in U7 with `-a`, `-f`, `--stdin`, `-z`, `--prefix`, and pathspecs. |
 | `cherry` | Implemented | Uses patch IDs to list equivalent commits across upstream. |
-| `cherry-pick` | Partial | U12 core: clean replay, conflicts, `--continue`, `--abort`, `--skip`, `--no-commit`, and `-x`. Multi-commit editing options remain deferred. |
+| `cherry-pick` | Implemented | Clean replay, conflicts, `--continue`, `--abort`, `--skip`, `--no-commit`, `-x`, `-s`/`--signoff`, `-m`/`--mainline` merge picks, and `A..B` revision ranges. |
 | `clean` | Implemented | Implemented in U6 with `-n`/`--dry-run`, `-f`/`--force`, `-d`, `-x`, `-X`, `-q`/`--quiet`, and pathspecs. Refuses without `-f` under default `clean.requireForce`. |
 | `clone` | Implemented | Local hardlink/copy and `--bare` in U7; `--no-local` in U9; `git://` and smart HTTP protocol v2 clone in U10 and U11. HTTPS refuses with a recorded gap. |
 | `column` | Implemented | Formats input into columns with mode, width, padding, indent, and newline options. |
@@ -82,7 +82,7 @@ Status reflects the current working tree after U16. Most named builtins are impl
 | `mailinfo` | Implemented | Parses mailbox headers and writes patch output with stock metadata output. |
 | `mailsplit` | Implemented | Splits mboxes into numbered message files. |
 | `maintenance` | Implemented | Runs gc, commit-graph, multi-pack-index, and loose-object maintenance; scheduler registration is deferred. |
-| `merge` | Partial | U12 core: fast-forward, clean three-way, `--no-ff`, `--squash`, `--no-commit`, `--abort`, `--continue`, `-m`, and conflict state. Octopus, recursive criss-cross, and full strategy matrix remain deferred. |
+| `merge` | Implemented | Fast-forward, three-way, `--no-ff`, `--ff-only`, `--squash` (`SQUASH_MSG`), `--no-commit` (`MERGE_HEAD`), `--abort`, `--continue`, `-m`, `--allow-unrelated-histories`, multi-parent octopus merge, criss-cross virtual merge base, and `-s ours` / `-X ours\|theirs\|union`. |
 | `merge-base` | Implemented | Implemented in U7 with common-ancestor and `--is-ancestor` forms. |
 | `merge-file` | Implemented | U12: three-way file merge with `-p`, `-L`, `--diff3`, `--ours`, and `--theirs`. |
 | `merge-index` | Implemented | Runs the merge program per unmerged path with stage OIDs and modes; matches stock arguments and 128 failure status. |
@@ -105,11 +105,11 @@ Status reflects the current working tree after U16. Most named builtins are impl
 | `pickaxe` | Implemented | Delegates to log rendering with pickaxe filtering. |
 | `prune` | Implemented | Implemented in U9 with `-n`/`--dry-run`, `-v`/`--verbose`, and `--expire[=now|never]`. |
 | `prune-packed` | Implemented | Implemented in U9 with `-n`/`--dry-run` and `-q`/`--quiet`. |
-| `pull` | Partial | In-process fetch then merge or rebase. Local-path fetch remains unsupported. |
+| `pull` | Implemented | In-process fetch (`git://`, `http://`, local path, `file://`, explicit refspecs) followed by merge (`--ff-only`, `--no-ff`, `--squash`, `--no-commit`, `--allow-unrelated-histories`, octopus) or `--rebase`. |
 | `push` | Implemented | Implemented in U11 for local paths and smart HTTP protocol v2 with refspecs, `+`, `--force`, `--delete`, `--tags`, report-status, tracking reflogs, and non-bare checked-out branch refusal. HTTPS refuses with a recorded gap. |
 | `range-diff` | Implemented | Compares two commit ranges by patch equivalence and emits numbered differences. |
 | `read-tree` | Implemented | Implemented in U5 for a single tree-ish. |
-| `rebase` | Partial | U12 core: non-interactive merge backend with `--onto`, pinned replay OIDs, progress, `--continue`, `--abort`, and `--skip`. Positional branch selection and advanced rewrite modes remain deferred. |
+| `rebase` | Partial | Non-interactive merge backend with `--onto`, `--keep-base`, `--root`, positional `<branch>`, dirty-worktree guard, progress, `--continue`, `--abort`, and `--skip`. Interactive rebase (`-i`) remains deferred. |
 | `receive-pack` | Implemented | Implemented in U11 for `--advertise-refs`, `--stateless-rpc`, report-status, delete-refs, ofs-delta, and pack installation. Sideband progress and atomic push are deferred. |
 | `reflog` | Implemented | Implemented in U7 for show, `--format`, `-n`, `exists`, and expire/delete. |
 | `refs` | Implemented | Lists and migrates ref stores; reverse migration has known limits. |
@@ -125,7 +125,7 @@ Status reflects the current working tree after U16. Most named builtins are impl
 | `restore` | Implemented | Implemented in U7 for worktree and `--staged` restore, `--source`, and pathspecs. |
 | `rev-list` | Implemented | Implemented in U7 with revision ranges, `--all`, `-n`, `--reverse`, and pathspec limiting. |
 | `rev-parse` | Implemented | Implemented in U4 for repository info flags, refs, abbreviated OIDs, `--verify`, `--short`, `--abbrev-ref`, `--symbolic`, and `--symbolic-full-name`. U7 adds revision operators including `~N`, `^N`, `^{type}`, `^{}`, ranges, and `:path`. |
-| `revert` | Partial | U12 core: clean revert, conflicts, `--continue`, `--abort`, `--skip`, and `--no-commit`. Merge mainline selection remains deferred. |
+| `revert` | Implemented | Clean revert, conflicts, `--continue`, `--abort`, `--skip`, `--no-commit`, `-s`/`--signoff`, `-m`/`--mainline` merge reverts, and `A..B` revision ranges. |
 | `rm` | Implemented | Implemented in U6 with `-r`/`--recursive`, `-f`/`--force`, `--cached`, `-n`/`--dry-run`, `-q`/`--quiet`, `--ignore-unmatch`, and pathspecs. Modified files require `-f`. |
 | `send-pack` | Implemented | Implemented in U11 as the stdio push client wrapper with `--stdin`; signed-push options are accepted without signing. |
 | `shortlog` | Implemented | Groups commits by author with summary, numbered, email, merge, and revision selection flags. |
