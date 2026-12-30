@@ -468,3 +468,117 @@ test "merge diffstat counts newline-only changes like stock" {
         assert out.contains(" 1 file changed, 2 insertions(+), 1 deletion(-)\n")
     }
 }
+
+test "o10 merge octopus and squash state" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+        merge_test_env()
+        merge_test_clear()
+        assert run_in(merge_test_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        std.sys.Fs.write("/repo/base.txt", b"base\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "base.txt"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "base"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "b1"]), "/work") == 0
+        std.sys.Fs.write("/repo/b1.txt", b"1\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "b1.txt"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "b1"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "b2", "main"]), "/work") == 0
+        std.sys.Fs.write("/repo/b2.txt", b"2\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "b2.txt"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "b2"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        std.sys.Fs.write("/repo/m.txt", b"m\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "m.txt"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "main"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "merge", "b1", "b2"]), "/work") == 0
+        assert std.sys.Fs.read_text("/repo/b1.txt")? == "1\n"
+        assert std.sys.Fs.read_text("/repo/b2.txt")? == "2\n"
+        let head_oid = match git_core.resolve_ref("/repo/.git", "HEAD")? { .Some(v) => v, .None => "" }
+        let c = git_core.read_commit("/repo/.git", head_oid)?
+        assert c.parents.len() == 3u64
+        // Squash writes SQUASH_MSG without MERGE_HEAD and commit creates 1-parent commit
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "sq"]), "/work") == 0
+        std.sys.Fs.write("/repo/sq.txt", b"sq\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "sq.txt"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "sq"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "merge", "--squash", "sq"]), "/work") == 0
+        assert !std.sys.Fs.exists("/repo/.git/MERGE_HEAD")?
+        assert std.sys.Fs.exists("/repo/.git/SQUASH_MSG")?
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "--no-edit"]), "/work") == 0
+        assert !std.sys.Fs.exists("/repo/.git/SQUASH_MSG")?
+        let sq_head = match git_core.resolve_ref("/repo/.git", "HEAD")? { .Some(v) => v, .None => "" }
+        let sq_c = git_core.read_commit("/repo/.git", sq_head)?
+        assert sq_c.parents.len() == 1u64
+    }
+}
+
+test "o10 revert and cherry-pick mainline selection" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+        merge_test_env()
+        merge_test_clear()
+        assert run_in(merge_test_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        std.sys.Fs.write("/repo/base.txt", b"base\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "base.txt"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "base"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "feat"]), "/work") == 0
+        std.sys.Fs.write("/repo/feat.txt", b"feat\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "feat.txt"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "feat"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        std.sys.Fs.write("/repo/main.txt", b"main\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "main.txt"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "main"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "merge", "--no-ff", "-m", "merge feat", "feat"]), "/work") == 0
+        let merge_oid = match git_core.resolve_ref("/repo/.git", "HEAD")? { .Some(v) => v, .None => "" }
+        assert run_in(merge_test_args(["-C", "/repo", "revert", merge_oid.clone()]), "/work") == 128
+        assert run_in(merge_test_args(["-C", "/repo", "revert", "-m", "1", merge_oid]), "/work") == 0
+        assert std.sys.Fs.exists("/repo/main.txt")?
+        assert !std.sys.Fs.exists("/repo/feat.txt")?
+    }
+}
+
+test "o10 rebase positional branch and keep-base" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+        merge_test_env()
+        merge_test_clear()
+        assert run_in(merge_test_args(["init", "-q", "-b", "main", "/repo"]), "/work") == 0
+        std.sys.Fs.write("/repo/base.txt", b"base\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "base.txt"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "base"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "feat"]), "/work") == 0
+        std.sys.Fs.write("/repo/feat.txt", b"feat\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "feat.txt"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "feat"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        std.sys.Fs.write("/repo/main.txt", b"main\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "add", "main.txt"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qm", "main"]), "/work") == 0
+        let main_oid = match git_core.resolve_ref("/repo/.git", "HEAD")? { .Some(v) => v, .None => "" }
+        assert run_in(merge_test_args(["-C", "/repo", "rebase", "main", "feat"]), "/work") == 0
+        let head_oid = match git_core.resolve_ref("/repo/.git", "HEAD")? { .Some(v) => v, .None => "" }
+        let c = git_core.read_commit("/repo/.git", head_oid)?
+        assert c.parents.len() == 1u64
+        assert c.parents[0] == main_oid
+        assert std.sys.Fs.exists("/repo/main.txt")?
+        assert std.sys.Fs.exists("/repo/feat.txt")?
+    }
+}
+
+test "o10 local path fetch and pull" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Process.Test } {
+        merge_test_env()
+        merge_test_clear()
+        assert run_in(merge_test_args(["init", "-q", "-b", "main", "/upstream"]), "/work") == 0
+        std.sys.Fs.write("/upstream/a.txt", b"v1\n")?
+        assert run_in(merge_test_args(["-C", "/upstream", "add", "a.txt"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/upstream", "commit", "-qm", "v1"]), "/work") == 0
+        assert run_in(merge_test_args(["clone", "/upstream", "/local"]), "/work") == 0
+        std.sys.Fs.write("/upstream/a.txt", b"v2\n")?
+        assert run_in(merge_test_args(["-C", "/upstream", "add", "a.txt"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/upstream", "commit", "-qm", "v2"]), "/work") == 0
+        assert run_in(merge_test_args(["-C", "/local", "pull"]), "/work") == 0
+        assert std.sys.Fs.read_text("/local/a.txt")? == "v2\n"
+    }
+}
+

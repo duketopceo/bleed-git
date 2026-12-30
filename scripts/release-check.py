@@ -124,6 +124,7 @@ def main() -> int:
         ("G5 Blood lint", [blood, "lint"]),
         ("G4 Python harness", [sys.executable, "-m", "unittest", "bench/test_parity.py"]),
         ("G8 safety & concurrency", [sys.executable, "-m", "unittest", "bench/test_safety.py"]),
+        ("G8b O10 partial-command closure", [sys.executable, "-m", "unittest", "bench/test_o10.py"]),
         ("G6 functional parity (21 cases)", [sys.executable, "bench/parity.py", "--impl", "blood", "--binary", "./bin/git", "--check"]),
     ]
     if args.with_r12:
