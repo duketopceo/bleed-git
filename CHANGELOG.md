@@ -2,6 +2,23 @@
 
 All notable changes to Bleed-Git are documented here.
 
+## [0.2.0] - 2026-12-30 (Partial-Command Closure + CLI Install & Doctor)
+
+### Added
+- Built-in pure-Blood `bleed-git install` (`--prefix`, `--name`, `--source`, `--as-git`, `--symlink`, `--uninstall`) writing atomic `0755` executables without shelling out.
+- Built-in pure-Blood `bleed-git doctor` (`--json` supported) checking binary version/size, installation and `PATH`, Blood toolchain, transport availability, and current repository health (HEAD, object/ref format, config, index, stale lockfiles, and in-progress merge/sequencer state).
+- Standalone curl-pipeable installer `scripts/install.sh` with `SHA256SUMS` verification and automatic `--from-source` fallback.
+- Phase 1 O10 partial-command closure:
+  - `cherry-pick` and `revert`: `-m`/`--mainline` merge selection, separate `-s`/`--signoff` vs `-x`, `A..B` revision ranges, and fixed multi-commit `--continue`/`--skip` queue state.
+  - `merge` & `commit`: `--allow-unrelated-histories`, `SQUASH_MSG` state (single-parent squash commits), multi-parent octopus merge with exit-2 conflict refusal, recursive virtual merge bases for criss-cross graphs, and `MERGE_HEAD` parent consumption in `git commit`.
+  - `rebase`: positional `<branch>`, `--keep-base`, `--root`, `--onto` ancestor safety, and dirty-worktree guard.
+  - `fetch`, `pull`, & `clone`: pure-Blood local-path and `file://` fetch with refspecs, `FETCH_HEAD` resolution in `git_core`, local clone remote/tracking config, and `pull` forwarding of `--allow-unrelated-histories` and multi-head targets.
+  - `checkout --orphan`: true unborn branch creation without parent linkage.
+- End-to-end O10 + CLI install/doctor verification suite (`bench/test_o10.py`, gate `G8b`) and 4 MemFs Blood unit tests (`packages/git_cli/cmds/merge_tests.blood`).
+
+### Updated
+- Command parity matrix updated from `142 / 6 / 4` to `146 implemented, 2 partial (rebase, submodule--helper), 4 deferred` out of 152 commands.
+
 ## [0.1.0] - 2026-12-29 (Experimental Developer Preview)
 
 ### Added

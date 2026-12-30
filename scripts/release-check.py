@@ -44,6 +44,7 @@ REQUIRED_DOCS = [
     "docs/release-notes-v0.1.0.md",
     "docs/release-review.md",
     "docs/parity/command-matrix.md",
+    "scripts/install.sh",
     ".github/workflows/ci.yml",
     "showcase/index.html",
     "showcase/data.js",

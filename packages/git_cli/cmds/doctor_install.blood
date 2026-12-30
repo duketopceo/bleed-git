@@ -1,0 +1,476 @@
+namespace git_cli
+
+priv fn cli_env_path_entries() -> Vec<str> needs { std.sys.Env } {
+    let raw = match std.sys.Env.var("PATH") {
+        .Some(v) => v,
+        .None => return [],
+    }
+    let out: Vec<str> = []
+    for part in std.text.split(raw, ":") {
+        let trimmed = part.trim()
+        if trimmed.len() > 0u64 {
+            out.push(trimmed)
+        }
+    }
+    out
+}
+
+priv fn cli_find_on_path(bin_name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let dirs = cli_env_path_entries()
+    for dir in dirs {
+        let cand = std.path.join(dir, bin_name)
+        let ok = try {
+            let st = std.sys.Fs.stat(cand)?
+            st.kind is .File
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if ok {
+            return Option.Some(cand)
+        }
+    }
+    Option.None
+}
+
+priv fn cli_dir_on_path(target_dir: str) -> bool needs { std.sys.Env } {
+    let norm = std.path.normalize(target_dir)
+    let dirs = cli_env_path_entries()
+    for dir in dirs {
+        if std.path.normalize(dir) == norm {
+            return true
+        }
+    }
+    false
+}
+
+priv fn cli_self_binary(cwd: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let arg0_opt = std.sys.Env.arg0_bytes()
+    let raw = match arg0_opt {
+        .Some(b) => try { std.bytes.to_str(b.view_of())? } catch { std.Malformed { .. } => return Option.None },
+        .None => return Option.None,
+    }
+    if raw.len() == 0u64 {
+        return Option.None
+    }
+    if raw.contains("/") {
+        let joined = if std.path.is_abs(raw) { raw.clone() } else { std.path.join(cwd, raw) }
+        let resolved = try { std.sys.Fs.resolve(joined)? } catch { std.sys.IoError { .. } => std.path.normalize(joined) }
+        return Option.Some(resolved)
+    }
+    match cli_find_on_path(raw) {
+        .Some(found) => {
+            let resolved = try { std.sys.Fs.resolve(found)? } catch { std.sys.IoError { .. } => found.clone() }
+            Option.Some(resolved)
+        }
+        .None => Option.None,
+    }
+}
+
+priv fn cli_default_prefix() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("HOME") {
+        .Some(home) => std.path.join(std.path.join(home, ".local"), "bin"),
+        .None => "/usr/local/bin",
+    }
+}
+
+priv fn cli_file_size(path: str) -> Option<u64> needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        Option.Some(st.len)
+    } catch {
+        std.sys.IoError { .. } => Option.None
+    }
+}
+
+priv fn cli_json_escape(s: str) -> str {
+    let out = ""
+    let i = 0u64
+    while i < s.len() {
+        let ch = s[i..i + 1u64]
+        if ch == "\\" { out = "${out}\\\\" }
+        else if ch == "\"" { out = "${out}\\\"" }
+        else if ch == "\n" { out = "${out}\\n" }
+        else if ch == "\r" { out = "${out}\\r" }
+        else if ch == "\t" { out = "${out}\\t" }
+        else { out = "${out}${ch}" }
+        i = i + 1u64
+    }
+    out
+}
+
+priv fn doctor_usage() -> str {
+    "usage: bleed-git doctor [--json]\n\nCheck Bleed-Git installation, PATH configuration, toolchain, transports, and current repository health.\n"
+}
+
+pub fn run_doctor(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let as_json = false
+    for arg in opts.command_args {
+        if arg == "--json" {
+            as_json = true
+        } else if arg == "-h" || arg == "--help" {
+            write_stdout(doctor_usage())
+            return 0u8
+        } else {
+            write_stderr("error: unknown option `${arg}'\n${doctor_usage()}")
+            return 129u8
+        }
+    }
+
+    let ver = version_text().trim()
+    let self_bin = match cli_self_binary(opts.cwd) { .Some(v) => v, .None => "(unknown)" }
+    let self_size = match cli_file_size(self_bin) { .Some(sz) => sz, .None => 0u64 }
+
+    let prefix = cli_default_prefix()
+    let installed_path = match cli_find_on_path("bleed-git") {
+        .Some(p) => p,
+        .None => {
+            let def = std.path.join(prefix, "bleed-git")
+            let exists = try { std.sys.Fs.exists(def)? } catch { std.sys.IoError { .. } => false }
+            if exists { def } else { "" }
+        }
+    }
+    let prefix_in_path = cli_dir_on_path(prefix)
+    let stock_git = match cli_find_on_path("git") { .Some(p) => p, .None => "" }
+    let blood_bin = match cli_find_on_path("blood") {
+        .Some(p) => p,
+        .None => match std.sys.Env.var("HOME") {
+            .Some(home) => {
+                let cand = std.path.join(std.path.join(std.path.join(home, ".blood"), "bin"), "blood")
+                let exists = try { std.sys.Fs.exists(cand)? } catch { std.sys.IoError { .. } => false }
+                if exists { cand } else { "" }
+            }
+            .None => "",
+        },
+    }
+
+    let in_repo = false
+    let repo_git_dir = ""
+    let repo_head = ""
+    let repo_obj_fmt = ""
+    let repo_ref_fmt = ""
+    let repo_config_ok = true
+    let repo_index_ok = true
+    let repo_index_entries = 0u64
+    let stale_locks: Vec<str> = []
+    let active_ops: Vec<str> = []
+    let hard_errors = 0u64
+
+    let discovered: Option<git_core.Repo> = match opts.git_dir {
+        .Some(gd) => Option.Some(git_core.Repo { git_dir: gd.clone(), work_tree: opts.work_tree.clone(), is_bare: opts.work_tree is .None }),
+        .None => git_core.discover_repo(opts.cwd, Option.None, Option.None),
+    }
+    match discovered {
+        .Some(repo) => {
+            in_repo = true
+            repo_git_dir = repo.git_dir.clone()
+            repo_obj_fmt = if git_core.repo_object_len(repo.git_dir) == 32u64 { "sha256" } else { "sha1" }
+            repo_ref_fmt = git_core.repo_ref_storage(repo.git_dir)
+            let sym: Option<str> = try { git_core.read_symbolic_ref(repo.git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+            let resolved: Option<str> = try { git_core.resolve_ref(repo.git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+            repo_head = match sym {
+                .Some(target) => match resolved {
+                    .Some(oid) => "${target} (${oid[0..7]})",
+                    .None => "${target} (unborn)",
+                },
+                .None => match resolved {
+                    .Some(oid) => "detached at ${oid[0..7]}",
+                    .None => "(unreadable)",
+                },
+            }
+            let cfg_ok = try { let _c = load_local_config(repo.git_dir)?; true } catch { git_core.ConfigError.Message(_) => false }
+            repo_config_ok = cfg_ok
+            if !cfg_ok { hard_errors = hard_errors + 1u64 }
+            if !repo.is_bare {
+                let idx_path = std.path.join(repo.git_dir, "index")
+                let idx_exists = try { std.sys.Fs.exists(idx_path)? } catch { std.sys.IoError { .. } => false }
+                if idx_exists {
+                    let idx_res: Option<u64> = try { Option.Some(git_core.read_index(repo.git_dir)?.entries.len()) } catch { git_core.GitError.Message(_) => Option.None }
+                    match idx_res {
+                        .Some(n) => repo_index_entries = n,
+                        .None => {
+                            repo_index_ok = false
+                            hard_errors = hard_errors + 1u64
+                        }
+                    }
+                }
+            }
+            for lk in ["index.lock", "HEAD.lock", "packed-refs.lock", "config.lock"] {
+                let lp = std.path.join(repo.git_dir, lk)
+                let ex = try { std.sys.Fs.exists(lp)? } catch { std.sys.IoError { .. } => false }
+                if ex {
+                    stale_locks.push(lk.clone())
+                    hard_errors = hard_errors + 1u64
+                }
+            }
+            for op in ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "SQUASH_MSG"] {
+                let op_path = std.path.join(repo.git_dir, op)
+                let ex = try { std.sys.Fs.exists(op_path)? } catch { std.sys.IoError { .. } => false }
+                if ex { active_ops.push(op.clone()) }
+            }
+        }
+        .None => ()
+    }
+
+    if as_json {
+        let healthy = if hard_errors == 0u64 { "true" } else { "false" }
+        let installed_json = if installed_path.len() > 0u64 { "\"${cli_json_escape(installed_path)}\"" } else { "null" }
+        let stock_json = if stock_git.len() > 0u64 { "\"${cli_json_escape(stock_git)}\"" } else { "null" }
+        let blood_json = if blood_bin.len() > 0u64 { "\"${cli_json_escape(blood_bin)}\"" } else { "null" }
+        let p_in_path = if prefix_in_path { "true" } else { "false" }
+        let in_repo_s = if in_repo { "true" } else { "false" }
+        let cfg_s = if repo_config_ok { "true" } else { "false" }
+        let idx_s = if repo_index_ok { "true" } else { "false" }
+        let out = "{\n"
+        out = "${out}  \"healthy\": ${healthy},\n"
+        out = "${out}  \"version\": \"${cli_json_escape(ver)}\",\n"
+        out = "${out}  \"binary\": \"${cli_json_escape(self_bin)}\",\n"
+        out = "${out}  \"binary_bytes\": ${self_size},\n"
+        out = "${out}  \"installed_bleed_git\": ${installed_json},\n"
+        out = "${out}  \"default_prefix\": \"${cli_json_escape(prefix)}\",\n"
+        out = "${out}  \"default_prefix_on_path\": ${p_in_path},\n"
+        out = "${out}  \"path_git\": ${stock_json},\n"
+        out = "${out}  \"blood_toolchain\": ${blood_json},\n"
+        out = "${out}  \"transports\": {\"supported\": [\"local\", \"file://\", \"git://\", \"http://\"], \"unsupported\": [\"https://\", \"ssh://\"]},\n"
+        out = "${out}  \"repo\": {\"detected\": ${in_repo_s}, \"git_dir\": \"${cli_json_escape(repo_git_dir)}\", \"head\": \"${cli_json_escape(repo_head)}\", \"object_format\": \"${repo_obj_fmt}\", \"ref_format\": \"${repo_ref_fmt}\", \"config_ok\": ${cfg_s}, \"index_ok\": ${idx_s}, \"index_entries\": ${repo_index_entries}, \"stale_locks\": ${stale_locks.len()}, \"active_ops\": ${active_ops.len()}}\n"
+        out = "${out}}\n"
+        write_stdout(out)
+        return if hard_errors == 0u64 { 0u8 } else { 1u8 }
+    }
+
+    write_stdout("Bleed-Git Doctor\n")
+    write_stdout("================\n")
+    write_stdout("[OK]   version      ${ver}\n")
+    if self_size > 0u64 {
+        let kb = self_size / 1024u64
+        write_stdout("[OK]   binary       ${self_bin} (${kb} KiB)\n")
+    } else {
+        write_stdout("[INFO] binary       ${self_bin}\n")
+    }
+    if installed_path.len() > 0u64 {
+        write_stdout("[OK]   install      ${installed_path}\n")
+    } else {
+        write_stdout("[WARN] install      bleed-git not found on PATH or in ${prefix} (run: ${self_bin} install)\n")
+    }
+    if prefix_in_path {
+        write_stdout("[OK]   PATH         ${prefix} is on PATH\n")
+    } else {
+        write_stdout("[INFO] PATH         ${prefix} is not on PATH (add: export PATH=\"${prefix}:$$PATH\")\n")
+    }
+    if stock_git.len() > 0u64 {
+        write_stdout("[OK]   stock git    ${stock_git}\n")
+    } else {
+        write_stdout("[INFO] stock git    not found on PATH\n")
+    }
+    if blood_bin.len() > 0u64 {
+        write_stdout("[OK]   blood        ${blood_bin}\n")
+    } else {
+        write_stdout("[INFO] blood        not found (needed only for building from source)\n")
+    }
+    write_stdout("[OK]   transports   local path, file://, git://, http:// (protocol v2)\n")
+    write_stdout("[INFO] limits       https:// and ssh:// unsupported (Blood 0.0.23 std lacks TLS 1.3 + X.509)\n")
+
+    if in_repo {
+        write_stdout("\nRepository Health\n")
+        write_stdout("-----------------\n")
+        write_stdout("[OK]   git_dir      ${repo_git_dir}\n")
+        write_stdout("[OK]   HEAD         ${repo_head}\n")
+        write_stdout("[OK]   storage      object=${repo_obj_fmt}, refs=${repo_ref_fmt}\n")
+        if repo_config_ok {
+            write_stdout("[OK]   config       valid\n")
+        } else {
+            write_stdout("[FAIL] config       failed to parse ${repo_git_dir}/config\n")
+        }
+        if repo_index_ok {
+            write_stdout("[OK]   index        readable (${repo_index_entries} entries)\n")
+        } else {
+            write_stdout("[FAIL] index        failed to read ${repo_git_dir}/index\n")
+        }
+        if stale_locks.is_empty() {
+            write_stdout("[OK]   locks        none\n")
+        } else {
+            for lk in stale_locks {
+                write_stdout("[FAIL] locks        lockfile present: ${repo_git_dir}/${lk}\n")
+            }
+        }
+        if !active_ops.is_empty() {
+            for op in active_ops {
+                write_stdout("[INFO] state        in-progress state file: ${op}\n")
+            }
+        }
+    } else {
+        write_stdout("\n[INFO] repository   not inside a Git repository\n")
+    }
+
+    if hard_errors == 0u64 {
+        write_stdout("\nResult: healthy\n")
+        0u8
+    } else {
+        write_stdout("\nResult: ${hard_errors} issue(s) found\n")
+        1u8
+    }
+}
+
+priv fn install_usage() -> str {
+    "usage: bleed-git install [--prefix <dir>] [--name <bin>] [--source <path>] [--as-git] [--symlink] [--uninstall]\n\nInstall Bleed-Git into <prefix>/<name> (default: ~/.local/bin/bleed-git) with 0755 permissions.\n"
+}
+
+priv fn install_write_exec(dst: str, data: Vec<u8>) -> Option<str> needs { std.sys.Fs } {
+    let tmp = "${dst}.tmp.bleed"
+    let fd = try {
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), .ReadWriteCreateTrunc, 493u32)?
+    } catch {
+        std.sys.IoError { .. } => return Option.Some("could not create '${tmp}'")
+    }
+    let wrote = try {
+        std.sys.Fs.write_all(fd, data.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if !wrote {
+        let _ = try { std.sys.Fs.remove(tmp)?; true } catch { std.sys.IoError { .. } => false }
+        return Option.Some("could not write '${tmp}'")
+    }
+    let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
+    try {
+        std.sys.Fs.rename(tmp, dst)?
+        Option.None
+    } catch {
+        std.sys.IoError { .. } => {
+            let _ = try { std.sys.Fs.remove(tmp)?; true } catch { std.sys.IoError { .. } => false }
+            Option.Some("could not move '${tmp}' to '${dst}'")
+        }
+    }
+}
+
+pub fn run_install(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let prefix = cli_default_prefix()
+    let bin_name = "bleed-git"
+    let source_override: Option<str> = Option.None
+    let as_git = false
+    let use_symlink = false
+    let uninstall = false
+    let i = 0u64
+    let args = opts.command_args
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--prefix" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `--prefix' requires a value\n${install_usage()}"); return 129u8 }
+            prefix = args[i].clone()
+        } else if arg.starts_with("--prefix=") {
+            prefix = arg[9..arg.len()].clone()
+        } else if arg == "--name" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `--name' requires a value\n${install_usage()}"); return 129u8 }
+            bin_name = args[i].clone()
+        } else if arg.starts_with("--name=") {
+            bin_name = arg[7..arg.len()].clone()
+        } else if arg == "--source" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `--source' requires a value\n${install_usage()}"); return 129u8 }
+            source_override = Option.Some(args[i].clone())
+        } else if arg.starts_with("--source=") {
+            source_override = Option.Some(arg[9..arg.len()].clone())
+        } else if arg == "--as-git" {
+            as_git = true
+        } else if arg == "--symlink" {
+            use_symlink = true
+        } else if arg == "--uninstall" {
+            uninstall = true
+        } else if arg == "-h" || arg == "--help" {
+            write_stdout(install_usage())
+            return 0u8
+        } else {
+            write_stderr("error: unknown option `${arg}'\n${install_usage()}")
+            return 129u8
+        }
+        i = i + 1u64
+    }
+
+    let prefix_abs = std.path.normalize(if std.path.is_abs(prefix) { prefix.clone() } else { std.path.join(opts.cwd, prefix) })
+    let dst = std.path.join(prefix_abs, bin_name)
+
+    if uninstall {
+        let removed = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
+        if removed {
+            write_stdout("Removed ${dst}\n")
+        } else {
+            write_stdout("Not installed at ${dst}\n")
+        }
+        let git_link = std.path.join(prefix_abs, "git")
+        let link_target: Option<str> = try { Option.Some(std.sys.Fs.read_link(git_link)?) } catch { std.sys.IoError { .. } => Option.None }
+        match link_target {
+            .Some(t) => if t == bin_name || t == dst {
+                let _ = try { std.sys.Fs.remove(git_link)?; true } catch { std.sys.IoError { .. } => false }
+                write_stdout("Removed ${git_link}\n")
+            },
+            .None => (),
+        }
+        return 0u8
+    }
+
+    let src = match source_override {
+        .Some(p) => std.path.normalize(if std.path.is_abs(p) { p.clone() } else { std.path.join(opts.cwd, p) }),
+        .None => match cli_self_binary(opts.cwd) {
+            .Some(p) => p,
+            .None => {
+                write_stderr("fatal: could not locate current executable; pass --source <path>\n")
+                return 128u8
+            }
+        },
+    }
+
+    try { std.sys.Fs.make_dir_all(prefix_abs)? } catch {
+        std.sys.IoError { .. } => {
+            write_stderr("fatal: could not create directory '${prefix_abs}'\n")
+            return 128u8
+        }
+    }
+
+    if use_symlink {
+        let _ = try { std.sys.Fs.remove(dst)?; true } catch { std.sys.IoError { .. } => false }
+        try { std.sys.Fs.symlink(src, dst)? } catch {
+            std.sys.IoError { .. } => {
+                write_stderr("fatal: could not symlink '${dst}' -> '${src}'\n")
+                return 128u8
+            }
+        }
+        write_stdout("Linked ${dst} -> ${src}\n")
+    } else if std.path.normalize(src) == std.path.normalize(dst) {
+        write_stdout("Already installed at ${dst}\n")
+    } else {
+        let data = try { std.sys.Fs.read(src)? } catch {
+            std.sys.IoError { .. } => {
+                write_stderr("fatal: could not read binary '${src}'\n")
+                return 128u8
+            }
+        }
+        match install_write_exec(dst, data) {
+            .Some(err) => {
+                write_stderr("fatal: ${err}\n")
+                return 128u8
+            }
+            .None => write_stdout("Installed ${bin_name} -> ${dst}\n"),
+        }
+    }
+
+    if as_git && bin_name != "git" {
+        let git_dst = std.path.join(prefix_abs, "git")
+        let _ = try { std.sys.Fs.remove(git_dst)?; true } catch { std.sys.IoError { .. } => false }
+        try { std.sys.Fs.symlink(bin_name, git_dst)? } catch {
+            std.sys.IoError { .. } => {
+                write_stderr("fatal: could not symlink '${git_dst}' -> '${bin_name}'\n")
+                return 128u8
+            }
+        }
+        write_stdout("Linked ${git_dst} -> ${bin_name} (shadows stock git when ${prefix_abs} precedes it on PATH)\n")
+    }
+
+    if !cli_dir_on_path(prefix_abs) {
+        write_stdout("Add to PATH: export PATH=\"${prefix_abs}:$$PATH\"\n")
+    }
+    write_stdout("Verify with: ${dst} doctor\n")
+    0u8
+}

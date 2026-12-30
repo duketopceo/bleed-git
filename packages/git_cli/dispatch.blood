@@ -454,6 +454,12 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "count-objects" {
         return run_count_objects(opts)
     }
+    if name == "doctor" {
+        return run_doctor(opts)
+    }
+    if name == "install" {
+        return run_install(opts)
+    }
     if is_known_command(name) {
         return report_not_implemented(name)
     }
@@ -506,6 +512,7 @@ pub fn is_known_command(name: str) -> bool {
         "diff-pairs",
         "diff-tree",
         "difftool",
+        "doctor",
         "fast-export",
         "fast-import",
         "fetch",
@@ -529,6 +536,7 @@ pub fn is_known_command(name: str) -> bool {
         "index-pack",
         "init",
         "init-db",
+        "install",
         "interpret-trailers",
         "last-modified",
         "log",

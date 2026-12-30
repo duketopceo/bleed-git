@@ -313,13 +313,13 @@ window.BLEED_GIT_DATA = {
     }
   },
   "source": {
-    "files": 196,
-    "lines": 45344,
+    "files": 197,
+    "lines": 45828,
     "package_count": 3,
     "packages": {
       "git_cli": {
-        "files": 123,
-        "lines": 30649
+        "files": 124,
+        "lines": 31133
       },
       "git_core": {
         "files": 70,

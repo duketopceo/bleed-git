@@ -11,8 +11,10 @@ integrity with stock Git (`git fsck --full --strict`).
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -551,6 +553,58 @@ class O10PartialCommandTests(unittest.TestCase):
             rev_tree = self._git("rev-parse", "HEAD^{tree}", cwd=d, stock=True).stdout.decode().strip()
             trees[label] = (octo_tree, rev_tree)
         self.assertEqual(trees["blood"], trees["stock"])
+
+    # ---- doctor & install CLI ----
+
+    def test_doctor_text_json_and_stale_lock_detection(self) -> None:
+        self._commit("hello.txt", "hi\n", "init")
+        res = self._git("doctor")
+        self.assertEqual(res.returncode, 0, res.stderr.decode(errors="replace"))
+        out = res.stdout.decode()
+        self.assertIn("Bleed-Git Doctor", out)
+        self.assertIn("Result: healthy", out)
+
+        jres = self._git("doctor", "--json")
+        self.assertEqual(jres.returncode, 0, jres.stderr.decode(errors="replace"))
+        payload = json.loads(jres.stdout.decode())
+        self.assertTrue(payload["healthy"])
+        self.assertTrue(payload["repo"]["detected"])
+        self.assertEqual(payload["repo"]["object_format"], "sha1")
+        self.assertEqual(payload["repo"]["stale_locks"], 0)
+
+        # Stale index.lock must be flagged and return exit 1
+        lock = self.repo / ".git" / "index.lock"
+        lock.write_text("stale", encoding="utf-8")
+        bad = self._git("doctor", "--json")
+        self.assertEqual(bad.returncode, 1)
+        bad_payload = json.loads(bad.stdout.decode())
+        self.assertFalse(bad_payload["healthy"])
+        self.assertEqual(bad_payload["repo"]["stale_locks"], 1)
+        lock.unlink()
+
+    def test_cli_install_as_git_and_uninstall(self) -> None:
+        prefix = self.tmp / "bin"
+        inst = self._git("install", "--prefix", str(prefix), "--as-git")
+        self.assertEqual(inst.returncode, 0, inst.stderr.decode(errors="replace"))
+        installed = prefix / "bleed-git"
+        git_link = prefix / "git"
+        self.assertTrue(installed.exists())
+        self.assertTrue(git_link.is_symlink())
+        self.assertTrue(bool(installed.stat().st_mode & stat.S_IXUSR))
+
+        # Run the freshly installed binary directly
+        ver = _run(installed, ["--version"], self.repo, self.home)
+        self.assertEqual(ver.returncode, 0)
+        self.assertIn("git version 2.56.1 (blood 0.0.23)", ver.stdout.decode())
+
+        doc = _run(installed, ["doctor"], self.repo, self.home)
+        self.assertEqual(doc.returncode, 0, doc.stderr.decode(errors="replace"))
+
+        # Uninstall cleans both bleed-git and the git symlink
+        un = self._git("install", "--prefix", str(prefix), "--uninstall")
+        self.assertEqual(un.returncode, 0, un.stderr.decode(errors="replace"))
+        self.assertFalse(installed.exists())
+        self.assertFalse(git_link.exists())
 
 
 if __name__ == "__main__":

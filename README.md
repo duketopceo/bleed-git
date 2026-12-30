@@ -2,7 +2,7 @@
 
 An experimental clean-room Git engine and CLI written in pure [Blood](https://blood-lang.org) 0.0.23.
 
-> **Experimental developer preview (v0.1.0).** Bleed-Git is not a drop-in production replacement for stock Git. HTTPS transport is unsupported because Blood 0.0.23 lacks a native TLS 1.3 and X.509 certificate verification stack. Six commands are partial and four are deferred. Keep backups of repositories you cannot afford to lose.
+> **Experimental developer preview (v0.2.0).** Bleed-Git is not a drop-in production replacement for stock Git. HTTPS transport is unsupported because Blood 0.0.23 lacks a native TLS 1.3 and X.509 certificate verification stack. Two commands are partial (`rebase`, `submodule--helper`) and four are deferred. Keep backups of repositories you cannot afford to lose.
 
 - **Zero FFI, zero C shims, zero shelling out to stock Git.** Only `packages/git_ext` uses `.Process` for user-configured hooks, credential helpers, and difftools.
 - **Compatibility target:** Stock Git 2.56.1.
@@ -29,18 +29,32 @@ Measured on one Apple M1 Max host (5 runs after 1 warmup run) against Stock Git 
 |---|---|---|
 | HTTPS (`https://`) remotes | **Unsupported.** Refuses explicitly with an error; no insecure skip-verify fallback. Plain HTTP smart transport and `git://` work. | [`docs/blood-gaps.md`](docs/blood-gaps.md) |
 | SSH (`ssh://`, `git@...`) remotes | **Unsupported** in v0.1.0. | [`docs/compatibility.md`](docs/compatibility.md) |
-| Partial commands (6 of 152) | `cherry-pick`, `merge`, `pull`, `rebase`, `revert`, `submodule--helper` (core flows work; advanced modes like octopus/criss-cross merge, rename conflicts, and interactive rebase remain incomplete). | [`docs/parity/command-matrix.md`](docs/parity/command-matrix.md) |
+| Partial commands (2 of 152) | `rebase` (non-interactive `<branch>`, `--onto`, `--keep-base`, `--root` complete; interactive `-i` deferred), `submodule--helper` (internal protocol parity incomplete). | [`docs/parity/command-matrix.md`](docs/parity/command-matrix.md) |
 | Deferred commands (4 of 152) | `remote-ext`, `remote-fd`, `upload-archive`, `upload-archive--writer` exit 129. | [`docs/parity/command-matrix.md`](docs/parity/command-matrix.md) |
-| Other limits | Protocol v2 only; IPv4 sequential daemon; `archive` writes tar only; `--graph` deferred; macOS arm64 verified only (Linux/Windows untested). | [`docs/compatibility.md`](docs/compatibility.md) |
+| Other limits | Protocol v2 only; IPv4 sequential daemon; `archive` writes tar only; `--graph` deferred; macOS arm64 and Linux x86_64 verified in CI (Windows unsupported). | [`docs/compatibility.md`](docs/compatibility.md) |
 
 ## Quick Start
+
+### One-line CLI install
+
+Installs `bleed-git` into `~/.local/bin/bleed-git` (without shadowing stock `git`) and runs `bleed-git doctor`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/duketopceo/bleed-git/main/scripts/install.sh | sh
+bleed-git doctor
+```
+
+Pass `--as-git` to also symlink `git -> bleed-git`, or `--from-source` to compile locally with Blood 0.0.23.
+
+### Build and install from source
 
 Requires pinned **Blood 0.0.23** (`~/.blood/bin/blood`) and Python 3.11+ for parity and safety suites. See [`docs/install.md`](docs/install.md) for setup details.
 
 ```sh
 ~/.blood/bin/blood build packages/git_cli/main.blood -o bin/git
-./bin/git --version
-# git version 2.56.1 (blood 0.0.23)
+./bin/git install          # installs ~/.local/bin/bleed-git
+bleed-git doctor           # checks binary, PATH, toolchain, transports, and repo health
+bleed-git doctor --json    # machine-readable diagnostics
 ```
 
 Note: invoke `blood build` with `packages/git_cli/main.blood` from the workspace root; bare `blood build` does not select the CLI entry point.
