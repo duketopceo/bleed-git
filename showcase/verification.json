@@ -99,11 +99,11 @@
       "O5 GitHub Actions CI passing on macos-15 and ubuntu-24.04 (run 52680745326)",
       "O6 source packaging & SHA-256 checksums script (scripts/package-release.sh)",
       "O7 single 22 s Transfuse-style blood explainer film, poster, and local showcase",
-      "O8 public open-source repo live at github.com/duketopceo/bleed-git",
+      "O8 public open-source repo & v0.1.0 GitHub Release live at github.com/duketopceo/bleed-git",
       "Fresh R12 benchmark: 21 of 21 cases pass (1.52x aggregate, 3.88 MB binary)"
     ],
     "before": [
-      "Tag v0.1.0, attach dist/ archives + SHA256SUMS as a GitHub Release, and post on X"
+      "Phase 0 complete — v0.1.0 tagged and published with source, darwin-arm64 binary, and SHA256SUMS"
     ],
     "after": [
       "HTTPS via Blood-native TLS 1.3 and X.509 verification (O9)",
