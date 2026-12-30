@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070203">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <title>Bleed-Git — Git, entirely in Blood.</title>
+  <meta name="description" content="Bleed-Git is a clean-room Git engine and CLI written in pure Blood. 21 of 21 R12 benchmark cases, 152 command names, MIT licensed.">
+  <link rel="preload" href="assets/fonts/BodoniModa-Variable.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="preload" href="assets/fonts/IBMPlexSans-Variable.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script src="data.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <noscript>
+    <div class="noscript">
+      <strong>JavaScript is off.</strong>
+      The benchmark chart and detailed lists need local JavaScript.
+      Raw evidence is in
+      <a href="data/parity-blood.json">parity-blood.json</a>,
+      <a href="data/baseline-stock-git.json">baseline-stock-git.json</a>,
+      and <a href="data/command-matrix.md">command-matrix.md</a>.
+    </div>
+  </noscript>
+
+  <header class="site-header" id="top">
+    <div class="wrap header-inner">
+      <a class="wordmark" href="#top" aria-label="Bleed-Git home">
+        <span class="mark" aria-hidden="true"></span>BLEED-GIT
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#benchmark">Benchmark</a>
+        <a href="#verification">Verification</a>
+        <a href="#surface">Surface</a>
+        <a href="#build">Build</a>
+        <a href="#release">Release</a>
+      </nav>
+      <span class="preview-pill" aria-label="Experimental developer preview">Preview</span>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Open source · MIT · Blood 0.0.23</p>
+          <h1 id="hero-title">
+            <span class="line">GIT,</span>
+            <span class="line">ENTIRELY</span>
+            <span class="line accent"><em>IN BLOOD.</em></span>
+          </h1>
+          <p class="hero-deck">A Git engine and CLI written in pure Blood. No FFI. No shims. No stock Git.</p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#benchmark">Read the evidence</a>
+            <a class="btn btn-ghost" href="#release">Release plan</a>
+          </div>
+          <p class="hero-footnote">Targets Git 2.56.1 · 21 of 21 R12 cases · 174 Blood tests</p>
+        </div>
+
+        <div class="hero-media">
+          <div class="film-frame">
+            <div class="film-top"><span>Launch film</span><span>00:16.8</span></div>
+            <div class="video-wrap">
+              <video id="launch-film" controls playsinline preload="metadata" poster="assets/launch-poster.jpg" aria-label="Bleed-Git launch film: Git, entirely in Blood. 16.8 seconds.">
+                <source src="assets/bleed-git-launch.mp4" type="video/mp4">
+                Your browser cannot play the film. <a href="assets/bleed-git-launch.mp4">Download the MP4</a>.
+              </video>
+            </div>
+            <div class="film-meta"><span>Bloodshot 0.1.1</span><span>1920 × 1080 · 60 fps</span><span>Original score</span></div>
+          </div>
+          <p class="film-caption">Seven scenes. One Bloodshot project. An original score.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="spec-rail" aria-label="Key results">
+      <div class="wrap spec-grid">
+        <div class="spec">
+          <span class="spec-value">21<span class="spec-slash">/21</span></span>
+          <span class="spec-label">R12 cases at or below stock</span>
+        </div>
+        <div class="spec">
+          <span class="spec-value">1.534<span class="spec-accent">×</span></span>
+          <span class="spec-label">Geomean speedup · 21 cases</span>
+        </div>
+        <div class="spec">
+          <span class="spec-value">152</span>
+          <span class="spec-label">Command names · 142 implemented</span>
+        </div>
+        <div class="spec">
+          <span class="spec-value">174</span>
+          <span class="spec-label">Blood tests passed</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmark" class="section benchmark" aria-labelledby="benchmark-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">01 / Benchmark</p>
+          <h2 id="benchmark-title">Faster on every case.</h2>
+          <p class="section-deck">Wall time and peak RSS at or below stock Git 2.56.1 in all 21 R12 cases.</p>
+        </header>
+
+        <div class="stat-grid" id="stat-grid" aria-label="Benchmark summary"></div>
+
+        <div class="chart-card">
+          <div class="chart-toolbar">
+            <div>
+              <h3 class="chart-title" id="chart-title">Speedup by case</h3>
+              <p class="chart-sub" id="chart-sub">Stock median wall time divided by Blood median wall time. Higher is better.</p>
+            </div>
+            <div class="mode-switch" id="mode-switch" role="group" aria-label="Chart metric"></div>
+          </div>
+          <div class="chart-legend" id="chart-legend"></div>
+          <div class="chart-axis" id="chart-axis" aria-hidden="true"></div>
+          <div class="chart" id="chart" role="img" aria-label="Benchmark chart"></div>
+          <p class="chart-note" id="chart-note"></p>
+        </div>
+
+        <div class="table-block">
+          <div class="table-head">
+            <h3>All 21 cases</h3>
+            <p>Medians of 5 measured runs · Sorted by speedup</p>
+          </div>
+          <div class="table-scroll" role="region" aria-label="Benchmark results table" tabindex="0">
+            <table id="benchmark-table"></table>
+          </div>
+          <p class="table-swipe" aria-hidden="true">Scroll horizontally for speedup and RSS.</p>
+        </div>
+
+        <details class="method">
+          <summary>Method, provenance, and limits</summary>
+          <div class="method-grid">
+            <div>
+              <dl class="method-facts" id="method-facts"></dl>
+              <p class="method-copy">Speedup is stock median divided by Blood median. The aggregate ratio divides total stock median time by total Blood median time. R12 requires wall time and peak RSS at or below stock in every case, with no waivers.</p>
+              <p class="method-copy">These results describe one Apple M1 Max and 21 synthetic cases. They are not a universal speed claim.</p>
+            </div>
+            <div>
+              <p class="method-label">Benchmark command</p>
+              <pre class="method-code"><code>python3 bench/parity.py --impl blood --binary ./bin/git --compare bench/results/baseline-stock-git.json</code></pre>
+              <p class="method-label">Committed evidence</p>
+              <p class="method-links">
+                <a class="text-link" href="data/parity-blood.json" target="_blank" rel="noopener">parity-blood.json</a>
+                <a class="text-link" href="data/baseline-stock-git.json" target="_blank" rel="noopener">baseline-stock-git.json</a>
+              </p>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="verification" class="section verification" aria-labelledby="verification-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">02 / Verification</p>
+          <h2 id="verification-title">Passed, not promised.</h2>
+          <p class="section-deck">Six checks pass. Blood lint is open. Remote CI is not configured.</p>
+        </header>
+
+        <div class="verify-layout">
+          <div class="verify-summary">
+            <div class="verify-big"><span id="gate-pass-count">6</span><span class="of">/ <span id="gate-total-count">8</span></span></div>
+            <p class="verify-big-label">checks passing</p>
+            <div class="verify-breakdown" id="gate-breakdown"></div>
+            <p class="verify-caption" id="verify-caption">Captured 2026-12-29 on Apple M1 Max. Commands and outcomes are shown verbatim.</p>
+          </div>
+          <div class="gate-list" id="gate-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="surface" class="section surface" aria-labelledby="surface-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">03 / Command surface</p>
+          <h2 id="surface-title">Ten exceptions, documented.</h2>
+          <p class="section-deck">Of 152 command names, 142 are implemented, 6 partial, and 4 deferred.</p>
+        </header>
+
+        <div class="surface-bar-wrap">
+          <div class="surface-bar" id="surface-bar" role="img" aria-label="Command implementation status"></div>
+          <div class="surface-legend" id="surface-legend"></div>
+        </div>
+
+        <div class="surface-columns">
+          <div class="surface-col">
+            <h3>Partial / 6</h3>
+            <div class="exception-list" id="partial-list"></div>
+          </div>
+          <div class="surface-col">
+            <h3>Deferred / 4</h3>
+            <div class="exception-list" id="deferred-list"></div>
+            <a class="text-link dark-link" href="data/command-matrix.md" target="_blank" rel="noopener">Open the full command matrix <span aria-hidden="true">→</span></a>
+          </div>
+        </div>
+
+        <div class="limits-block">
+          <div class="limits-head">
+            <p class="kicker">Known limits</p>
+            <h3>What v0.1.0 does not do.</h3>
+          </div>
+          <div class="limit-grid" id="limit-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="build" class="section build" aria-labelledby="build-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">04 / Implementation</p>
+          <h2 id="build-title">Three packages. Pure Blood.</h2>
+          <p class="section-deck">U1 through U16. No FFI, no shims, no shelling out to stock Git.</p>
+        </header>
+
+        <div class="impl-grid">
+          <div class="impl-main">
+            <div class="impl-stats" id="impl-stats" aria-label="Source size"></div>
+            <div class="package-grid">
+              <article class="package-card">
+                <p class="pkg-index">01</p>
+                <h3>git_core</h3>
+                <p>Objects, packs, refs, index, merge, replay, and extended formats.</p>
+              </article>
+              <article class="package-card">
+                <p class="pkg-index">02</p>
+                <h3>git_cli</h3>
+                <p>Command surface, protocol v2, smart HTTP transport, and the CLI entry point.</p>
+              </article>
+              <article class="package-card">
+                <p class="pkg-index">03</p>
+                <h3>git_ext</h3>
+                <p>The only package with .Process: hooks, credentials, help, difftool, and remote.</p>
+              </article>
+            </div>
+            <div class="units-block">
+              <div class="units-head">
+                <h3>Implementation units</h3>
+                <p>U1–U16 · shipped in sequence</p>
+              </div>
+              <div class="unit-grid" id="unit-grid"></div>
+            </div>
+          </div>
+
+          <aside class="build-panel" aria-label="Build commands">
+            <p class="kicker">Build from source</p>
+            <h3>Two commands. No wrapper.</h3>
+            <p class="build-panel-copy">Requires Blood 0.0.23. Run from the repository root.</p>
+            <div class="command-block">
+              <div class="command-head">
+                <span>Build</span>
+                <button type="button" class="copy-btn" data-copy="~/.blood/bin/blood build packages/git_cli/main.blood -o bin/git" hidden>Copy</button>
+              </div>
+              <pre><code>~/.blood/bin/blood build packages/git_cli/main.blood -o bin/git</code></pre>
+              <p class="command-out">→ ok: built git_cli.main -&gt; bin/git</p>
+            </div>
+            <div class="command-block">
+              <div class="command-head">
+                <span>Verify version</span>
+                <button type="button" class="copy-btn" data-copy="./bin/git --version" hidden>Copy</button>
+              </div>
+              <pre><code>./bin/git --version</code></pre>
+              <p class="command-out">→ git version 2.56.1 (blood 0.0.23)</p>
+            </div>
+            <p class="build-note">Workspace check, 174 Blood tests, 12 Python tests, and 21 parity cases are listed in Verification.</p>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <section id="release" class="section release" aria-labelledby="release-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">05 / Release</p>
+          <h2 id="release-title">From local proof to open source.</h2>
+          <p class="section-deck">Target: v0.1.0 experimental developer preview, MIT. Phase 0 hardening gates the tag.</p>
+        </header>
+
+        <div class="release-grid" id="release-lists"></div>
+
+        <div class="release-callout">
+          <div>
+            <p class="callout-kicker">Current state</p>
+            <h3>No public tag yet.</h3>
+            <p>Six checks pass. Blood lint is open. CI waits for a remote. Publishing needs human approval.</p>
+          </div>
+          <a class="btn btn-primary" href="data/release-plan.md" target="_blank" rel="noopener">Open release plan</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-grid">
+      <div>
+        <p class="footer-word">BLEED-GIT</p>
+        <p class="footer-copy">MIT · Copyright 2026 Luke Kimball</p>
+      </div>
+      <div class="footer-right">
+        <p class="footer-note">Evidence snapshot: 2026-12-29 · Apple M1 Max. Benchmark results are host-specific. Film rendered with Bloodshot 0.1.1.</p>
+        <div class="footer-links">
+          <a href="data/LICENSE.txt" target="_blank" rel="noopener">License</a>
+          <a href="data/release-plan.md" target="_blank" rel="noopener">Release plan</a>
+          <a href="data/command-matrix.md" target="_blank" rel="noopener">Command matrix</a>
+          <a href="#top">Back to top</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

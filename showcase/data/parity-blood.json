@@ -1,0 +1,294 @@
+{
+  "facts": {
+    "impl": "blood",
+    "git_version": "git version 2.56.1 (blood 0.0.23)",
+    "git_binary_bytes": 4096112,
+    "git_exec_dir_bytes": null,
+    "host": "macOS-27.0-arm64-arm-64bit-Mach-O",
+    "cpu": "Apple M1 Max",
+    "runs": 5,
+    "warmup": 1,
+    "reference_git_version": "git version 2.56.1",
+    "server_binary": "/opt/homebrew/Cellar/git/2.56.1/bin/git",
+    "medium_source_files": 2000,
+    "medium_source_bytes": 16384000,
+    "medium_objects": 2280,
+    "medium_raw_object_bytes": 18282131,
+    "medium_pack_bytes": 9348011
+  },
+  "cases": {
+    "init_add_commit_small_200x4K": {
+      "median_ms": 99.85,
+      "min_ms": 98.62,
+      "max_ms": 106.48,
+      "runs_ms": [
+        98.62,
+        99.83,
+        99.85,
+        104.33,
+        106.48
+      ],
+      "peak_rss_mib": 4.4
+    },
+    "init_add_commit_medium_2000x8K": {
+      "median_ms": 833.14,
+      "min_ms": 828.98,
+      "max_ms": 852.37,
+      "runs_ms": [
+        828.98,
+        830.39,
+        833.14,
+        848.43,
+        852.37
+      ],
+      "peak_rss_mib": 6.2
+    },
+    "log_walk_medium": {
+      "median_ms": 7.98,
+      "min_ms": 7.94,
+      "max_ms": 8.28,
+      "runs_ms": [
+        7.94,
+        7.96,
+        7.98,
+        8.02,
+        8.28
+      ],
+      "peak_rss_mib": 3.5
+    },
+    "hash_object_all_medium": {
+      "median_ms": 89.55,
+      "min_ms": 89.24,
+      "max_ms": 92.72,
+      "runs_ms": [
+        89.24,
+        89.39,
+        89.55,
+        90.78,
+        92.72
+      ],
+      "peak_rss_mib": 3.6
+    },
+    "cat_file_check_all_medium": {
+      "median_ms": 118.0,
+      "min_ms": 117.02,
+      "max_ms": 119.6,
+      "runs_ms": [
+        117.02,
+        117.39,
+        118.0,
+        118.09,
+        119.6
+      ],
+      "peak_rss_mib": 3.5
+    },
+    "cat_file_full_inflate_all_medium": {
+      "median_ms": 169.36,
+      "min_ms": 168.55,
+      "max_ms": 172.77,
+      "runs_ms": [
+        168.55,
+        168.8,
+        169.36,
+        172.43,
+        172.77
+      ],
+      "peak_rss_mib": 3.8
+    },
+    "status_clean_medium": {
+      "median_ms": 14.95,
+      "min_ms": 13.68,
+      "max_ms": 15.45,
+      "runs_ms": [
+        13.68,
+        14.89,
+        14.95,
+        15.31,
+        15.45
+      ],
+      "peak_rss_mib": 4.3
+    },
+    "status_dirty_medium": {
+      "median_ms": 13.98,
+      "min_ms": 13.82,
+      "max_ms": 14.12,
+      "runs_ms": [
+        13.82,
+        13.86,
+        13.98,
+        14.09,
+        14.12
+      ],
+      "peak_rss_mib": 4.4
+    },
+    "clone_local_medium": {
+      "median_ms": 212.68,
+      "min_ms": 209.78,
+      "max_ms": 216.58,
+      "runs_ms": [
+        209.78,
+        212.27,
+        212.68,
+        213.94,
+        216.58
+      ],
+      "peak_rss_mib": 6.8
+    },
+    "repack_all_medium": {
+      "median_ms": 19.22,
+      "min_ms": 18.94,
+      "max_ms": 19.35,
+      "runs_ms": [
+        18.94,
+        19.09,
+        19.22,
+        19.28,
+        19.35
+      ],
+      "peak_rss_mib": 5.0
+    },
+    "clone_git_daemon_medium": {
+      "median_ms": 309.89,
+      "min_ms": 306.0,
+      "max_ms": 347.14,
+      "runs_ms": [
+        306.0,
+        306.34,
+        309.89,
+        321.59,
+        347.14
+      ],
+      "peak_rss_mib": 16.3
+    },
+    "fetch_uptodate_daemon_medium": {
+      "median_ms": 22.26,
+      "min_ms": 21.8,
+      "max_ms": 22.78,
+      "runs_ms": [
+        21.8,
+        22.14,
+        22.26,
+        22.29,
+        22.78
+      ],
+      "peak_rss_mib": 3.5
+    },
+    "push_one_commit_bare": {
+      "median_ms": 30.54,
+      "min_ms": 30.33,
+      "max_ms": 31.67,
+      "runs_ms": [
+        30.33,
+        30.42,
+        30.54,
+        31.25,
+        31.67
+      ],
+      "peak_rss_mib": 5.6
+    },
+    "clone_http_local": {
+      "median_ms": 370.22,
+      "min_ms": 367.64,
+      "max_ms": 377.91,
+      "runs_ms": [
+        367.64,
+        368.12,
+        370.22,
+        377.17,
+        377.91
+      ],
+      "peak_rss_mib": 16.0
+    },
+    "push_http_local": {
+      "median_ms": 115.9,
+      "min_ms": 114.64,
+      "max_ms": 115.92,
+      "runs_ms": [
+        114.64,
+        115.18,
+        115.9,
+        115.92,
+        115.92
+      ],
+      "peak_rss_mib": 6.1
+    },
+    "config_read_medium": {
+      "median_ms": 9.12,
+      "min_ms": 9.01,
+      "max_ms": 9.32,
+      "runs_ms": [
+        9.01,
+        9.02,
+        9.12,
+        9.31,
+        9.32
+      ],
+      "peak_rss_mib": 3.2
+    },
+    "refs_read_medium": {
+      "median_ms": 29.88,
+      "min_ms": 29.68,
+      "max_ms": 31.39,
+      "runs_ms": [
+        29.68,
+        29.84,
+        29.88,
+        30.45,
+        31.39
+      ],
+      "peak_rss_mib": 3.9
+    },
+    "merge_clean_medium": {
+      "median_ms": 28.94,
+      "min_ms": 28.45,
+      "max_ms": 31.32,
+      "runs_ms": [
+        28.45,
+        28.85,
+        28.94,
+        29.2,
+        31.32
+      ],
+      "peak_rss_mib": 6.8
+    },
+    "rebase_chain_medium": {
+      "median_ms": 62.55,
+      "min_ms": 61.74,
+      "max_ms": 72.22,
+      "runs_ms": [
+        61.74,
+        62.03,
+        62.55,
+        62.8,
+        72.22
+      ],
+      "peak_rss_mib": 6.5
+    },
+    "grep_medium": {
+      "median_ms": 22.94,
+      "min_ms": 22.78,
+      "max_ms": 23.54,
+      "runs_ms": [
+        22.78,
+        22.9,
+        22.94,
+        23.23,
+        23.54
+      ],
+      "peak_rss_mib": 4.7
+    },
+    "blame_medium": {
+      "median_ms": 11.4,
+      "min_ms": 11.22,
+      "max_ms": 11.73,
+      "runs_ms": [
+        11.22,
+        11.28,
+        11.4,
+        11.57,
+        11.73
+      ],
+      "peak_rss_mib": 3.8
+    }
+  }
+}
