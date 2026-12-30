@@ -392,58 +392,37 @@ def draw_sloshing_liquid_rect(
 
 
 # ---------------------------------------------------------------------------
-# Scene 1 (0.0 - 3.2s): GIANT Hook + Bouncy Blood Drop Splash Wipe
+# Scene 1 (0.0 - 3.2s): Poster-Grade Frame 0 Thumbnail + Bouncy Blood Drop Wipe
 # ---------------------------------------------------------------------------
 
 def draw_scene_1_hook(canvas: skia.Canvas, t: float, f: Fonts) -> None:
     draw_mint_bg(canvas)
-    draw_ecg_line(canvas, 0, W, H * 0.56, 98.0, t, C_CRIMSON, alpha=0.14, stroke=5.0)
+    draw_ecg_line(canvas, 0, W, 248.0, 88.0, t, C_CRIMSON, alpha=0.16, stroke=5.0)
 
-    a1 = ease_out_cubic(t / 0.25)
-    draw_text(
-        canvas,
-        "Git has run on C",
-        W * 0.5,
-        335.0 + 26.0 * (1.0 - a1),
-        f.make("black", 118),
-        C_INK,
-        align="center",
-        alpha=a1,
-    )
-    draw_text(
-        canvas,
-        "for 21 years.",
-        W * 0.5,
-        462.0 + 26.0 * (1.0 - a1),
-        f.make("black", 118),
-        C_INK,
-        align="center",
-        alpha=a1,
-    )
+    # Full-opacity Frame 0 lockup so X's auto-thumbnail is an instant scroll-stopper!
+    draw_text(canvas, "Git has run on C for 21 years.", W * 0.5, 570.0, f.make("black", 104), C_INK, align="center")
+    draw_text(canvas, "Time for fresh Blood.", W * 0.5, 718.0, f.make("black", 118), C_CRIMSON, align="center")
 
-    if t >= 0.82:
-        lt = (t - 0.82) / 0.30
-        e2 = ease_out_back(lt)
+    # Top-center glossy Git-in-Blood droplet pulses like a heartbeat, then detaches & drops to splash-wipe!
+    if t < 1.50:
+        pulse = 1.0 + 0.035 * math.sin(t * 7.8)
         canvas.save()
-        canvas.translate(W * 0.5, 650.0)
-        sc = 0.82 + 0.18 * e2
-        canvas.scale(sc, sc)
-        draw_text(canvas, "Time for fresh Blood.", 0, 0, f.make("black", 122), C_CRIMSON, align="center", alpha=clamp(lt))
+        canvas.translate(W * 0.5, 255.0)
+        canvas.scale(pulse, pulse)
+        draw_blood_droplet_git_mark(canvas, 0.0, 0.0, 108.0)
         canvas.restore()
-
-    # Giant comical glossy blood droplet falls, squishes WIDE on bounce, then floods crimson!
-    if t >= 1.65:
-        dt = t - 1.65
-        if dt < 0.40:
-            u = dt / 0.40
-            dy = -110.0 + (820.0 + 110.0) * (u * u)
-            draw_glossy_droplet(canvas, W * 0.5, dy, 74.0, stretch_y=1.34, stretch_x=0.82)
-        elif dt < 0.72:
-            u = (dt - 0.40) / 0.32
+    else:
+        dt = t - 1.50
+        if dt < 0.42:
+            u = dt / 0.42
+            dy = 255.0 + (825.0 - 255.0) * (u * u)
+            draw_glossy_droplet(canvas, W * 0.5, dy, 84.0, stretch_y=1.34, stretch_x=0.82)
+        elif dt < 0.76:
+            u = (dt - 0.42) / 0.34
             sq = math.sin(u * math.pi)
-            draw_glossy_droplet(canvas, W * 0.5, 825.0 - sq * 34.0, 76.0, stretch_y=0.68 + 0.42 * u, stretch_x=1.46 - 0.46 * u)
+            draw_glossy_droplet(canvas, W * 0.5, 830.0 - sq * 36.0, 86.0, stretch_y=0.66 + 0.44 * u, stretch_x=1.48 - 0.48 * u)
         else:
-            st = (dt - 0.72) / 0.83
+            st = (dt - 0.76) / 0.94
             rad = ease_in_out_cubic(st) * 1480.0
             wipe = skia.Path()
             wipe.addCircle(W * 0.5, 790.0, max(1.0, rad))
