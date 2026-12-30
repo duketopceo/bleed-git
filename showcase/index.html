@@ -85,7 +85,7 @@
           <span class="spec-label">R12 cases at or below stock</span>
         </div>
         <div class="spec">
-          <span class="spec-value">1.414<span class="spec-accent">×</span></span>
+          <span class="spec-value">1.646<span class="spec-accent">×</span></span>
           <span class="spec-label">Geomean speedup · 21 cases</span>
         </div>
         <div class="spec">
@@ -166,7 +166,7 @@
 
         <div class="verify-layout">
           <div class="verify-summary">
-            <div class="verify-big"><span id="gate-pass-count">11</span><span class="of">/ <span id="gate-total-count">11</span></span></div>
+            <div class="verify-big"><span id="gate-pass-count">14</span><span class="of">/ <span id="gate-total-count">14</span></span></div>
             <p class="verify-big-label">checks passing</p>
             <div class="verify-breakdown" id="gate-breakdown"></div>
             <p class="verify-caption" id="verify-caption">Captured 2026-12-30 on Apple M1 Max. Commands and outcomes are shown verbatim.</p>
@@ -268,7 +268,7 @@
               <pre><code>~/.blood/bin/blood build packages/git_cli/main.blood -o bin/git &amp;&amp; ./bin/git doctor</code></pre>
               <p class="command-out">→ Result: healthy · https:// (pure-Blood TLS 1.3 + X.509)</p>
             </div>
-            <p class="build-note">Workspace check, 182 Blood tests, 7 TLS 1.3 HTTPS tests, 12 O10 tests, 10 safety tests, and 21 parity cases are listed in Verification.</p>
+            <p class="build-note">Workspace check, 182 Blood tests, 7 TLS 1.3 HTTPS tests, 12 O10 tests, 10 safety tests, 6 v0.4.0 differential parity tests, and 21 parity cases are listed in Verification.</p>
           </aside>
         </div>
       </div>
@@ -287,8 +287,8 @@
         <div class="release-callout">
           <div>
             <p class="callout-kicker">Current state</p>
-            <h3>v0.3.0 open-source release is live.</h3>
-            <p>All 11 verification checks pass — including pure-Blood TLS 1.3 HTTPS (verified on GitHub, GitLab, and Codeberg), 182 Blood tests, 0 lint warnings, 21/21 R12 benchmarks, and CI on macOS 15 and Ubuntu 24.04.</p>
+            <h3>v0.4.0 is pushed to main; latest tagged release is v0.3.0.</h3>
+            <p>All 14 verification checks pass — including pure-Blood TLS 1.3 HTTPS (verified on GitHub, GitLab, and Codeberg), 182 Blood tests, 0 lint warnings, 21/21 R12 benchmarks, v0.4.0 differential parity (6/6), and CI on macOS 15 and Ubuntu 24.04.</p>
           </div>
           <a class="btn btn-primary" href="https://github.com/duketopceo/bleed-git/releases/tag/v0.3.0" target="_blank" rel="noopener">Open v0.3.0 on GitHub</a>
         </div>

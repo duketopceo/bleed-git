@@ -435,7 +435,14 @@ window.BLEED_GIT_DATA = {
         "label": "Blood build",
         "status": "pass",
         "command": "~/.blood/bin/blood build packages/git_cli/main.blood -o bin/git",
-        "outcome": "exit 0 · 4.32 MB single binary including TLS 1.3 + X.509 (git version 2.56.1 · blood 0.0.23)"
+        "outcome": "exit 0 · 4.63 MB (4,518 KiB) single binary including TLS 1.3 + X.509 (git version 2.56.1 · blood 0.0.23)"
+      },
+      {
+        "id": "version",
+        "label": "Version pin",
+        "status": "pass",
+        "command": "./bin/git --version",
+        "outcome": "git version 2.56.1 (blood 0.0.23)"
       },
       {
         "id": "check",
@@ -508,11 +515,18 @@ window.BLEED_GIT_DATA = {
         "outcome": "21 of 21 cases at or below stock median wall time and peak RSS (0 waivers)"
       },
       {
+        "id": "artifacts",
+        "label": "Artifacts & claims",
+        "status": "pass",
+        "command": "scripts/release-check.py (G10)",
+        "outcome": "23 required files + showcase refs OK"
+      },
+      {
         "id": "ci",
         "label": "Remote CI",
         "status": "pass",
-        "command": ".github/workflows/ci.yml (run 52739371799)",
-        "outcome": "PASS on macos-15 (2m22s) and ubuntu-24.04 (1m15s)"
+        "command": ".github/workflows/ci.yml (run 52850538680)",
+        "outcome": "PASS on macos-15 (2m30s) and ubuntu-24.04 (1m21s)"
       }
     ],
     "limits": [
@@ -544,7 +558,7 @@ window.BLEED_GIT_DATA = {
         "O9 pure-Blood RFC 8446 TLS 1.3 + X.509 v3 HTTPS transport (zero FFI, zero OpenSSL) — verified live on GitHub, GitLab, and Codeberg",
         "149 implemented, 1 partial (submodule--helper), 2 deferred (remote-ext, remote-fd) with formal claim boundary in PARITY-STATUS.md",
         "Built-in pure-Blood bleed-git install, bleed-git doctor [--json], and curl-pipeable scripts/install.sh with SHA256SUMS verification",
-        "All 13 local release gates green via scripts/release-check.py --with-r12 (182 Blood tests, 0 lint warnings, 21/21 R12 pass)",
+        "All 13 local release gates green via scripts/release-check.py --with-r12 (182 Blood tests, 0 lint warnings, 21/21 R12 pass), plus GitHub Actions CI run 52850538680 passing on macos-15 and ubuntu-24.04",
         "Public MIT repo live at github.com/duketopceo/bleed-git"
       ],
       "before": [
@@ -569,10 +583,10 @@ window.BLEED_GIT_DATA = {
     }
   },
   "gate_summary": {
-    "pass": 12,
+    "pass": 14,
     "open": 0,
     "not_run": 0,
-    "total": 12
+    "total": 14
   },
   "snapshots": [
     "data/LICENSE.txt",

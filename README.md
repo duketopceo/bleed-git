@@ -16,11 +16,11 @@ Measured on one Apple M1 Max host (5 runs after 1 warmup run) against Stock Git 
 
 | Metric | Bleed-Git (`0.0.23`) | Stock Git `2.56.1` | Comparison |
 |---|---:|---:|---:|
-| Binary footprint | 3.88 MB (single binary) | 22.10 MB (3.76 MB + 18.34 MB exec dir) | 5.7x smaller |
-| Aggregate median wall time (21 cases) | 2,737.59 ms | 4,156.44 ms | 1.52x faster (1.41x geomean) |
-| Mean peak RSS (21 cases) | 6.00 MiB | 10.42 MiB | 1.74x lower RSS |
-| Fastest case (`repack_all_medium`) | 20.24 ms / 5.2 MiB | 58.42 ms / 20.0 MiB | 2.89x faster / 3.85x lower RSS |
-| Tightest case (`refs_read_medium`) | 33.74 ms / 3.9 MiB | 34.28 ms / 8.2 MiB | 1.02x faster / 2.10x lower RSS |
+| Binary footprint | 4.63 MB (4,518 KiB single binary) | 22.10 MB (3.76 MB + 18.34 MB exec dir) | 4.8x smaller |
+| Aggregate median wall time (21 cases) | 2,383.76 ms | 4,156.44 ms | 1.74x faster (1.65x geomean) |
+| Mean peak RSS (21 cases) | 5.96 MiB | 10.42 MiB | 1.75x lower RSS |
+| Fastest case (`repack_all_medium`) | 17.00 ms / 4.9 MiB | 58.42 ms / 20.0 MiB | 3.44x faster / 4.08x lower RSS |
+| Tightest case (`status_clean_medium`) | 14.00 ms / 4.3 MiB | 15.55 ms / 8.7 MiB | 1.11x faster / 2.02x lower RSS |
 | R12 gate (every case <= stock wall and RSS) | 21 / 21 pass | baseline | 0 waivers |
 
 ## Known Limitations (v0.4.0)
