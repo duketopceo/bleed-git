@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main, feat/git-in-blood]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.23"
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            asset: blood-0.0.23-darwin-arm64.tar.gz
+          - os: ubuntu-24.04
+            asset: blood-0.0.23-linux-x86_64.tar.gz
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Blood 0.0.23
+        run: |
+          mkdir -p "$HOME/.blood/bin" "$RUNNER_TEMP/blood"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${{ matrix.asset }}" -o "$RUNNER_TEMP/blood.tar.gz"
+          tar xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          BLOOD_FOUND="$(find "$RUNNER_TEMP/blood" -name blood -type f | head -n 1)"
+          ln -sf "$BLOOD_FOUND" "$HOME/.blood/bin/blood"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Run release-check correctness gates
+        run: python3 scripts/release-check.py
