@@ -98,7 +98,7 @@
       "O4 safety & concurrency suite: 10 tests pass, stock fsck clean",
       "O5 GitHub Actions CI passing on macos-15 and ubuntu-24.04 (run 52680745326)",
       "O6 source packaging & SHA-256 checksums script (scripts/package-release.sh)",
-      "O7 single 15 s Git vs Git launch film, poster, and local showcase",
+      "O7 single 22 s Transfuse-style blood explainer film, poster, and local showcase",
       "O8 public open-source repo live at github.com/duketopceo/bleed-git",
       "Fresh R12 benchmark: 21 of 21 cases pass (1.52x aggregate, 3.88 MB binary)"
     ],
@@ -112,13 +112,13 @@
     ]
   },
   "film": {
-    "duration": "15.0 s",
-    "frames": 900,
+    "duration": "22.0 s",
+    "frames": 1320,
     "resolution": "1920 × 1080",
     "fps": "60 fps",
     "audio": "AAC stereo · 48 kHz",
     "score": "Original score · −14 LUFS",
-    "renderer": "Skia 60fps · Git vs Git",
+    "renderer": "Skia 60fps · Blood explainer",
     "src": "assets/bleed-git-x.mp4",
     "poster": "assets/bleed-git-x-poster.jpg"
   }

@@ -7,7 +7,7 @@ An experimental clean-room Git engine and CLI written in pure [Blood](https://bl
 - **Zero FFI, zero C shims, zero shelling out to stock Git.** Only `packages/git_ext` uses `.Process` for user-configured hooks, credential helpers, and difftools.
 - **Compatibility target:** Stock Git 2.56.1.
 - **License:** MIT (`LICENSE`).
-- **Launch video:** [`showcase/assets/bleed-git-x.mp4`](showcase/assets/bleed-git-x.mp4) (15 s, 1080p, 60 fps, Git vs Git launch film).
+- **Launch video:** [`showcase/assets/bleed-git-x.mp4`](showcase/assets/bleed-git-x.mp4) (22 s, 1080p, 60 fps, animated blood explainer).
 - **Local evidence dashboard:** [`showcase/index.html`](showcase/index.html) (offline HTML/CSS/JS built from committed JSON and matrix files; see [`showcase/README.md`](showcase/README.md)).
 
 ## Measured Performance (Apple M1 Max, macOS-27.0-arm64)

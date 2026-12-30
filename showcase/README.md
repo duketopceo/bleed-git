@@ -31,7 +31,7 @@ split (142 implemented, 6 partial, 4 deferred) and the 16 implementation units.
 
 ## Film
 
-Source lives in `showcase/film/build_x_video.py`. The rendered 15 s 1080p60 MP4
+Source lives in `showcase/film/build_x_video.py`. The rendered 22 s 1080p60 MP4
 and poster are in `showcase/assets/bleed-git-x.mp4` and
 `showcase/assets/bleed-git-x-poster.jpg`.
 
