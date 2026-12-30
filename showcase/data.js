@@ -8,7 +8,7 @@ window.BLEED_GIT_DATA = {
     "runs": 5,
     "warmup": 1,
     "binary_bytes": {
-      "blood": 4096112,
+      "blood": 3881168,
       "stock": 3759072,
       "stock_exec_dir": 18341888
     },
@@ -22,254 +22,254 @@ window.BLEED_GIT_DATA = {
     "cases": [
       {
         "id": "repack_all_medium",
-        "blood_ms": 19.22,
+        "blood_ms": 20.24,
         "stock_ms": 58.42,
-        "blood_min_ms": 18.94,
-        "blood_max_ms": 19.35,
-        "blood_rss": 5.0,
+        "blood_min_ms": 19.99,
+        "blood_max_ms": 20.98,
+        "blood_rss": 5.2,
         "stock_rss": 20.0,
-        "speedup": 3.0395421436004164,
-        "rss_margin": 15.0
+        "speedup": 2.8863636363636367,
+        "rss_margin": 14.8
       },
       {
         "id": "push_one_commit_bare",
-        "blood_ms": 30.54,
+        "blood_ms": 33.47,
         "stock_ms": 76.04,
-        "blood_min_ms": 30.33,
-        "blood_max_ms": 31.67,
-        "blood_rss": 5.6,
+        "blood_min_ms": 33.25,
+        "blood_max_ms": 34.69,
+        "blood_rss": 6.0,
         "stock_rss": 8.9,
-        "speedup": 2.489849377865095,
-        "rss_margin": 3.3000000000000007
-      },
-      {
-        "id": "fetch_uptodate_daemon_medium",
-        "blood_ms": 22.26,
-        "stock_ms": 46.17,
-        "blood_min_ms": 21.8,
-        "blood_max_ms": 22.78,
-        "blood_rss": 3.5,
-        "stock_rss": 8.6,
-        "speedup": 2.0741239892183287,
-        "rss_margin": 5.1
+        "speedup": 2.2718852703913957,
+        "rss_margin": 2.9000000000000004
       },
       {
         "id": "clone_local_medium",
-        "blood_ms": 212.68,
+        "blood_ms": 222.73,
         "stock_ms": 438.04,
-        "blood_min_ms": 209.78,
-        "blood_max_ms": 216.58,
-        "blood_rss": 6.8,
+        "blood_min_ms": 216.41,
+        "blood_max_ms": 236.89,
+        "blood_rss": 7.7,
         "stock_rss": 17.7,
-        "speedup": 2.059620086514952,
-        "rss_margin": 10.899999999999999
+        "speedup": 1.9666861222107486,
+        "rss_margin": 10.0
+      },
+      {
+        "id": "fetch_uptodate_daemon_medium",
+        "blood_ms": 24.15,
+        "stock_ms": 46.17,
+        "blood_min_ms": 24.14,
+        "blood_max_ms": 24.84,
+        "blood_rss": 3.5,
+        "stock_rss": 8.6,
+        "speedup": 1.911801242236025,
+        "rss_margin": 5.1
       },
       {
         "id": "init_add_commit_small_200x4K",
-        "blood_ms": 99.85,
+        "blood_ms": 108.58,
         "stock_ms": 181.11,
-        "blood_min_ms": 98.62,
-        "blood_max_ms": 106.48,
-        "blood_rss": 4.4,
-        "stock_rss": 8.6,
-        "speedup": 1.8138207310966452,
-        "rss_margin": 4.199999999999999
-      },
-      {
-        "id": "init_add_commit_medium_2000x8K",
-        "blood_ms": 833.14,
-        "stock_ms": 1452.05,
-        "blood_min_ms": 828.98,
-        "blood_max_ms": 852.37,
-        "blood_rss": 6.2,
-        "stock_rss": 9.1,
-        "speedup": 1.7428643445279304,
-        "rss_margin": 2.8999999999999995
-      },
-      {
-        "id": "log_walk_medium",
-        "blood_ms": 7.98,
-        "stock_ms": 13.81,
-        "blood_min_ms": 7.94,
-        "blood_max_ms": 8.28,
-        "blood_rss": 3.5,
-        "stock_rss": 7.9,
-        "speedup": 1.7305764411027569,
-        "rss_margin": 4.4
-      },
-      {
-        "id": "cat_file_full_inflate_all_medium",
-        "blood_ms": 169.36,
-        "stock_ms": 273.88,
-        "blood_min_ms": 168.55,
-        "blood_max_ms": 172.77,
-        "blood_rss": 3.8,
-        "stock_rss": 7.7,
-        "speedup": 1.617146905999055,
-        "rss_margin": 3.9000000000000004
-      },
-      {
-        "id": "blame_medium",
-        "blood_ms": 11.4,
-        "stock_ms": 17.8,
-        "blood_min_ms": 11.22,
-        "blood_max_ms": 11.73,
-        "blood_rss": 3.8,
-        "stock_rss": 8.7,
-        "speedup": 1.5614035087719298,
-        "rss_margin": 4.8999999999999995
-      },
-      {
-        "id": "grep_medium",
-        "blood_ms": 22.94,
-        "stock_ms": 34.57,
-        "blood_min_ms": 22.78,
-        "blood_max_ms": 23.54,
+        "blood_min_ms": 101.56,
+        "blood_max_ms": 112.39,
         "blood_rss": 4.7,
         "stock_rss": 8.6,
-        "speedup": 1.506974716652136,
+        "speedup": 1.6679867378891142,
         "rss_margin": 3.8999999999999995
       },
       {
-        "id": "clone_http_local",
-        "blood_ms": 370.22,
-        "stock_ms": 555.14,
-        "blood_min_ms": 367.64,
-        "blood_max_ms": 377.91,
-        "blood_rss": 16.0,
-        "stock_rss": 17.7,
-        "speedup": 1.4994867916374046,
-        "rss_margin": 1.6999999999999993
-      },
-      {
-        "id": "merge_clean_medium",
-        "blood_ms": 28.94,
-        "stock_ms": 40.73,
-        "blood_min_ms": 28.45,
-        "blood_max_ms": 31.32,
-        "blood_rss": 6.8,
-        "stock_rss": 9.7,
-        "speedup": 1.407394609536973,
+        "id": "init_add_commit_medium_2000x8K",
+        "blood_ms": 879.32,
+        "stock_ms": 1452.05,
+        "blood_min_ms": 862.32,
+        "blood_max_ms": 1014.79,
+        "blood_rss": 6.2,
+        "stock_rss": 9.1,
+        "speedup": 1.651332848109903,
         "rss_margin": 2.8999999999999995
       },
       {
-        "id": "clone_git_daemon_medium",
-        "blood_ms": 309.89,
-        "stock_ms": 432.99,
-        "blood_min_ms": 306.0,
-        "blood_max_ms": 347.14,
-        "blood_rss": 16.3,
-        "stock_rss": 17.7,
-        "speedup": 1.3972377295169254,
-        "rss_margin": 1.3999999999999986
-      },
-      {
-        "id": "rebase_chain_medium",
-        "blood_ms": 62.55,
-        "stock_ms": 85.89,
-        "blood_min_ms": 61.74,
-        "blood_max_ms": 72.22,
-        "blood_rss": 6.5,
-        "stock_rss": 10.4,
-        "speedup": 1.3731414868105516,
+        "id": "cat_file_full_inflate_all_medium",
+        "blood_ms": 172.0,
+        "stock_ms": 273.88,
+        "blood_min_ms": 170.34,
+        "blood_max_ms": 183.92,
+        "blood_rss": 3.8,
+        "stock_rss": 7.7,
+        "speedup": 1.5923255813953487,
         "rss_margin": 3.9000000000000004
       },
       {
-        "id": "status_dirty_medium",
-        "blood_ms": 13.98,
-        "stock_ms": 18.22,
-        "blood_min_ms": 13.82,
-        "blood_max_ms": 14.12,
-        "blood_rss": 4.4,
-        "stock_rss": 8.9,
-        "speedup": 1.3032904148783977,
+        "id": "clone_http_local",
+        "blood_ms": 393.78,
+        "stock_ms": 555.14,
+        "blood_min_ms": 385.65,
+        "blood_max_ms": 491.91,
+        "blood_rss": 16.2,
+        "stock_rss": 17.7,
+        "speedup": 1.4097719538828788,
+        "rss_margin": 1.5
+      },
+      {
+        "id": "blame_medium",
+        "blood_ms": 12.78,
+        "stock_ms": 17.8,
+        "blood_min_ms": 11.91,
+        "blood_max_ms": 16.21,
+        "blood_rss": 3.8,
+        "stock_rss": 8.7,
+        "speedup": 1.3928012519561817,
+        "rss_margin": 4.8999999999999995
+      },
+      {
+        "id": "merge_clean_medium",
+        "blood_ms": 29.49,
+        "stock_ms": 40.73,
+        "blood_min_ms": 27.23,
+        "blood_max_ms": 31.97,
+        "blood_rss": 7.7,
+        "stock_rss": 9.7,
+        "speedup": 1.3811461512377077,
+        "rss_margin": 1.9999999999999991
+      },
+      {
+        "id": "clone_git_daemon_medium",
+        "blood_ms": 313.98,
+        "stock_ms": 432.99,
+        "blood_min_ms": 306.53,
+        "blood_max_ms": 326.58,
+        "blood_rss": 16.7,
+        "stock_rss": 17.7,
+        "speedup": 1.379036881330021,
+        "rss_margin": 1.0
+      },
+      {
+        "id": "log_walk_medium",
+        "blood_ms": 10.11,
+        "stock_ms": 13.81,
+        "blood_min_ms": 9.88,
+        "blood_max_ms": 21.11,
+        "blood_rss": 3.4,
+        "stock_rss": 7.9,
+        "speedup": 1.3659742828882295,
         "rss_margin": 4.5
       },
       {
+        "id": "status_dirty_medium",
+        "blood_ms": 15.47,
+        "stock_ms": 18.22,
+        "blood_min_ms": 15.14,
+        "blood_max_ms": 16.49,
+        "blood_rss": 4.2,
+        "stock_rss": 8.9,
+        "speedup": 1.1777634130575305,
+        "rss_margin": 4.7
+      },
+      {
+        "id": "status_clean_medium",
+        "blood_ms": 13.34,
+        "stock_ms": 15.55,
+        "blood_min_ms": 13.23,
+        "blood_max_ms": 14.83,
+        "blood_rss": 4.2,
+        "stock_rss": 8.7,
+        "speedup": 1.1656671664167917,
+        "rss_margin": 4.499999999999999
+      },
+      {
+        "id": "rebase_chain_medium",
+        "blood_ms": 73.84,
+        "stock_ms": 85.89,
+        "blood_min_ms": 63.39,
+        "blood_max_ms": 75.22,
+        "blood_rss": 8.0,
+        "stock_rss": 10.4,
+        "speedup": 1.1631906825568796,
+        "rss_margin": 2.4000000000000004
+      },
+      {
         "id": "config_read_medium",
-        "blood_ms": 9.12,
+        "blood_ms": 10.02,
         "stock_ms": 11.55,
-        "blood_min_ms": 9.01,
-        "blood_max_ms": 9.32,
-        "blood_rss": 3.2,
+        "blood_min_ms": 9.81,
+        "blood_max_ms": 10.52,
+        "blood_rss": 3.1,
         "stock_rss": 7.6,
-        "speedup": 1.2664473684210529,
-        "rss_margin": 4.3999999999999995
+        "speedup": 1.1526946107784433,
+        "rss_margin": 4.5
       },
       {
         "id": "push_http_local",
-        "blood_ms": 115.9,
+        "blood_ms": 126.07,
         "stock_ms": 140.2,
-        "blood_min_ms": 114.64,
-        "blood_max_ms": 115.92,
-        "blood_rss": 6.1,
+        "blood_min_ms": 121.26,
+        "blood_max_ms": 129.78,
+        "blood_rss": 5.9,
         "stock_rss": 9.2,
-        "speedup": 1.2096635030198446,
-        "rss_margin": 3.0999999999999996
-      },
-      {
-        "id": "refs_read_medium",
-        "blood_ms": 29.88,
-        "stock_ms": 34.28,
-        "blood_min_ms": 29.68,
-        "blood_max_ms": 31.39,
-        "blood_rss": 3.9,
-        "stock_rss": 8.2,
-        "speedup": 1.1472556894243642,
-        "rss_margin": 4.299999999999999
+        "speedup": 1.1120805901483302,
+        "rss_margin": 3.299999999999999
       },
       {
         "id": "hash_object_all_medium",
-        "blood_ms": 89.55,
+        "blood_ms": 90.21,
         "stock_ms": 99.72,
-        "blood_min_ms": 89.24,
-        "blood_max_ms": 92.72,
+        "blood_min_ms": 89.86,
+        "blood_max_ms": 95.48,
         "blood_rss": 3.6,
         "stock_rss": 7.2,
-        "speedup": 1.11356783919598,
+        "speedup": 1.1054206850681743,
         "rss_margin": 3.6
       },
       {
         "id": "cat_file_check_all_medium",
-        "blood_ms": 118.0,
+        "blood_ms": 121.53,
         "stock_ms": 130.28,
-        "blood_min_ms": 117.02,
-        "blood_max_ms": 119.6,
-        "blood_rss": 3.5,
+        "blood_min_ms": 117.34,
+        "blood_max_ms": 121.62,
+        "blood_rss": 3.4,
         "stock_rss": 7.7,
-        "speedup": 1.1040677966101695,
-        "rss_margin": 4.2
+        "speedup": 1.0719986834526454,
+        "rss_margin": 4.300000000000001
       },
       {
-        "id": "status_clean_medium",
-        "blood_ms": 14.95,
-        "stock_ms": 15.55,
-        "blood_min_ms": 13.68,
-        "blood_max_ms": 15.45,
-        "blood_rss": 4.3,
-        "stock_rss": 8.7,
-        "speedup": 1.0401337792642142,
-        "rss_margin": 4.3999999999999995
+        "id": "grep_medium",
+        "blood_ms": 32.74,
+        "stock_ms": 34.57,
+        "blood_min_ms": 31.45,
+        "blood_max_ms": 34.15,
+        "blood_rss": 4.7,
+        "stock_rss": 8.6,
+        "speedup": 1.0558949297495417,
+        "rss_margin": 3.8999999999999995
+      },
+      {
+        "id": "refs_read_medium",
+        "blood_ms": 33.74,
+        "stock_ms": 34.28,
+        "blood_min_ms": 33.64,
+        "blood_max_ms": 35.98,
+        "blood_rss": 3.9,
+        "stock_rss": 8.2,
+        "speedup": 1.016004742145821,
+        "rss_margin": 4.299999999999999
       }
     ],
     "summary": {
       "count": 21,
-      "total_blood_ms": 2592.35,
+      "total_blood_ms": 2737.59,
       "total_stock_ms": 4156.44,
-      "aggregate_ratio": 1.6033,
-      "geomean_speedup": 1.534,
+      "aggregate_ratio": 1.5183,
+      "geomean_speedup": 1.4137,
       "min_speedup": {
-        "id": "status_clean_medium",
-        "value": 1.0401
+        "id": "refs_read_medium",
+        "value": 1.016
       },
       "max_speedup": {
         "id": "repack_all_medium",
-        "value": 3.0395
+        "value": 2.8864
       },
-      "max_blood_rss": 16.3,
+      "max_blood_rss": 16.7,
       "min_rss_margin": {
         "id": "clone_git_daemon_medium",
-        "value": 1.4
+        "value": 1.0
       },
       "all_wall_win": true,
       "all_rss_win": true
@@ -330,16 +330,16 @@ window.BLEED_GIT_DATA = {
   },
   "source": {
     "files": 196,
-    "lines": 44423,
+    "lines": 44464,
     "package_count": 3,
     "packages": {
       "git_cli": {
         "files": 123,
-        "lines": 29748
+        "lines": 29781
       },
       "git_core": {
         "files": 70,
-        "lines": 14646
+        "lines": 14654
       },
       "git_ext": {
         "files": 2,
@@ -463,7 +463,7 @@ window.BLEED_GIT_DATA = {
         "label": "Blood build",
         "status": "pass",
         "command": "~/.blood/bin/blood build packages/git_cli/main.blood -o bin/git",
-        "outcome": "exit 0 · ok: built git_cli.main -> bin/git"
+        "outcome": "exit 0 · 3.88 MB binary (git version 2.56.1 · blood 0.0.23)"
       },
       {
         "id": "check",
@@ -480,11 +480,25 @@ window.BLEED_GIT_DATA = {
         "outcome": "174 passed · 0 failed · 0 skipped"
       },
       {
+        "id": "lint",
+        "label": "Blood lint",
+        "status": "pass",
+        "command": "~/.blood/bin/blood lint",
+        "outcome": "exit 0 · 0 warnings · narrow blood-lint.json policy"
+      },
+      {
         "id": "python_tests",
         "label": "Benchmark harness tests",
         "status": "pass",
         "command": "python3 -m unittest bench/test_parity.py",
         "outcome": "12 tests · OK"
+      },
+      {
+        "id": "safety",
+        "label": "Safety & concurrency suite",
+        "status": "pass",
+        "command": "python3 -m unittest bench/test_safety.py",
+        "outcome": "10 tests · OK · stock git fsck --full --strict clean"
       },
       {
         "id": "parity",
@@ -501,18 +515,11 @@ window.BLEED_GIT_DATA = {
         "outcome": "21 of 21 cases at or below stock median wall time and peak RSS"
       },
       {
-        "id": "lint",
-        "label": "Blood lint",
-        "status": "open",
-        "command": "~/.blood/bin/blood lint",
-        "outcome": "exit 1 · 3,132 lines of warnings and advice"
-      },
-      {
         "id": "ci",
         "label": "Remote CI",
         "status": "not_run",
-        "command": "GitHub Actions workflow",
-        "outcome": "not configured · no remote"
+        "command": ".github/workflows/ci.yml",
+        "outcome": "workflow committed · awaiting public remote"
       }
     ],
     "limits": [
@@ -540,46 +547,44 @@ window.BLEED_GIT_DATA = {
     "release": {
       "target": "v0.1.0 · experimental developer preview · MIT",
       "ready": [
-        "MIT license in the repository",
-        "U1–U16 implementation complete",
-        "21 of 21 functional parity cases",
-        "21 of 21 R12 benchmark cases",
-        "174 Blood tests and 12 Python tests",
-        "Launch film, poster, and local showcase",
-        "Open-source release plan written"
+        "MIT license and THIRD-PARTY-NOTICES.md",
+        "O1 docs: README, install, compatibility, architecture, benchmark method, CHANGELOG, CONTRIBUTING, SECURITY",
+        "O2 single gate runner: scripts/release-check.py (all 9 local gates pass)",
+        "O3 blood lint: exit 0 with zero warnings",
+        "O4 safety & concurrency suite: 10 tests pass, stock fsck clean",
+        "O5 CI workflow committed (.github/workflows/ci.yml)",
+        "O6 source packaging & SHA-256 checksums script (scripts/package-release.sh)",
+        "O7 X animated blood film (21 s), Bloodshot film (16.8 s), posters, and local showcase",
+        "Fresh R12 benchmark: 21 of 21 cases pass (1.52x aggregate, 3.88 MB binary)"
       ],
       "before": [
-        "Close blood lint: currently exit 1",
-        "Install, compatibility, architecture, and benchmark docs",
-        "Release-check runner and CI workflow",
-        "Destructive and concurrency safety suite",
-        "Source archive, checksums, and release notes",
-        "Claims and asset-license audit",
-        "Human approval for public remote and tag"
+        "Human approval to create public repository and remote",
+        "Push branch and verify GitHub Actions CI passes remotely",
+        "Create signed v0.1.0 tag, attach source archive + SHA256SUMS, and post on X"
       ],
       "after": [
-        "HTTPS via Blood-native TLS 1.3 and X.509 verification",
-        "Finish partial commands: six remaining surfaces",
-        "SSH transport, cross-platform CI, and packaged binaries"
+        "HTTPS via Blood-native TLS 1.3 and X.509 verification (O9)",
+        "Finish partial commands: six remaining surfaces (O10)",
+        "SSH transport, cross-platform CI, and packaged binaries (O11–O12)"
       ]
     },
     "film": {
-      "duration": "16.8 s",
-      "frames": 1008,
+      "duration": "21.0 s",
+      "frames": 1260,
       "resolution": "1920 × 1080",
       "fps": "60 fps",
       "audio": "AAC stereo · 48 kHz",
-      "score": "Original score · −14.5 LUFS",
-      "renderer": "Bloodshot 0.1.1",
-      "src": "assets/bleed-git-launch.mp4",
-      "poster": "assets/launch-poster.jpg"
+      "score": "Original score · −14 LUFS",
+      "renderer": "Skia 60fps · X launch cut",
+      "src": "assets/bleed-git-x.mp4",
+      "poster": "assets/bleed-git-x-poster.jpg"
     }
   },
   "gate_summary": {
-    "pass": 6,
-    "open": 1,
+    "pass": 8,
+    "open": 0,
     "not_run": 1,
-    "total": 8
+    "total": 9
   },
   "snapshots": [
     "data/LICENSE.txt",
