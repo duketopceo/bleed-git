@@ -379,3 +379,63 @@ test "format-patch emits stock-style root commit patch and am applies it" {
         assert std.sys.Stdio.Capture.stdout_text()?.trim() == "base"
     }
 }
+
+test "merge-tree reports conflict stages and identical worktree tree" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_setup_repo()?
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "side"]), "/work") == 0
+        std.sys.Fs.write("/repo/f.txt", b"a\nB\nc\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qam", "side"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        std.sys.Fs.write("/repo/f.txt", b"a\nZ\nc\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qam", "main"]), "/work") == 0
+        merge_test_clear()
+        let rc = run_in(merge_test_args(["-C", "/repo", "merge-tree", "--write-tree", "main", "side"]), "/work")
+        assert rc == 1
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("100644 ")
+        assert out.contains(" 1\tf.txt\n")
+        assert out.contains("CONFLICT (content): Merge conflict in f.txt\n")
+        merge_test_clear()
+        let rc2 = run_in(merge_test_args(["-C", "/repo", "merge-tree", "--write-tree", "--name-only", "main", "side"]), "/work")
+        assert rc2 == 1
+        assert std.sys.Stdio.Capture.stdout_text()?.ends_with("f.txt\n\nAuto-merging f.txt\nCONFLICT (content): Merge conflict in f.txt\n")
+    }
+}
+
+test "merge-recursive low-level writes index stages without moving HEAD" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_setup_repo()?
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "side"]), "/work") == 0
+        std.sys.Fs.write("/repo/f.txt", b"a\nB\nc\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qam", "side"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "main"]), "/work") == 0
+        std.sys.Fs.write("/repo/f.txt", b"a\nZ\nc\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qam", "main"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "rev-parse", "main"]), "/work") == 0
+        let head = std.sys.Stdio.Capture.stdout_text()?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "rev-parse", "side"]), "/work") == 0
+        let side = std.sys.Stdio.Capture.stdout_text()?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "merge-base", "main", "side"]), "/work") == 0
+        let base = std.sys.Stdio.Capture.stdout_text()?
+        merge_test_clear()
+        let rc = run_in(merge_test_args(["-C", "/repo", "merge-recursive", base.trim(), "--", head.trim(), side.trim()]), "/work")
+        assert rc == 1
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("CONFLICT (content): Merge conflict in f.txt\n")
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "rev-parse", "main"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == head
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "ls-files", "-s"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains(" 1\tf.txt\n")
+    }
+}

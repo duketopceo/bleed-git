@@ -1,0 +1,247 @@
+namespace git_cli
+
+priv fn merge_tree_usage() -> str {
+    "usage: git merge-tree [--write-tree] [<options>] <branch1> <branch2>\n   or: git merge-tree [--trivial-merge] <base-tree> <branch1> <branch2>\n"
+}
+
+priv fn merge_resolve_commit(git_dir: str, raw: str) -> Option<str> needs { std.sys.Fs } {
+    match git_core.parse_revision(git_dir, raw) {
+        .Some(oid) => git_core.peel_to_commit(git_dir, oid),
+        .None => Option.None,
+    }
+}
+
+fn merge_tree_exec(git_dir: str, left_raw: str, right_raw: str, base_raw: Option<str>, allow_unrelated: bool, prefer: u8, name_only: bool, messages: bool, nul: bool, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let left_commit = match merge_resolve_commit(git_dir.clone(), left_raw.clone()) {
+        .Some(v) => v,
+        .None => { write_stderr("fatal: Not a valid object name ${left_raw}\n"); return 128 }
+    }
+    let right_commit = match merge_resolve_commit(git_dir.clone(), right_raw.clone()) {
+        .Some(v) => v,
+        .None => { write_stderr("fatal: Not a valid object name ${right_raw}\n"); return 128 }
+    }
+    let bases = git_core.merge_bases(git_dir.clone(), left_commit.clone(), right_commit.clone())
+    if !allow_unrelated && bases.is_empty() {
+        write_stderr("fatal: refusing to merge unrelated histories\n")
+        return 128
+    }
+    let base_oid = match base_raw {
+        .Some(raw) => match merge_resolve_commit(git_dir.clone(), raw.clone()) {
+            .Some(v) => v,
+            .None => { write_stderr("fatal: Not a valid object name ${raw}\n"); return 128 }
+        },
+        .None => if bases.is_empty() { left_commit.clone() } else { bases[0].clone() },
+    }
+    let left_commit_obj = try { git_core.read_commit(git_dir.clone(), left_commit.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let base_commit_obj = try { git_core.read_commit(git_dir.clone(), base_oid.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let right_commit_obj = try { git_core.read_commit(git_dir.clone(), right_commit.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let outcome = try { git_core.merge_trees3(git_dir.clone(), base_commit_obj.tree.clone(), left_commit_obj.tree.clone(), right_commit_obj.tree.clone(), left_raw.clone(), right_raw.clone(), false, prefer)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let conflicts = outcome.conflicts.clone()
+    if !quiet {
+        let sep = if nul { "\u{0}" } else { "\n" }
+        write_stdout("${outcome.worktree_tree}${sep}")
+        if name_only {
+            let seen: Vec<str> = []
+            for entry in outcome.entries.clone() {
+                if git_core.entry_stage(entry.clone()) != 0u8 {
+                    let exists = false
+                    for s in seen.clone() { if s == entry.name { exists = true } }
+                    if !exists {
+                        seen.push(entry.name.clone())
+                        write_stdout("${entry.name}${sep}")
+                    }
+                }
+            }
+        } else {
+            for entry in outcome.entries.clone() {
+                let stage = git_core.entry_stage(entry.clone())
+                if stage != 0u8 {
+                    write_stdout("${git_core.format_mode6(entry.mode)} ${entry.oid} ${stage}\t${entry.name}${sep}")
+                }
+            }
+        }
+        if messages {
+            write_stdout("\n")
+            for path in conflicts.clone() {
+                write_stdout("Auto-merging ${path}\nCONFLICT (content): Merge conflict in ${path}\n")
+            }
+        }
+    }
+    if conflicts.len() > 0u64 { 1u8 } else { 0u8 }
+}
+
+pub fn run_merge_tree(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = opts.command_args.clone()
+    let write_tree = false
+    let trivial = false
+    let name_only = false
+    let messages = true
+    let quiet = false
+    let nul = false
+    let stdin_mode = false
+    let allow_unrelated = false
+    let base_raw: Option<str> = Option.None
+    let prefer = 0u8
+    let positional: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--write-tree" { write_tree = true }
+        else if arg == "--trivial-merge" { trivial = true }
+        else if arg == "--name-only" { name_only = true }
+        else if arg == "--messages" { messages = true }
+        else if arg == "--no-messages" { messages = false }
+        else if arg == "--quiet" { quiet = true }
+        else if arg == "--no-quiet" { quiet = false }
+        else if arg == "-z" { nul = true }
+        else if arg == "--stdin" { stdin_mode = true }
+        else if arg == "--allow-unrelated-histories" { allow_unrelated = true }
+        else if arg == "--merge-base" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `merge-base' requires a value\n"); return 129 }
+            base_raw = Option.Some(args[i].clone())
+        } else if arg.starts_with("--merge-base=") {
+            base_raw = Option.Some(arg[13..arg.len()].clone())
+        } else if arg == "-X" || arg == "--strategy-option" {
+            i = i + 1u64
+            if i >= args.len() { write_stderr("error: option `strategy-option' requires a value\n"); return 129 }
+            let x = args[i].clone()
+            if x == "ours" { prefer = 1u8 } else if x == "theirs" { prefer = 2u8 } else if x == "union" { prefer = 3u8 } else { write_stderr("error: unknown option `$x'\n"); return 129 }
+        } else if arg.starts_with("--strategy-option=") {
+            let x = arg[18..arg.len()].clone()
+            if x == "ours" { prefer = 1u8 } else if x == "theirs" { prefer = 2u8 } else if x == "union" { prefer = 3u8 } else { write_stderr("error: unknown option `$x'\n"); return 129 }
+        } else if arg == "-h" || arg == "--help" {
+            write_stderr(merge_tree_usage())
+            return 129
+        } else if arg.starts_with("-") {
+            write_stderr("error: unknown option `${arg}'\n${merge_tree_usage()}")
+            return 129
+        } else {
+            positional.push(arg.clone())
+        }
+        i = i + 1u64
+    }
+    let _ = write_tree
+    if trivial {
+        write_stderr("error: --trivial-merge is not supported\n")
+        return 129
+    }
+    if positional.len() != 2u64 {
+        write_stderr(merge_tree_usage())
+        return 129
+    }
+    let repo = try { open_git_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = repo.git_dir.clone()
+    if stdin_mode {
+        let buf = std.bytes.Bytes.new()
+        let n = 1u64
+        while n > 0u64 {
+            n = try { std.sys.Stdio.read_in(mut buf)? } catch { std.sys.IoError { .. } => 0u64 }
+        }
+        let input = std.text.from_utf8_lossy(buf.into_vec())
+        let lines = input.split("\n")
+        let last_status = 0u8
+        let idx = 0u64
+        while idx < lines.len() {
+            let line = lines[idx].trim()
+            if line == "" { idx = idx + 1u64; continue }
+            let parts = line.split(" ")
+            if parts.len() >= 2u64 {
+                last_status = merge_tree_exec(git_dir.clone(), parts[0].clone(), parts[1].clone(), base_raw.clone(), allow_unrelated, prefer, name_only, messages, nul, quiet)
+            }
+            idx = idx + 1u64
+        }
+        return last_status
+    }
+    merge_tree_exec(git_dir, positional[0].clone(), positional[1].clone(), base_raw.clone(), allow_unrelated, prefer, name_only, messages, nul, quiet)
+}
+
+fn merge_lowlevel_run(opts: GlobalOptions, program: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = opts.command_args.clone()
+    let bases: Vec<str> = []
+    let remotes: Vec<str> = []
+    let prefer = if program == "merge-recursive-ours" { 1u8 } else if program == "merge-recursive-theirs" { 2u8 } else { 0u8 }
+    let after_sep = false
+    for arg in args.clone() {
+        if arg == "--" { after_sep = true; continue }
+        if arg == "-h" || arg == "--help" { write_stderr("usage: git ${program} <base>... -- <head> <remote> ...\n"); return 129 }
+        if arg == "-q" || arg == "--quiet" { continue }
+        if arg.starts_with("-") { continue }
+        if !after_sep { bases.push(arg.clone()) } else { remotes.push(arg.clone()) }
+    }
+    if bases.is_empty() || remotes.len() < 2u64 {
+        write_stderr("usage: git ${program} <base>... -- <head> <remote> ...\n")
+        return 129
+    }
+    let work_repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = work_repo.git_dir.clone()
+    let work_tree = work_repo.work_tree.clone()
+    let idx = try { read_index_or_error(git_dir.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    for entry in idx.entries.clone() {
+        if git_core.entry_stage(entry.clone()) != 0u8 {
+            write_stderr("error: Merging is not possible because you have unmerged files.\n")
+            return 128
+        }
+    }
+    let left_raw = remotes[0].clone()
+    let right_raw = remotes[1].clone()
+    let left_commit = match merge_resolve_commit(git_dir.clone(), left_raw.clone()) { .Some(v) => v, .None => { write_stderr("fatal: Could not parse object '${left_raw}'.\n"); return 128 } }
+    let right_commit = match merge_resolve_commit(git_dir.clone(), right_raw.clone()) { .Some(v) => v, .None => { write_stderr("fatal: Could not parse object '${right_raw}'.\n"); return 128 } }
+    let base_raw = bases[0].clone()
+    let base_oid = match merge_resolve_commit(git_dir.clone(), base_raw.clone()) { .Some(v) => v, .None => { write_stderr("fatal: Could not parse object '${base_raw}'.\n"); return 128 } }
+    let left_obj = try { git_core.read_commit(git_dir.clone(), left_commit.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let right_obj = try { git_core.read_commit(git_dir.clone(), right_commit.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let base_obj = try { git_core.read_commit(git_dir.clone(), base_oid.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let outcome = try { git_core.merge_trees3(git_dir.clone(), base_obj.tree.clone(), left_obj.tree.clone(), right_obj.tree.clone(), left_raw.clone(), right_raw.clone(), false, prefer)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let entries = try { git_core.checkout_apply_tree(git_dir.clone(), work_tree.clone(), Option.Some(left_obj.tree.clone()), outcome.worktree_tree.clone(), true)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let final_entries: Vec<git_core.IndexEntry> = []
+    if outcome.conflicts.len() == 0u64 {
+        for checked in entries.clone() { final_entries.push(checked.clone()) }
+    } else {
+        let checked_scan = 0u64
+        for entry in outcome.entries.clone() {
+            if git_core.entry_stage(entry.clone()) == 0u8 {
+                while checked_scan < entries.len() && entries[checked_scan].name < entry.name { checked_scan = checked_scan + 1u64 }
+                if checked_scan < entries.len() && entries[checked_scan].name == entry.name {
+                    final_entries.push(entries[checked_scan].clone())
+                } else { final_entries.push(entry.clone()) }
+            } else { final_entries.push(entry.clone()) }
+        }
+    }
+    let _ = try { git_core.write_index(git_dir.clone(), git_core.Index { version: 2u32, entries: final_entries })?; true } catch { git_core.GitError.Message(_) => false }
+    for path in outcome.conflicts.clone() {
+        write_stdout("Auto-merging ${path}\nCONFLICT (content): Merge conflict in ${path}\n")
+    }
+    if outcome.conflicts.len() > 0u64 { 1u8 } else { 0u8 }
+}
+
+pub fn run_merge_recursive(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    merge_lowlevel_run(opts, "merge-recursive")
+}
+
+pub fn run_merge_recursive_ours(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    merge_lowlevel_run(opts, "merge-recursive-ours")
+}
+
+pub fn run_merge_recursive_theirs(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    merge_lowlevel_run(opts, "merge-recursive-theirs")
+}
+
+pub fn run_merge_subtree(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    merge_lowlevel_run(opts, "merge-subtree")
+}
+
+pub fn run_merge_ours(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = opts.command_args.clone()
+    let saw_sep = false
+    let remotes = 0u64
+    for arg in args.clone() {
+        if arg == "--" { saw_sep = true; continue }
+        if saw_sep { remotes = remotes + 1u64 }
+    }
+    if remotes < 2u64 {
+        write_stderr("usage: git merge-ours <base>... -- HEAD <remote>...\n")
+        return 129
+    }
+    0u8
+}

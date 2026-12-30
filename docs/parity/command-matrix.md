@@ -86,12 +86,12 @@ Status reflects the current working tree: U12 core merge, replay, rebase, and st
 | `merge-base` | Implemented | Implemented in U7 with common-ancestor and `--is-ancestor` forms. |
 | `merge-file` | Implemented | U12: three-way file merge with `-p`, `-L`, `--diff3`, `--ours`, and `--theirs`. |
 | `merge-index` | Deferred | Deferred; exits 129. |
-| `merge-ours` | Deferred | Deferred; exits 129. |
-| `merge-recursive` | Deferred | Deferred; exits 129. |
-| `merge-recursive-ours` | Deferred | Deferred; exits 129. |
-| `merge-recursive-theirs` | Deferred | Deferred; exits 129. |
-| `merge-subtree` | Deferred | Deferred; exits 129. |
-| `merge-tree` | Deferred | Deferred; exits 129. |
+| `merge-ours` | Implemented | U12: accepts `<base>... -- HEAD <remote>...` and exits 0. |
+| `merge-recursive` | Implemented | U12: one-remote recursive three-way merge with index stages and worktree updates. |
+| `merge-recursive-ours` | Implemented | U12: alias of merge-recursive selecting ours on conflicts. |
+| `merge-recursive-theirs` | Implemented | U12: alias of merge-recursive selecting theirs on conflicts. |
+| `merge-subtree` | Implemented | U12: routes through the recursive three-way merge. |
+| `merge-tree` | Implemented | U12: `--write-tree`, `--name-only`, `--messages`, `-z`, `--stdin`, `-X`, and unrelated-history override. Legacy `--trivial-merge` deferred. |
 | `mktag` | Implemented | Implemented in U7 tag-object validation and writing. |
 | `mktree` | Implemented | Implemented in U5 with `-z` and `--missing`. |
 | `multi-pack-index` | Deferred | Deferred; exits 129. |

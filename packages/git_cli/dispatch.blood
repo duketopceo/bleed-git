@@ -187,6 +187,24 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "merge-file" {
         return run_merge_file(opts)
     }
+    if name == "merge-tree" {
+        return run_merge_tree(opts)
+    }
+    if name == "merge-ours" {
+        return run_merge_ours(opts)
+    }
+    if name == "merge-recursive" {
+        return run_merge_recursive(opts)
+    }
+    if name == "merge-recursive-ours" {
+        return run_merge_recursive_ours(opts)
+    }
+    if name == "merge-recursive-theirs" {
+        return run_merge_recursive_theirs(opts)
+    }
+    if name == "merge-subtree" {
+        return run_merge_subtree(opts)
+    }
     if name == "cherry-pick" {
         return run_cherry_pick(opts)
     }
