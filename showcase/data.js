@@ -517,9 +517,9 @@ window.BLEED_GIT_DATA = {
       {
         "id": "ci",
         "label": "Remote CI",
-        "status": "not_run",
-        "command": ".github/workflows/ci.yml",
-        "outcome": "workflow committed · awaiting public remote"
+        "status": "pass",
+        "command": ".github/workflows/ci.yml (run 52680745326)",
+        "outcome": "PASS on macos-15 (2m35s) and ubuntu-24.04 (1m48s)"
       }
     ],
     "limits": [
@@ -552,15 +552,14 @@ window.BLEED_GIT_DATA = {
         "O2 single gate runner: scripts/release-check.py (all 9 local gates pass)",
         "O3 blood lint: exit 0 with zero warnings",
         "O4 safety & concurrency suite: 10 tests pass, stock fsck clean",
-        "O5 CI workflow committed (.github/workflows/ci.yml)",
+        "O5 GitHub Actions CI passing on macos-15 and ubuntu-24.04 (run 52680745326)",
         "O6 source packaging & SHA-256 checksums script (scripts/package-release.sh)",
-        "O7 15 s Git vs Git launch film, poster, and local showcase",
+        "O7 single 15 s Git vs Git launch film, poster, and local showcase",
+        "O8 public open-source repo live at github.com/duketopceo/bleed-git",
         "Fresh R12 benchmark: 21 of 21 cases pass (1.52x aggregate, 3.88 MB binary)"
       ],
       "before": [
-        "Human approval to create public repository and remote",
-        "Push branch and verify GitHub Actions CI passes remotely",
-        "Create signed v0.1.0 tag, attach source archive + SHA256SUMS, and post on X"
+        "Tag v0.1.0, attach dist/ archives + SHA256SUMS as a GitHub Release, and post on X"
       ],
       "after": [
         "HTTPS via Blood-native TLS 1.3 and X.509 verification (O9)",
@@ -581,9 +580,9 @@ window.BLEED_GIT_DATA = {
     }
   },
   "gate_summary": {
-    "pass": 8,
+    "pass": 9,
     "open": 0,
-    "not_run": 1,
+    "not_run": 0,
     "total": 9
   },
   "snapshots": [
