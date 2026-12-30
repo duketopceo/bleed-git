@@ -203,6 +203,9 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         }
         bi = bi + 1u64
     }
+    let num_width = 1u64
+    let nw = end
+    while nw >= 10u64 { num_width = num_width + 1u64; nw = nw / 10u64 }
     let prev_oid = ""
     let prev_orig = 0u64
     let fin = start
@@ -257,13 +260,14 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
                 git_core.abbreviate_oid(repo.git_dir.clone(), o.oid.clone(), parsed.abbrev)
             }
             let ma2 = mm_apply(mm_entries.clone(), MailContact { name: c.author.name.clone(), email: c.author.email.clone() })
+            let num = blame_num_pad(fin, num_width)
             if parsed.suppress_author {
-                write_stdout("${id} ${fin}) ${o.content}\n")
+                write_stdout("${id} ${num}) ${o.content}\n")
             } else if parsed.show_email {
-                write_stdout("${id} (<${ma2.email}> ${blame_date(c.author.clone())} ${fin}) ${o.content}\n")
+                write_stdout("${id} (<${ma2.email}> ${blame_date(c.author.clone())} ${num}) ${o.content}\n")
             } else {
                 let padded = blame_pad(ma2.name.clone(), max_author)
-                write_stdout("${id} (${padded} ${blame_date(c.author.clone())} ${fin}) ${o.content}\n")
+                write_stdout("${id} (${padded} ${blame_date(c.author.clone())} ${num}) ${o.content}\n")
             }
         }
         prev_oid = o.oid.clone()
@@ -271,6 +275,12 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         fin = fin + 1u64
     }
     0
+}
+
+fn blame_num_pad(value: u64, width: u64) -> str {
+    let out = "${value}"
+    while out.len() < width { out = " ${out}" }
+    out
 }
 
 fn blame_pad(name: str, width: u64) -> str {
