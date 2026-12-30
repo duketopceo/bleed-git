@@ -120,7 +120,7 @@ pub fn is_ancestor(git_dir: str, ancestor: str, descendant: str) -> bool needs {
 fn revwalk_object_store(git_dir: str, store: PackedStore, has_store: bool, fast_fd: Option<std.os.Fd>, oid: str) -> Option<GitObject> needs { std.sys.Fs } fails { GitError } {
     match fast_fd {
         .Some(fd) => {
-            match packed_store_read_fast_fd(git_dir.clone(), store, 0u64, fd, oid.clone())? {
+            match packed_store_read_fast_fd(git_dir, store, 0u64, fd, oid)? {
                 .Some(found) => return Option.Some(found),
                 .None => (),
             }
@@ -128,16 +128,16 @@ fn revwalk_object_store(git_dir: str, store: PackedStore, has_store: bool, fast_
         .None => (),
     }
     if has_store {
-        match packed_store_read(git_dir, store, oid.clone())? {
+        match packed_store_read(git_dir, store, oid)? {
             .Some(obj) => return Option.Some(obj),
             .None => (),
         }
     }
-    try { Option.Some(read(git_dir, oid.clone())?) } catch { GitError.Message(_) => Option.None }
+    try { Option.Some(read(git_dir, oid)?) } catch { GitError.Message(_) => Option.None }
 }
 
 fn revwalk_commit_store(git_dir: str, store: PackedStore, has_store: bool, fast_fd: Option<std.os.Fd>, oid: str) -> Option<Commit> needs { std.sys.Fs } fails { GitError } {
-    let obj = match revwalk_object_store(git_dir, store, has_store, fast_fd, oid.clone())? {
+    let obj = match revwalk_object_store(git_dir, store, has_store, fast_fd, oid)? {
         .Some(value) => value,
         .None => return Option.None,
     }
@@ -149,7 +149,7 @@ fn revwalk_peel_commit_store(git_dir: str, store: PackedStore, has_store: bool, 
     let current = oid.clone()
     let depth = 0u64
     while depth < 16u64 {
-        let obj = match revwalk_object_store(git_dir, store, has_store, fast_fd, current.clone())? {
+        let obj = match revwalk_object_store(git_dir, store, has_store, fast_fd, current)? {
             .Some(value) => value,
             .None => return Option.None,
         }
@@ -166,15 +166,15 @@ fn revwalk_peel_commit_store(git_dir: str, store: PackedStore, has_store: bool, 
 }
 
 fn revwalk_collect_store(git_dir: str, store: PackedStore, has_store: bool, fast_fd: Option<std.os.Fd>, oid: str, excluded: Vec<str>, mut seen: Vec<str>, mut nodes: Vec<CommitNode>) -> () needs { std.sys.Fs } fails { GitError } {
-    if list_has(seen.clone(), oid.clone()) || list_has(excluded.clone(), oid.clone()) { return () }
+    if list_has(seen, oid) || list_has(excluded, oid) { return () }
     seen.push(oid.clone())
-    let commit = match revwalk_commit_store(git_dir, store, has_store, fast_fd, oid.clone())? {
+    let commit = match revwalk_commit_store(git_dir, store, has_store, fast_fd, oid)? {
         .Some(value) => value,
         .None => fail .Message("object '${oid}' is not a commit"),
     }
     nodes.push(CommitNode { oid: oid.clone(), commit: commit.clone() })
     for parent in commit.parents.clone() {
-        revwalk_collect_store(git_dir, store, has_store, fast_fd, parent, excluded.clone(), mut seen, mut nodes)?
+        revwalk_collect_store(git_dir, store, has_store, fast_fd, parent, excluded, mut seen, mut nodes)?
     }
 }
 
@@ -185,11 +185,11 @@ fn revwalk_graph_ancestor(nodes: Vec<CommitNode>, ancestor: str, descendant: str
         match stack.try_pop() {
             .Some(current) => {
                 if current == ancestor { return true }
-                if list_has(seen.clone(), current.clone()) { continue }
+                if list_has(seen, current) { continue }
                 seen.push(current.clone())
-                for node in nodes.clone() {
-                    if node.oid == current {
-                        for parent in node.commit.parents.clone() { stack.push(parent.clone()) }
+                for ni in 0..nodes.len() {
+                    if nodes[ni].oid == current {
+                        for pi in 0..nodes[ni].commit.parents.len() { stack.push(nodes[ni].commit.parents[pi].clone()) }
                         break
                     }
                 }
@@ -213,8 +213,8 @@ fn merge_bases_store(git_dir: str, store: PackedStore, has_store: bool, fast_fd:
     let right_sorted = sort_nodes_by_date(mut right_nodes)
     let common: Vec<str> = []
     for node in left_sorted.clone() {
-        for other in right_sorted.clone() {
-            if node.oid == other.oid { common.push(node.oid.clone()); break }
+        for ri in 0..right_sorted.len() {
+            if node.oid == right_sorted[ri].oid { common.push(node.oid.clone()); break }
         }
     }
     if common.len() <= 1u64 { return common }
@@ -228,7 +228,7 @@ fn merge_bases_store(git_dir: str, store: PackedStore, has_store: bool, fast_fd:
     for candidate in common.clone() {
         let dominated = false
         for other in common.clone() {
-            if candidate != other && revwalk_graph_ancestor(combined.clone(), candidate.clone(), other.clone()) {
+            if candidate != other && revwalk_graph_ancestor(combined, candidate, other) {
                 dominated = true
                 break
             }

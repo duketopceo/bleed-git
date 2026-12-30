@@ -223,7 +223,7 @@ pub fn list_refs(git_dir: str) -> Vec<RefEntry> needs { std.sys.Fs } fails { Git
             if rec.kind == "direct" {
                 result.push(RefEntry { name: rec.name.clone(), oid: rec.oid.clone(), peeled: rec.peeled.clone(), symref: .None })
             } else if rec.kind == "symbolic" {
-                match resolve_ref_depth(git_dir, rec.oid.clone(), 0u64)? {
+                match resolve_ref_depth(git_dir, rec.oid, 0u64)? {
                     .Some(oid) => result.push(RefEntry { name: rec.name.clone(), oid: oid.clone(), peeled: .None, symref: .Some(rec.oid.clone()) }),
                     .None => continue,
                 }
@@ -518,7 +518,7 @@ pub fn set_symbolic_ref(git_dir: str, op: SymbolicRefUpdate) -> () needs { std.s
         fail .Message("refusing to update ref with bad name '${name}'")
     }
     if repo_ref_storage(git_dir) == "reftable" {
-        try { reftable_set_symbolic(git_dir, name.clone(), target.clone())? } catch { GitError.Message(text) => fail .Message(text) }
+        try { reftable_set_symbolic(git_dir, name, target)? } catch { GitError.Message(text) => fail .Message(text) }
         if log_enabled {
             let new_oid: Option<str> = try { resolve_ref(git_dir, target)? } catch { GitError.Message(_) => .None }
             match new_oid {
@@ -589,7 +589,7 @@ pub fn delete_symbolic_ref(git_dir: str, op: SymbolicRefDelete) -> () needs { st
     if repo_ref_storage(git_dir) == "reftable" {
         let found: Option<RtRef> = try { reftable_lookup(git_dir, name)? } catch { GitError.Message(text) => fail .Message(text) }
         if found is .None { fail .Message("could not delete '${name}'") }
-        try { reftable_delete(git_dir, name.clone())? } catch { GitError.Message(text) => fail .Message(text) }
+        try { reftable_delete(git_dir, name)? } catch { GitError.Message(text) => fail .Message(text) }
         return ()
     }
     let path = std.path.join(git_dir, name)

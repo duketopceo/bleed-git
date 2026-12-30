@@ -8,7 +8,7 @@ priv fn index_cli_args(items: [str]) -> Vec<str> {
     out
 }
 
-priv fn index_cli_clear() needs { std.sys.Process, std.sys.Stdio.CaptureControl, std.sys.Net } {
+priv fn index_cli_clear() needs { std.sys.Stdio.CaptureControl } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
 }
@@ -238,7 +238,7 @@ test "split index writes link extension and preserves entries" {
         index_cli_clear()
         assert run_in(index_cli_args(["-C", "/repo", "update-index", "--split-index"]), "/work") == 0
         let split_raw = std.sys.Fs.read("/repo/.git/index")?
-        let has_link = git_core.index_link_payload(split_raw.clone()) is .Some(_)
+        let has_link = git_core.index_link_payload(split_raw) is .Some(_)
         assert has_link
         let split_index = git_core.read_index("/repo/.git")?
         assert split_index.entries.len() == 5u64

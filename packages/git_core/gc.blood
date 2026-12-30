@@ -1,5 +1,6 @@
 namespace git_core
 
+@derive(Copy)
 pub struct LooseStats {
     pub count: u64,
     pub bytes: u64,
@@ -9,7 +10,7 @@ pub fn gc_loose_stats(git_dir: str) -> LooseStats needs { std.sys.Fs } {
     let count = 0u64
     let bytes = 0u64
     for oid in loose_oids(git_dir) {
-        let path = object_path(git_dir, oid.clone())
+        let path = object_path(git_dir, oid)
         let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => continue }
         count = count + 1u64
         bytes = bytes + st.len
@@ -39,12 +40,12 @@ pub fn gc_prune_loose(git_dir: str, expire_seconds: i64, now_secs: i64, dry_run:
     for oid in protected { prot_set.insert(oid.clone()) }
     for oid in loose_oids(git_dir) {
         if prot_set.contains(oid.clone()) { continue }
-        let path = object_path(git_dir, oid.clone())
-        let st = try { std.sys.Fs.stat(path.clone())? } catch { std.sys.IoError { .. } => continue }
+        let path = object_path(git_dir, oid)
+        let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => continue }
         let mtime = st.modified.ns / 1000000000i64
         if now_secs - mtime < expire_seconds { continue }
         if !dry_run {
-            let _ = try { std.sys.Fs.remove(path.clone())?; true } catch { std.sys.IoError { .. } => false }
+            let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
         }
         removed.push(oid.clone())
     }
@@ -55,13 +56,13 @@ pub fn gc_prune_packed(git_dir: str, dry_run: bool) -> Vec<str> needs { std.sys.
     let removed: Vec<str> = []
     let packed = packed_oids(git_dir)
     for oid in loose_oids(git_dir) {
-        let present = for p in packed.clone() {
-            if p == oid { break true }
+        let present = for pi in 0..packed.len() {
+            if packed[pi] == oid { break true }
         } else { false }
         if !present { continue }
-        let path = object_path(git_dir, oid.clone())
+        let path = object_path(git_dir, oid)
         if !dry_run {
-            let _ = try { std.sys.Fs.remove(path.clone())?; true } catch { std.sys.IoError { .. } => false }
+            let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
         }
         removed.push(oid.clone())
     }
@@ -71,17 +72,17 @@ pub fn gc_prune_packed(git_dir: str, dry_run: bool) -> Vec<str> needs { std.sys.
 pub fn gc_remove_pack_set(git_dir: str, keep_checksums: Vec<str>) -> u64 needs { std.sys.Fs } {
     let removed = 0u64
     let dir = pack_dir_path(git_dir)
-    let entries = try { std.sys.Fs.list(dir.clone())? } catch { std.sys.IoError { .. } => return 0u64 }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return 0u64 }
     for entry in entries {
         if entry.hidden || !(entry.kind is .File) { continue }
         let name = entry.name.clone()
         let is_pack_side = name.ends_with(".pack") || name.ends_with(".idx") || name.ends_with(".rev") || name.ends_with(".bitmap") || name.ends_with(".keep") || name.ends_with(".promisor")
         if !is_pack_side { continue }
-        let keep = for sum in keep_checksums.clone() {
-            if name.contains(sum) { break true }
+        let keep = for ki in 0..keep_checksums.len() {
+            if name.contains(keep_checksums[ki]) { break true }
         } else { false }
         if keep { continue }
-        let path = std.path.join(dir.clone(), name.clone())
+        let path = std.path.join(dir, name)
         let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
         removed = removed + 1u64
     }

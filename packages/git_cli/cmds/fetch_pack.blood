@@ -173,7 +173,6 @@ pub fn run_fetch_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net
     let prefixes: Vec<str> = if parsed.all || requested.len() == 0u64 {
         ["HEAD", "refs/"]
     } else {
-        let heads = false
         for want in requested {
             if want.starts_with("refs/") || want == "HEAD" {
                 ()
@@ -204,15 +203,15 @@ pub fn run_fetch_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net
             let name = if raw_name.starts_with("refs/") || raw_name == "HEAD" {
                 raw_name.clone()
             } else {
-                match fetch_pack_find_ref(remote_refs.clone(), "refs/heads/${raw_name}") {
+                match fetch_pack_find_ref(remote_refs, "refs/heads/${raw_name}") {
                     .Some(found) => found.name.clone(),
-                    .None => match fetch_pack_find_ref(remote_refs.clone(), "refs/tags/${raw_name}") {
+                    .None => match fetch_pack_find_ref(remote_refs, "refs/tags/${raw_name}") {
                         .Some(found) => found.name.clone(),
                         .None => raw_name.clone(),
                     },
                 }
             }
-            match fetch_pack_find_ref(remote_refs.clone(), name.clone()) {
+            match fetch_pack_find_ref(remote_refs, name) {
                 .Some(found) => {
                     chosen.push(found.clone())
                     wants_raw.push(found.oid.clone())
@@ -224,7 +223,7 @@ pub fn run_fetch_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net
     let wants = fetch_dedup(wants_raw)
     let mut_pack_info: (u64, str) = (0u64, "")
     if wants.len() > 0u64 {
-        let haves = fetch_dedup(git_core.collect_ref_tips(git_dir.clone(), true))
+        let haves = fetch_dedup(git_core.collect_ref_tips(git_dir, true))
         try {
             v2_send_fetch_request(mut mut_io, wants, haves, true, parsed.no_progress || parsed.quiet)?
         } catch {
@@ -235,7 +234,7 @@ pub fn run_fetch_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net
             }
         }
         let received = try {
-            fetch_receive_install_pack(mut mut_io, git_dir.clone(), parsed.quiet)?
+            fetch_receive_install_pack(mut mut_io, git_dir, parsed.quiet)?
         } catch {
             err => {
                 pktio_close_conn(mut mut_io)
@@ -245,7 +244,7 @@ pub fn run_fetch_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net
         }
         mut_pack_info = (received.0, received.2.clone())
         if parsed.keep && received.2.len() > 0u64 {
-            let keep_path = std.path.join(std.path.join(std.path.join(git_dir.clone(), "objects"), "pack"), "pack-${received.2}.keep")
+            let keep_path = std.path.join(std.path.join(std.path.join(git_dir, "objects"), "pack"), "pack-${received.2}.keep")
             let _ = try { pack_fs_write_atomic(keep_path, std.bytes.of_str("keep\n"))?; true } catch { _ => false }
         }
     }

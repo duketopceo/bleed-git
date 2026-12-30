@@ -42,6 +42,29 @@ fn checkout_parse(args: Vec<str>) -> CheckoutOptions fails { CliError } {
             ()
         } else if arg == "-h" || arg == "--help" {
             fail .CommandUsage("usage: git checkout [<options>] [<branch>] -- [<pathspec>...]\n")
+        } else if arg.starts_with("-") && !arg.starts_with("--") && arg.len() > 2u64 {
+            let ci = 1u64
+            let handled = true
+            while ci < arg.len() {
+                let ch = arg[ci..ci + 1u64].clone()
+                if ch == "q" {
+                    quiet = true
+                } else if ch == "f" {
+                    force = true
+                } else if (ch == "b" || ch == "B" || ch == "c" || ch == "C") && ci + 1u64 == arg.len() {
+                    i = i + 1u64
+                    if i >= args.len() { fail .CommandUsage("error: option `-$ch' requires a value\n") }
+                    branch_create = Option.Some(args[i].clone())
+                    if ch == "B" || ch == "C" { branch_force = true }
+                } else {
+                    handled = false
+                    break
+                }
+                ci = ci + 1u64
+            }
+            if !handled {
+                fail .CommandUsage("error: unknown option `$arg'\n")
+            }
         } else if arg.starts_with("-") {
             fail .CommandUsage("error: unknown option `$arg'\n")
         } else {

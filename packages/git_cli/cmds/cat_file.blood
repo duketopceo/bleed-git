@@ -208,8 +208,8 @@ fn cat_single(parsed: CatOptions, git_dir: str) -> () needs { std.sys.Fs, std.sy
         .Some(v) => v,
         .None => fail .Fatal("fatal: Not a valid object name $raw_name\n"),
     }
-    if !git_core.object_exists(git_dir.clone(), oid.clone()) {
-        let _lazy = promisor_ensure_oid(git_dir.clone(), oid.clone())
+    if !git_core.object_exists(git_dir, oid) {
+        let _lazy = promisor_ensure_oid(git_dir, oid)
     }
     let obj = cat_read(git_dir, oid)?
     if parsed.mode == "type" {

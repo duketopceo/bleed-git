@@ -216,6 +216,11 @@ fn add_execute(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std.s
         if add_spec_has_magic(item.pattern) { continue }
         let p = item.pattern.clone()
         if p.len() == 0u64 { continue }
+        for seg in std.text.split(p, "/") {
+            if seg == ".." || std.text.lower(seg) == ".git" {
+                fail .Fatal("error: Invalid path '${p}'\nfatal: adding files failed\n")
+            }
+        }
         let abs = std.path.join(repo.work_tree, p)
         let exists_fs = try { let _st = std.sys.Fs.lstat(abs)?; true } catch { std.sys.IoError { .. } => false }
         if !exists_fs && !add_has_index_prefix(stage0, p) {

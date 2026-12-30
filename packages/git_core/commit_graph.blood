@@ -36,7 +36,7 @@ pub fn commit_graph_write(git_dir: str, commit_oids: Vec<str>) -> u64 needs { st
     let n = unique.len()
     let nodes: Vec<CgNode> = []
     for oid in unique.clone() {
-        let obj = read(git_dir, oid.clone())?
+        let obj = read(git_dir, oid)?
         let commit_opt: Option<Commit> = try { parse_commit(obj.data)? } catch { _ => Option.None }
         let commit = match commit_opt {
             .Some(c) => c,
@@ -61,7 +61,7 @@ pub fn commit_graph_write(git_dir: str, commit_oids: Vec<str>) -> u64 needs { st
             let mut_gen = 1u64
             let mut_corr = node.timestamp
             for p in node.parents.clone() {
-                let pi = cg_index(unique.clone(), p.clone())
+                let pi = cg_index(unique, p)
                 if pi < n {
                     let pn = nodes[pi].clone()
                     if pn.generation + 1u64 > mut_gen { mut_gen = pn.generation + 1u64 }
@@ -120,21 +120,21 @@ pub fn commit_graph_write(git_dir: str, commit_oids: Vec<str>) -> u64 needs { st
         bucket = bucket + 1u64
     }
     for oid in unique.clone() {
-        let bytes = cg_hex(oid.clone())?
+        let bytes = cg_hex(oid)?
         out.push_bytes(bytes)
     }
     let root_marker = 1879048192u32
     let i = 0u64
     while i < n {
         let node = nodes[i].clone()
-        let tree_bytes = cg_hex(node.tree.clone())?
+        let tree_bytes = cg_hex(node.tree)?
         out.push_bytes(tree_bytes)
         if node.parents.len() > 0u64 {
-            let pi = cg_index(unique.clone(), node.parents[0].clone())
+            let pi = cg_index(unique, node.parents[0].clone())
             out.push_u32_be(pi.to_u32())
         } else { out.push_u32_be(root_marker) }
         if node.parents.len() > 1u64 {
-            let pi2 = cg_index(unique.clone(), node.parents[1].clone())
+            let pi2 = cg_index(unique, node.parents[1].clone())
             out.push_u32_be(pi2.to_u32())
         } else { out.push_u32_be(root_marker) }
         let ts = if node.timestamp >= 0i64 { node.timestamp.to_u64() } else { 0u64 }
@@ -158,12 +158,12 @@ pub fn commit_graph_write(git_dir: str, commit_oids: Vec<str>) -> u64 needs { st
         finished.push_byte(digest[k])
         k = k + 1u64
     }
-    let path = commit_graph_path(git_dir.clone())
-    let parent = std.path.parent(path.clone()) ?? ""
+    let path = commit_graph_path(git_dir)
+    let parent = std.path.parent(path) ?? ""
     if parent.len() > 0u64 {
-        let _ = try { std.sys.Fs.make_dir_all(parent.clone())?; true } catch { std.sys.IoError { .. } => fail .Message("cannot create commit-graph directory") }
+        let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => fail .Message("cannot create commit-graph directory") }
     }
-    let _ = try { std.sys.Fs.write(path.clone(), finished.into_vec())?; true } catch { std.sys.IoError { .. } => fail .Message("cannot write commit-graph") }
+    let _ = try { std.sys.Fs.write(path, finished.into_vec())?; true } catch { std.sys.IoError { .. } => fail .Message("cannot write commit-graph") }
     n
 }
 
@@ -177,8 +177,8 @@ fn cg_index(oids: Vec<str>, oid: str) -> u64 {
 }
 
 pub fn commit_graph_verify(git_dir: str) -> Option<str> needs { std.sys.Fs } {
-    let path = commit_graph_path(git_dir.clone())
-    let raw = match try { std.sys.Fs.read(path.clone())? } catch { _ => return Option.Some("commit-graph file not found") } { b => b }
+    let path = commit_graph_path(git_dir)
+    let raw = match try { std.sys.Fs.read(path)? } catch { _ => return Option.Some("commit-graph file not found") } { b => b }
     if raw.len() < 56u64 { return Option.Some("commit-graph file too small") }
     if raw[0] != 67u8 || raw[1] != 71u8 || raw[2] != 80u8 || raw[3] != 72u8 { return Option.Some("incorrect signature") }
     let digest = std.crypto.sha1(raw[0..raw.len() - 20u64].clone())
@@ -194,8 +194,8 @@ pub fn commit_graph_verify(git_dir: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 pub fn commit_graph_read_commits(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
-    let path = commit_graph_path(git_dir.clone())
-    let raw = match try { std.sys.Fs.read(path.clone())? } catch { _ => return [] } { b => b }
+    let path = commit_graph_path(git_dir)
+    let raw = match try { std.sys.Fs.read(path)? } catch { _ => return [] } { b => b }
     if raw.len() < 56u64 { return [] }
     let count = raw.len()
     let oidl_off = std.bytes.load_u64_be(raw, 20u64)

@@ -66,7 +66,7 @@ pub fn acknowledgments_response(common: Vec<str>, ready: bool) -> Vec<u8> {
 }
 
 test "fetch request carries wants haves done and flags" {
-    let raw = fetch_request_v2(["1111111111111111111111111111111111111111".clone()], ["2222222222222222222222222222222222222222".clone()], true, true, true)
+    let raw = fetch_request_v2(["1111111111111111111111111111111111111111"], ["2222222222222222222222222222222222222222"], true, true, true)
     let text = std.text.from_utf8_lossy(raw)
     assert text.contains("command=fetch\n")
     assert text.contains("ofs-delta\n")

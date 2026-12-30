@@ -30,7 +30,7 @@ fn v2_list_contains(items: Vec<str>, value: str) -> bool {
 }
 
 fn v2_list_add(mut items: Vec<str>, value: str) -> () {
-    if !v2_list_contains(items.clone(), value) {
+    if !v2_list_contains(items, value) {
         items.push(value.clone())
     }
 }
@@ -163,7 +163,7 @@ fn v2_peeled_oid(git_dir: str, name: str, oid: str, cached: Option<str>) -> Opti
 fn v2_serve_ls_refs(git_dir: str, mut io: PktIo, req: V2Request) -> () needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     let head_target: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
     let head_oid: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
-    if v2_match_prefix(req.prefixes.clone(), "HEAD") {
+    if v2_match_prefix(req.prefixes, "HEAD") {
         match head_oid {
             .Some(oid) => {
                 if oid != git_core.ZERO_OID {
@@ -192,7 +192,7 @@ fn v2_serve_ls_refs(git_dir: str, mut io: PktIo, req: V2Request) -> () needs { s
     }
     let refs = try { git_core.list_refs(git_dir)? } catch { git_core.GitError.Message(text) => fail .Message(text) }
     for entry in refs {
-        if !v2_match_prefix(req.prefixes.clone(), entry.name) {
+        if !v2_match_prefix(req.prefixes, entry.name) {
             continue
         }
         let line = "${entry.oid} ${entry.name}"
@@ -205,7 +205,7 @@ fn v2_serve_ls_refs(git_dir: str, mut io: PktIo, req: V2Request) -> () needs { s
             line
         }
         let full = if req.peel {
-            match v2_peeled_oid(git_dir, entry.name.clone(), entry.oid.clone(), entry.peeled.clone()) {
+            match v2_peeled_oid(git_dir, entry.name, entry.oid, entry.peeled) {
                 .Some(peeled) => "${with_sym} peeled:${peeled}",
                 .None => with_sym,
             }
@@ -238,8 +238,8 @@ fn v2_subtract(base: Vec<str>, excluded: Vec<str>) -> Vec<str> {
     let result: Vec<str> = []
     for oid in base.clone() {
         let found = false
-        for skip in excluded.clone() {
-            if skip == oid {
+        for ei in 0..excluded.len() {
+            if excluded[ei] == oid {
                 found = true
                 break
             }
@@ -282,7 +282,7 @@ fn v2_filter_oids(git_dir: str, oids: Vec<str>, filter: str) -> Option<Vec<str>>
         return Option.Some(out)
     }
     for oid in oids.clone() {
-        let kind = try { git_core.read(git_dir, oid.clone())? } catch { git_core.GitError.Message(_) => continue }
+        let kind = try { git_core.read(git_dir, oid)? } catch { git_core.GitError.Message(_) => continue }
         if kind.kind == "blob" {
             if blob_mode == "no_blob" {
                 continue
@@ -306,7 +306,7 @@ fn v2_serve_fetch(git_dir: str, mut io: PktIo, req: V2Request, mut session: Fetc
     for have in req.haves.clone() {
         v2_list_add(mut session.haves, have)
     }
-    match v2_validate_wants(git_dir, session.wants.clone()) {
+    match v2_validate_wants(git_dir, session.wants) {
         .Some(missing) => {
             v2_write_error(mut io, "upload-pack: not our ref ${missing}")?
             return session.clone()
@@ -316,7 +316,7 @@ fn v2_serve_fetch(git_dir: str, mut io: PktIo, req: V2Request, mut session: Fetc
     if !req.done {
         let common: Vec<str> = []
         for have in req.haves.clone() {
-            if git_core.object_exists(git_dir, have) && !v2_list_contains(common.clone(), have) {
+            if git_core.object_exists(git_dir, have) && !v2_list_contains(common, have) {
                 common.push(have.clone())
             }
         }
@@ -324,7 +324,7 @@ fn v2_serve_fetch(git_dir: str, mut io: PktIo, req: V2Request, mut session: Fetc
         pktio_write_bytes(mut io, response)?
         return session.clone()
     }
-    let wants_reachable = v2_filter_reachable(git_dir, session.wants.clone())
+    let wants_reachable = v2_filter_reachable(git_dir, session.wants)
     let have_oids: Vec<str> = []
     for have in session.haves.clone() {
         if git_core.object_exists(git_dir, have) {
@@ -333,7 +333,7 @@ fn v2_serve_fetch(git_dir: str, mut io: PktIo, req: V2Request, mut session: Fetc
     }
     let excluded = v2_filter_reachable(git_dir, have_oids)
     let sending_raw = v2_subtract(wants_reachable, excluded)
-    let sending = match v2_filter_oids(git_dir, sending_raw, session.filter.clone()) {
+    let sending = match v2_filter_oids(git_dir, sending_raw, session.filter) {
         .Some(filtered) => filtered,
         .None => {
             let msg = if session.filter.starts_with("combine:") { "upload-pack: filter 'combine:' is not supported" } else { "upload-pack: invalid filter '${session.filter}'" }
@@ -401,9 +401,9 @@ fn daemon_repo_path(base_path: str, request_path: str) -> Option<str> {
         return Option.None
     }
     let base = std.path.normalize(base_path)
-    let candidate = std.path.normalize(std.path.join(base.clone(), rel.clone()))
+    let candidate = std.path.normalize(std.path.join(base, rel))
     let base_root = if base == "/" { base.clone() } else { "${base}/" }
-    if !candidate.starts_with(base_root.clone()) {
+    if !candidate.starts_with(base_root) {
         return Option.None
     }
     .Some(candidate)
@@ -435,7 +435,7 @@ pub fn serve_v2_session(mut io: PktIo, base_path: str, quiet: bool) -> () needs 
                 v2_write_error(mut io, "protocol version ${req.version} is not supported; use version 2")?
                 return ()
             }
-            let git_dir = match daemon_repo_path(base_path, req.path.clone()) {
+            let git_dir = match daemon_repo_path(base_path, req.path) {
                 .Some(path) => path,
                 .None => {
                     v2_write_error(mut io, "invalid repository path '${req.path}'")?

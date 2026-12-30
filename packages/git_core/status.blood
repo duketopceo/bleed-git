@@ -409,7 +409,7 @@ fn scan_worktree_dir(work_tree: str, stage0: Vec<IndexEntry>, opts: StatusOption
             stack[top].pending_rel = rel.clone()
             stack[top].pending_tracked = tracked_under
             let child_rules = stack[top].rules.clone()
-            stack.push(make_scan_frame(work_tree, rel.clone(), child_rules, false, track_lo, track_hi))
+            stack.push(make_scan_frame(work_tree, rel, child_rules, false, track_lo, track_hi))
         } else {
             let fi_lo = 0u64
             let fi_hi = stage0.len()
@@ -462,7 +462,7 @@ fn compute_unmerged_entries(entries: Vec<IndexEntry>, pathspec: Vec<PathspecItem
             mut_count = mut_count + 1u8
             i = i + 1u64
         }
-        if mut_count > 0u8 && pathspec_selected(name.clone(), pathspec) {
+        if mut_count > 0u8 && pathspec_selected(name, pathspec) {
             let code = match mut_bits {
                 2u8 => (65u8, 85u8),
                 4u8 => (85u8, 65u8),
@@ -517,7 +517,7 @@ pub fn compute_status(git_dir: str, work_tree: str, options: StatusOptions) -> S
         let filtered: Vec<IndexEntry> = []
         for h in head_entries.clone() {
             let skip_h = false
-            for u in unmerged.clone() { if u.path == h.name { skip_h = true } }
+            for ui in 0..unmerged.len() { if unmerged[ui].path == h.name { skip_h = true } }
             if !skip_h { filtered.push(h.clone()) }
         }
         filtered
@@ -537,6 +537,12 @@ pub fn compute_status(git_dir: str, work_tree: str, options: StatusOptions) -> S
         all.push(entry.clone())
     }
     for entry in scanned.entries {
+        if !unmerged.is_empty() {
+            let is_unmerged = for ui in 0..unmerged.len() {
+                if unmerged[ui].path == entry.path { break true }
+            } else { false }
+            if is_unmerged { continue }
+        }
         all.push(entry.clone())
     }
     StatusResult { entries: sort_status_entries(mut all), head_oid: head_oid, head_ref: head_ref }
@@ -555,7 +561,7 @@ fn expand_home(raw: str) -> Option<str> needs { std.sys.Env } {
 pub fn global_excludes_path(git_dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     let config_path = std.path.join(git_dir, "config")
     let raw_config: Option<str> = try {
-        .Some(std.sys.Fs.read_text(config_path.clone())?)
+        .Some(std.sys.Fs.read_text(config_path)?)
     } catch {
         std.sys.IoError { .. } => Option.None
         std.Malformed { .. } => Option.None

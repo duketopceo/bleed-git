@@ -1,5 +1,6 @@
 namespace git_cli
 
+@derive(Copy)
 struct PairU64 {
     a: u64,
     b: u64,
@@ -38,7 +39,7 @@ fn apply_parse_range(part: str) -> PairU64 {
             PairU64 { a: a, b: b }
         }
         .None => {
-            let a = try { std.num.parse_u64(part.clone())? } catch { _ => 0u64 }
+            let a = try { std.num.parse_u64(part)? } catch { _ => 0u64 }
             PairU64 { a: a, b: 1u64 }
         }
     }
@@ -66,7 +67,7 @@ fn apply_parse_mode(text: str) -> u32 {
 }
 
 fn apply_parse_patch(text: str) -> Vec<PatchFile> {
-    let lines = std.text.lines(text.clone())
+    let lines = std.text.lines(text)
     let files: Vec<PatchFile> = []
     let i = 0u64
     while i < lines.len() {
@@ -84,7 +85,7 @@ fn apply_parse_patch(text: str) -> Vec<PatchFile> {
         let new_mode = git_core.MODE_REGULAR
         let index_old = ""
         let index_new = ""
-        let toks = std.text.split(line.clone(), " ")
+        let toks = std.text.split(line, " ")
         if toks.len() >= 4u64 {
             old_path = toks[2].clone()
             new_path = toks[3].clone()
@@ -189,7 +190,7 @@ fn apply_hunk_match(lines: Vec<str>, idx: u64, hunk: PatchHunk) -> bool {
 }
 
 fn apply_apply_one(text: str, hunks: Vec<PatchHunk>, reverse: bool) -> Option<str> {
-    let src = std.text.split(text.clone(), "\n")
+    let src = std.text.split(text, "\n")
     let had_nl = text.ends_with("\n")
     let lines: Vec<str> = []
     let limit = if had_nl && src.len() > 0u64 { src.len() - 1u64 } else { src.len() }
@@ -213,7 +214,6 @@ fn apply_apply_one(text: str, hunks: Vec<PatchHunk>, reverse: bool) -> Option<st
     }
     let out: Vec<str> = []
     let cursor = 0u64
-    let offset = 0u64
     let signed_offset = 0i64
     for h in effective {
         let expected = if h.old_start > 0u64 { h.old_start - 1u64 } else { 0u64 }
@@ -222,7 +222,7 @@ fn apply_apply_one(text: str, hunks: Vec<PatchHunk>, reverse: bool) -> Option<st
         let found = tentative
         let ok = false
         while found <= lines.len() {
-            if apply_hunk_match(lines.clone(), found, h.clone()) {
+            if apply_hunk_match(lines, found, h) {
                 ok = true
                 break
             }
@@ -233,7 +233,7 @@ fn apply_apply_one(text: str, hunks: Vec<PatchHunk>, reverse: bool) -> Option<st
             let before = tentative
             while before > cursor {
                 before = before - 1u64
-                if apply_hunk_match(lines.clone(), before, h.clone()) { found = before; ok = true; break }
+                if apply_hunk_match(lines, before, h) { found = before; ok = true; break }
             }
         }
         if !ok { return Option.None }
@@ -270,7 +270,7 @@ fn apply_remove_index(entries: Vec<git_core.IndexEntry>, name: str) -> Vec<git_c
 }
 
 fn apply_set_index(entries: Vec<git_core.IndexEntry>, name: str, oid: str, mode: u32) -> Vec<git_core.IndexEntry> {
-    let out = apply_remove_index(entries, name.clone())
+    let out = apply_remove_index(entries, name)
     out.push(git_core.zero_stat_entry(name, oid, mode, 0u8))
     git_core.sort_index_entries(out)
 }
@@ -307,61 +307,61 @@ pub fn run_apply(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, std
         return 1
     }
     let raw = if patch_file.len() > 0u64 {
-        match try { std.sys.Fs.read(patch_file.clone())? } catch { _ => return 1 } {
+        match try { std.sys.Fs.read(patch_file)? } catch { _ => return 1 } {
             data => data,
         }
     } else {
         try { read_stdin_bytes()? } catch { _ => return 1 }
     }
     let text = std.text.from_utf8_slice(raw) ?? ""
-    let files = apply_parse_patch(text.clone())
+    let files = apply_parse_patch(text)
     if files.len() == 0u64 {
         write_stderr("error: patch is malformed\n")
         return 128
     }
-    let repo = match try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } } {
+    let repo = match try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } } {
         r => r,
     }
-    let index_raw = match try { git_core.read_index(repo.git_dir.clone())? } catch { _ => git_core.empty_index() } {
+    let index_raw = match try { git_core.read_index(repo.git_dir)? } catch { _ => git_core.empty_index() } {
         idx => idx,
     }
     let entries = index_raw.entries.clone()
-    let new_entries = entries.clone()
+    let new_entries = entries
     let work_tree = repo.work_tree.clone()
     for pf in files.clone() {
-        let old_rel = apply_strip(pf.old_path.clone(), strip)
-        let new_rel = apply_strip(pf.new_path.clone(), strip)
+        let old_rel = apply_strip(pf.old_path, strip)
+        let new_rel = apply_strip(pf.new_path, strip)
         let rel = if reverse { if old_rel == "/dev/null" { new_rel.clone() } else { old_rel.clone() } } else if new_rel == "/dev/null" { old_rel.clone() } else { new_rel.clone() }
         let is_delete = if reverse { pf.new_file } else { pf.deleted }
         let is_new = if reverse { pf.deleted } else { pf.new_file }
-        let abs = std.path.join(work_tree.clone(), rel.clone())
+        let abs = std.path.join(work_tree, rel)
         let before = if is_new { "" } else {
-            let read_res = try { std.sys.Fs.read(abs.clone())? } catch { _ => { write_stderr("error: ${rel}: No such file or directory\n"); return 1 } }
+            let read_res = try { std.sys.Fs.read(abs)? } catch { _ => { write_stderr("error: ${rel}: No such file or directory\n"); return 1 } }
             std.text.from_utf8_slice(read_res) ?? ""
         }
-        let after_opt = apply_apply_one(before, pf.hunks.clone(), reverse)
+        let after_opt = apply_apply_one(before, pf.hunks, reverse)
         let after = match after_opt {
             .Some(v) => v,
             .None => { write_stderr("error: patch failed: ${rel}\n"); return 1 }
         }
         if check { continue }
         if is_delete {
-            let _ = try { std.sys.Fs.remove(abs.clone())?; true } catch { _ => true }
-            new_entries = apply_remove_index(new_entries, rel.clone())
+            let _ = try { std.sys.Fs.remove(abs)?; true } catch { _ => true }
+            new_entries = apply_remove_index(new_entries, rel)
         } else {
-            let parent = std.path.parent(abs.clone()) ?? ""
+            let parent = std.path.parent(abs) ?? ""
             if parent.len() > 0u64 { let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { _ => false } }
-            let _ = try { std.sys.Fs.write(abs.clone(), std.bytes.of_str(after.clone()))?; true } catch { _ => { write_stderr("error: cannot write ${rel}\n"); return 1 } }
+            let _ = try { std.sys.Fs.write(abs, std.bytes.of_str(after))?; true } catch { _ => { write_stderr("error: cannot write ${rel}\n"); return 1 } }
             if index_mode {
-                let oid = try { git_core.write(repo.git_dir.clone(), "blob", std.bytes.of_str(after.clone()))? } catch { _ => { write_stderr("error: cannot hash ${rel}\n"); return 1 } }
+                let oid = try { git_core.write(repo.git_dir, "blob", std.bytes.of_str(after))? } catch { _ => { write_stderr("error: cannot hash ${rel}\n"); return 1 } }
                 let mode = if is_new { pf.new_mode } else { pf.new_mode }
-                new_entries = apply_set_index(new_entries, rel.clone(), oid, mode)
+                new_entries = apply_set_index(new_entries, rel, oid, mode)
             }
         }
     }
     if !check && index_mode {
         let new_index = git_core.Index { version: 2u32, entries: git_core.sort_index_entries(new_entries) }
-        let _ = try { git_core.write_index(repo.git_dir.clone(), new_index)?; true } catch { _ => { write_stderr("error: cannot write index\n"); return 1 } }
+        let _ = try { git_core.write_index(repo.git_dir, new_index)?; true } catch { _ => { write_stderr("error: cannot write index\n"); return 1 } }
     }
     0u8
 }

@@ -24,7 +24,7 @@ pub fn run_fsck(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         i = i + 1u64
     }
     let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
-    let result = git_core.fsck_scan(git_dir.clone(), full, no_dangling)
+    let result = git_core.fsck_scan(git_dir, full, no_dangling)
     let _ = quiet
     let out = ""
     for detail in result.dangling.clone() {

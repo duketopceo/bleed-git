@@ -47,44 +47,44 @@ fn fetch_dedup(values: Vec<str>) -> Vec<str> {
     out
 }
 
-fn fetch_install_pack_temp(git_dir: str, temp_path: str, temp_bytes: u64, quiet: bool) -> (u64, str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+fn fetch_install_pack_temp(git_dir: str, temp_path: str, temp_bytes: u64, quiet: bool) -> (u64, str) needs { std.sys.Fs } fails { CliError } {
     if temp_bytes < 32u64 {
-        let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+        let _ = try { std.sys.Fs.remove(temp_path)?; true } catch { std.sys.IoError { .. } => false }
         fail CliError.Fatal("fatal: remote sent an invalid packfile\n")
     }
     let raw = try {
-        std.sys.Fs.read(temp_path.clone())?
+        std.sys.Fs.read(temp_path)?
     } catch {
         std.sys.IoError { .. } => {
-            let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+            let _ = try { std.sys.Fs.remove(temp_path)?; true } catch { std.sys.IoError { .. } => false }
             fail CliError.Fatal("fatal: could not read received packfile\n")
         }
     }
     let view = raw.view_of()
     if view.len() < 32u64 || view[0] != 80u8 || view[1] != 65u8 || view[2] != 67u8 || view[3] != 75u8 {
-        let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+        let _ = try { std.sys.Fs.remove(temp_path)?; true } catch { std.sys.IoError { .. } => false }
         fail CliError.Fatal("fatal: remote sent an invalid packfile signature\n")
     }
     let summary = try {
         git_core.index_pack_summary(view, Option.Some(git_dir.clone()))?
     } catch {
         git_core.GitError.Message(text) => {
-            let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+            let _ = try { std.sys.Fs.remove(temp_path)?; true } catch { std.sys.IoError { .. } => false }
             fail CliError.Fatal("fatal: remote pack is corrupt: ${text}\n")
         }
     }
     let checksum = summary.pack_checksum.clone()
-    let pack_dir = std.path.join(std.path.join(git_dir.clone(), "objects"), "pack")
-    let pack_path = std.path.join(pack_dir.clone(), "pack-${checksum}.pack")
+    let pack_dir = std.path.join(std.path.join(git_dir, "objects"), "pack")
+    let pack_path = std.path.join(pack_dir, "pack-${checksum}.pack")
     let idx_path = std.path.join(pack_dir, "pack-${checksum}.idx")
-    if pack_fs_exists(pack_path.clone()) {
-        let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if pack_fs_exists(pack_path) {
+        let _ = try { std.sys.Fs.remove(temp_path)?; true } catch { std.sys.IoError { .. } => false }
     } else {
         try {
-            std.sys.Fs.rename(temp_path.clone(), pack_path)?
+            std.sys.Fs.rename(temp_path, pack_path)?
         } catch {
             std.sys.IoError { .. } => {
-                let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+                let _ = try { std.sys.Fs.remove(temp_path)?; true } catch { std.sys.IoError { .. } => false }
                 fail CliError.Fatal("fatal: could not store received packfile\n")
             }
         }
@@ -98,31 +98,31 @@ fn fetch_install_pack_temp(git_dir: str, temp_path: str, temp_bytes: u64, quiet:
     (summary.count, checksum)
 }
 
-fn fetch_install_pack_view(git_dir: str, temp_path: str, raw: [u8], quiet: bool) -> (u64, str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+fn fetch_install_pack_view(git_dir: str, temp_path: str, raw: [u8], quiet: bool) -> (u64, str) needs { std.sys.Fs } fails { CliError } {
     if raw.len() < 32u64 || raw[0] != 80u8 || raw[1] != 65u8 || raw[2] != 67u8 || raw[3] != 75u8 {
-        let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+        let _ = try { std.sys.Fs.remove(temp_path)?; true } catch { std.sys.IoError { .. } => false }
         fail CliError.Fatal("fatal: remote sent an invalid packfile signature\n")
     }
     let summary = try {
         git_core.index_pack_summary(raw, Option.Some(git_dir.clone()))?
     } catch {
         git_core.GitError.Message(text) => {
-            let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+            let _ = try { std.sys.Fs.remove(temp_path)?; true } catch { std.sys.IoError { .. } => false }
             fail CliError.Fatal("fatal: remote pack is corrupt: ${text}\n")
         }
     }
     let checksum = summary.pack_checksum.clone()
-    let pack_dir = std.path.join(std.path.join(git_dir.clone(), "objects"), "pack")
-    let pack_path = std.path.join(pack_dir.clone(), "pack-${checksum}.pack")
+    let pack_dir = std.path.join(std.path.join(git_dir, "objects"), "pack")
+    let pack_path = std.path.join(pack_dir, "pack-${checksum}.pack")
     let idx_path = std.path.join(pack_dir, "pack-${checksum}.idx")
-    if pack_fs_exists(pack_path.clone()) {
-        let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if pack_fs_exists(pack_path) {
+        let _ = try { std.sys.Fs.remove(temp_path)?; true } catch { std.sys.IoError { .. } => false }
     } else {
         try {
-            std.sys.Fs.rename(temp_path.clone(), pack_path)?;
+            std.sys.Fs.rename(temp_path, pack_path)?;
         } catch {
             std.sys.IoError { .. } => {
-                let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+                let _ = try { std.sys.Fs.remove(temp_path)?; true } catch { std.sys.IoError { .. } => false }
                 fail CliError.Fatal("fatal: could not store received packfile\n");
             }
         }
@@ -137,20 +137,20 @@ fn fetch_install_pack_view(git_dir: str, temp_path: str, raw: [u8], quiet: bool)
 }
 
 fn fetch_receive_install_pack(mut io: PktIo, git_dir: str, quiet: bool) -> (u64, u64, str) needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { CliError } {
-    let pack_dir = std.path.join(std.path.join(git_dir.clone(), "objects"), "pack")
+    let pack_dir = std.path.join(std.path.join(git_dir, "objects"), "pack")
     try {
-        std.sys.Fs.make_dir_all(pack_dir.clone())?
+        std.sys.Fs.make_dir_all(pack_dir)?
     } catch {
         std.sys.IoError { .. } => fail CliError.Fatal("fatal: could not create pack directory\n")
     }
-    let seed = std.sys.Fs.temp_seed(std.path.join(pack_dir.clone(), "pack-recv"))
+    let seed = std.sys.Fs.temp_seed(std.path.join(pack_dir, "pack-recv"))
     let temp_path = std.path.join(pack_dir, "tmp_pack_${seed.0}_${seed.1}")
     if io.is_http && io.fd < 0i32 {
         let pack_bytes = try {
             v2_receive_pack_compact(mut io, quiet)?
         } catch { err => fail net_cli_error(err) }
         let out_fd = try {
-            std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp_path.clone()), .ReadWriteCreateNew, 438u32)?
+            std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp_path), .ReadWriteCreateNew, 438u32)?
         } catch { std.sys.IoError { .. } => fail CliError.Fatal("fatal: could not create temporary pack file\n") }
         try {
             std.sys.Fs.write_all(out_fd, io.buf.view_of())?
@@ -161,10 +161,10 @@ fn fetch_receive_install_pack(mut io: PktIo, git_dir: str, quiet: bool) -> (u64,
         return (installed.0, pack_bytes, installed.1)
     }
     let temp_bytes = try {
-        v2_receive_pack_to_file(mut io, quiet, temp_path.clone())?
+        v2_receive_pack_to_file(mut io, quiet, temp_path)?
     } catch {
         err => {
-            let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+            let _ = try { std.sys.Fs.remove(temp_path)?; true } catch { std.sys.IoError { .. } => false }
             fail net_cli_error(err)
         }
     }
@@ -175,11 +175,11 @@ fn fetch_receive_install_pack(mut io: PktIo, git_dir: str, quiet: bool) -> (u64,
 
 pub fn clone_write_remote_config(git_dir: str, url_raw: str, branch: str, filter_arg: Option<str>) needs { std.sys.Fs } fails { CliError } {
     let cfg = try {
-        load_local_config(git_dir.clone())?
+        load_local_config(git_dir)?
     } catch {
         git_core.ConfigError.Message(text) => fail CliError.Fatal("fatal: could not read config: ${text}\n")
     }
-    let _ = git_core.config_set(mut cfg, "remote.origin.url", url_raw.clone())
+    let _ = git_core.config_set(mut cfg, "remote.origin.url", url_raw)
     let _ = git_core.config_unset(mut cfg, "remote.origin.fetch")
     let _ = git_core.config_add(mut cfg, "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
     let _ = git_core.config_set(mut cfg, "branch.${branch}.remote", "origin")
@@ -187,7 +187,7 @@ pub fn clone_write_remote_config(git_dir: str, url_raw: str, branch: str, filter
     match filter_arg {
         .Some(filter) => {
             let _ = git_core.config_set(mut cfg, "remote.origin.promisor", "true")
-            let _ = git_core.config_set(mut cfg, "remote.origin.partialclonefilter", filter.clone())
+            let _ = git_core.config_set(mut cfg, "remote.origin.partialclonefilter", filter)
             let _ = git_core.config_set(mut cfg, "extensions.partialclone", "origin")
             let _ = git_core.config_set(mut cfg, "core.repositoryformatversion", "1")
         }
@@ -200,7 +200,7 @@ pub fn clone_write_remote_config(git_dir: str, url_raw: str, branch: str, filter
 
 fn fetch_update_tracking_ref(git_dir: str, name: str, oid: str, ident: str, message: str) -> bool needs { std.sys.Fs } fails { CliError } {
     let current: Option<str> = try {
-        git_core.resolve_ref(git_dir.clone(), name.clone())?
+        git_core.resolve_ref(git_dir, name)?
     } catch {
         git_core.GitError.Message(_) => Option.None
     }
@@ -230,15 +230,15 @@ fn fetch_update_tracking_ref(git_dir: str, name: str, oid: str, ident: str, mess
     true
 }
 
-pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw: str, refs: Vec<git_core.RemoteRef>, quiet: bool, clone_mode: bool, clone_branch: Option<str>, merge_ref: Option<str>, write_fetch_head: bool, ident: str, filter: str) -> SyncOutcome needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { CliError } {
-    let head_oid = fetch_ref_oid(refs.clone(), "HEAD")
-    let head_target = git_core.refs_head_target(refs.clone())
+pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw: str, refs: Vec<git_core.RemoteRef>, quiet: bool, clone_mode: bool, clone_branch: Option<str>, merge_ref: Option<str>, write_fetch_head: bool, ident: str, filter: str) -> SyncOutcome needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { CliError } {
+    let head_oid = fetch_ref_oid(refs, "HEAD")
+    let head_target = git_core.refs_head_target(refs)
     let effective_head: Option<str> = match head_oid.clone() {
         .Some(oid) => {
             if oid == git_core.ZERO_OID { Option.None } else { Option.Some(oid.clone()) }
         }
         .None => match head_target.clone() {
-            .Some(target) => fetch_ref_oid(refs.clone(), target),
+            .Some(target) => fetch_ref_oid(refs, target),
             .None => Option.None,
         }
     }
@@ -251,7 +251,7 @@ pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw
             let short = item.name[11..item.name.len()].clone()
             let tracking = "refs/remotes/${remote_name}/${short}"
             let current: Option<str> = try {
-                git_core.resolve_ref(git_dir.clone(), tracking)?
+                git_core.resolve_ref(git_dir, tracking)?
             } catch {
                 git_core.GitError.Message(_) => Option.None
             }
@@ -265,7 +265,7 @@ pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw
         } else if item.name.starts_with("refs/tags/") {
             tag_reflist.push(item.clone())
             let current: Option<str> = try {
-                git_core.resolve_ref(git_dir.clone(), item.name.clone())?
+                git_core.resolve_ref(git_dir, item.name)?
             } catch {
                 git_core.GitError.Message(_) => Option.None
             }
@@ -282,12 +282,12 @@ pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw
     let fetched_objects = 0u64
     let encoded_bytes = 0u64
     if wants.len() > 0u64 {
-        let haves_raw = git_core.collect_ref_tips(git_dir.clone(), true)
+        let haves_raw = git_core.collect_ref_tips(git_dir, true)
         let haves = fetch_dedup(haves_raw)
         try {
-            v2_send_fetch_request_filter(mut io, wants, haves, true, true, filter.clone())?
+            v2_send_fetch_request_filter(mut io, wants, haves, true, true, filter)?
         } catch { err => fail net_cli_error(err) }
-        let triple = fetch_receive_install_pack(mut io, git_dir.clone(), quiet)?
+        let triple = fetch_receive_install_pack(mut io, git_dir, quiet)?
         fetched_objects = triple.0
         encoded_bytes = triple.1
     }
@@ -297,20 +297,20 @@ pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw
         let short = item.name[11..item.name.len()].clone()
         let tracking = "refs/remotes/${remote_name}/${short}"
         let msg = if clone_mode { "clone: from ${url_raw}" } else { "fetch: ${item.name}" }
-        if fetch_update_tracking_ref(git_dir.clone(), tracking, item.oid.clone(), ident.clone(), msg)? {
+        if fetch_update_tracking_ref(git_dir, tracking, item.oid, ident, msg)? {
             updated_refs = updated_refs + 1u64
         }
     }
     for item in tag_reflist.clone() {
         let msg = if clone_mode { "clone: from ${url_raw}" } else { "fetch: ${item.name}" }
-        if fetch_update_tracking_ref(git_dir.clone(), item.name.clone(), item.oid.clone(), ident.clone(), msg)? {
+        if fetch_update_tracking_ref(git_dir, item.name, item.oid, ident, msg)? {
             updated_refs = updated_refs + 1u64
         }
     }
     if clone_mode {
         match clone_branch.clone() {
             .Some(branch) => {
-                let target_oid: Option<str> = match fetch_ref_oid(refs.clone(), "refs/heads/${branch}") {
+                let target_oid: Option<str> = match fetch_ref_oid(refs, "refs/heads/${branch}") {
                     .Some(oid) => Option.Some(oid.clone()),
                     .None => effective_head.clone(),
                 }
@@ -318,7 +318,7 @@ pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw
                     .Some(oid) => {
                         let branch_ref = "refs/heads/${branch}"
                         let saved: Option<str> = try {
-                            git_core.resolve_ref(git_dir.clone(), branch_ref.clone())?
+                            git_core.resolve_ref(git_dir, branch_ref)?
                         } catch {
                             git_core.GitError.Message(_) => Option.None
                         }
@@ -328,7 +328,7 @@ pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw
                         }
                         if needs_write {
                             try {
-                                git_core.update_ref(git_dir.clone(), git_core.RefUpdate {
+                                git_core.update_ref(git_dir, git_core.RefUpdate {
                                     name: branch_ref.clone(),
                                     new_oid: Option.Some(oid.clone()),
                                     old_oid: Option.None,
@@ -342,7 +342,7 @@ pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw
                                 git_core.RefUpdateError.Locked(_, _, path) => fail CliError.Fatal("fatal: could not lock '${path}'\n")
                             }
                             let _ = try {
-                                git_core.append_reflog(git_dir.clone(), branch_ref.clone(), git_core.ReflogEntry {
+                                git_core.append_reflog(git_dir, branch_ref, git_core.ReflogEntry {
                                     old_oid: git_core.ZERO_OID.clone(),
                                     new_oid: oid.clone(),
                                     ident: ident.clone(),
@@ -351,7 +351,7 @@ pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw
                                 true
                             } catch { git_core.GitError.Message(_) => false }
                             let _ = try {
-                                git_core.append_reflog(git_dir.clone(), "HEAD", git_core.ReflogEntry {
+                                git_core.append_reflog(git_dir, "HEAD", git_core.ReflogEntry {
                                     old_oid: git_core.ZERO_OID.clone(),
                                     new_oid: oid.clone(),
                                     ident: ident.clone(),
@@ -372,7 +372,7 @@ pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw
         let lines: Vec<str> = []
         for item in branch_reflist.clone() {
             let short = item.name[11..item.name.len()].clone()
-            let is_merge = match merge_ref.clone() {
+            let is_merge = match merge_ref {
                 .Some(merge) => merge == item.name,
                 .None => false,
             }
@@ -382,7 +382,7 @@ pub fn fetch_sync_from_io(mut io: PktIo, git_dir: str, remote_name: str, url_raw
         for line in lines {
             fetch_head_text.push(line)
         }
-        let fetch_head_path = std.path.join(git_dir.clone(), "FETCH_HEAD")
+        let fetch_head_path = std.path.join(git_dir, "FETCH_HEAD")
         pack_fs_write_atomic(fetch_head_path, std.bytes.of_str(fetch_head_text))?
     }
     SyncOutcome {
@@ -435,12 +435,12 @@ pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         else { positional.push(arg.clone()) }
         i = i + 1u64
     }
-    let git_dir = try { pack_require_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
-    let cfg = try { load_local_config(git_dir.clone())? } catch { git_core.ConfigError.Message(text) => {
+    let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let cfg = try { load_local_config(git_dir)? } catch { git_core.ConfigError.Message(text) => {
         write_stderr("fatal: could not read local config: ${text}\n")
         return 128
     } }
-    let current_branch = fetch_current_branch_short(git_dir.clone())
+    let current_branch = fetch_current_branch_short(git_dir)
     let mut_remote = ""
     let mut_url = ""
     let remote_raw = if positional.len() > 0u64 { positional[0].clone() } else { "" }
@@ -452,7 +452,7 @@ pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             remote_raw.clone()
         } else {
             let configured: Option<str> = match current_branch.clone() {
-                .Some(branch) => git_core.config_get(cfg.clone(), "branch.${branch}.remote"),
+                .Some(branch) => git_core.config_get(cfg, "branch.${branch}.remote"),
                 .None => Option.None,
             }
             match configured {
@@ -461,7 +461,7 @@ pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             }
         }
         mut_remote = remote_name.clone()
-        match git_core.config_get(cfg.clone(), "remote.${remote_name}.url") {
+        match git_core.config_get(cfg, "remote.${remote_name}.url") {
             .Some(url) => mut_url = url.clone(),
             .None => {
                 write_stderr("fatal: '${remote_name}' does not appear to be a git repository\nfatal: Could not read from remote repository.\n")
@@ -472,37 +472,37 @@ pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     let remote_name = mut_remote
     let url_raw = mut_url
     let is_http = url_raw.starts_with("http://") || url_raw.starts_with("https://")
-    if !is_git_url(url_raw.clone()) && !is_http {
+    if !is_git_url(url_raw) && !is_http {
         write_stderr("fatal: unsupported transport for '${url_raw}'\n")
         return 128
     }
     let merge_ref: Option<str> = match current_branch.clone() {
-        .Some(branch) => git_core.config_get(cfg.clone(), "branch.${branch}.merge"),
+        .Some(branch) => git_core.config_get(cfg, "branch.${branch}.merge"),
         .None => Option.None,
     }
     let mut_io_opt: Option<PktIo> = Option.None
     let connect_error = ""
     if is_http {
         let opened: Option<PktIo> = try {
-            let io = pktio_http_open(url_raw.clone())?
+            let io = pktio_http_open(url_raw)?
             Option.Some(io)
         } catch {
             NetError.Message(text) => { connect_error = text.clone(); Option.None }
-            NetError.Eof => { connect_error = "eof".clone(); Option.None }
+            NetError.Eof => { connect_error = "eof"; Option.None }
             NetError.Protocol(text) => { connect_error = text.clone(); Option.None }
         }
         mut_io_opt = opened
     } else {
-        let url = try { parse_git_url(url_raw.clone())? } catch { err => {
+        let url = try { parse_git_url(url_raw)? } catch { err => {
             write_stderr("fatal: invalid git:// URL '${url_raw}': ${match err { UrlError.Message(text) => text.clone() }}\n")
             return 128
         } }
         let opened: Option<PktIo> = try {
-            let io = net_connect(url.clone())?
+            let io = net_connect(url)?
             Option.Some(io)
         } catch {
             NetError.Message(text) => { connect_error = text.clone(); Option.None }
-            NetError.Eof => { connect_error = "eof".clone(); Option.None }
+            NetError.Eof => { connect_error = "eof"; Option.None }
             NetError.Protocol(text) => { connect_error = text.clone(); Option.None }
         }
         mut_io_opt = opened
@@ -518,7 +518,7 @@ pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         let c = if is_http {
             v2_read_handshake(mut mut_io)?
         } else {
-            let url2 = try { parse_git_url(url_raw.clone())? } catch { UrlError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+            let url2 = try { parse_git_url(url_raw)? } catch { UrlError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
             v2_handshake(mut mut_io, url2.clone())?
         }
         c
@@ -535,15 +535,15 @@ pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         return 128
     } }
     if filter_arg.len() > 0u64 {
-        let cfgf = try { load_local_config(git_dir.clone())? } catch { git_core.ConfigError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        let cfgf = try { load_local_config(git_dir)? } catch { git_core.ConfigError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
         let _ = git_core.config_set(mut cfgf, "remote.${remote_name}.promisor", "true")
-        let _ = git_core.config_set(mut cfgf, "remote.${remote_name}.partialclonefilter", filter_arg.clone())
-        let _ = git_core.config_set(mut cfgf, "extensions.partialclone", remote_name.clone())
+        let _ = git_core.config_set(mut cfgf, "remote.${remote_name}.partialclonefilter", filter_arg)
+        let _ = git_core.config_set(mut cfgf, "extensions.partialclone", remote_name)
         let _ = git_core.config_set(mut cfgf, "core.repositoryformatversion", "1")
-        try { pack_fs_write_atomic(std.path.join(git_dir.clone(), "config"), std.bytes.of_str(git_core.format_config(cfgf)))? } catch { err => { report_error(err); return 128 } }
+        try { pack_fs_write_atomic(std.path.join(git_dir, "config"), std.bytes.of_str(git_core.format_config(cfgf)))? } catch { err => { report_error(err); return 128 } }
     }
     let repo = git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.None, is_bare: false }
-    let ident = committer_ident(opts.clone(), Option.Some(repo))
+    let ident = committer_ident(opts, Option.Some(repo))
     let outcome = try { fetch_sync_from_io(mut mut_io, git_dir, remote_name.clone(), url_raw.clone(), refs, quiet, false, Option.None, merge_ref, write_fetch_head, ident, filter_arg.clone())? } catch { err => {
         pktio_close_conn(mut mut_io)
         report_error(err)
@@ -555,7 +555,7 @@ pub fn run_fetch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
 }
 
 pub fn promisor_active(git_dir: str) -> bool needs { std.sys.Fs } {
-    let cfg_path = std.path.join(git_dir.clone(), "config")
+    let cfg_path = std.path.join(git_dir, "config")
     let raw = match try { std.sys.Fs.read(cfg_path)? } catch { _ => return false } { b => b }
     let text = match try { std.text.from_utf8_slice(raw)? } catch { _ => return false } { s => s }
     if !text.lower().contains("partialclone") { return false }
@@ -570,12 +570,12 @@ pub fn promisor_fetch_oids(git_dir: str, oids: Vec<str>) -> bool needs { std.sys
     if oids.len() == 0u64 {
         return true
     }
-    let cfg_opt: Option<git_core.Config> = try { Option.Some(load_local_config(git_dir.clone())?) } catch { git_core.ConfigError.Message(_) => Option.None }
+    let cfg_opt: Option<git_core.Config> = try { Option.Some(load_local_config(git_dir)?) } catch { git_core.ConfigError.Message(_) => Option.None }
     let cfg = match cfg_opt {
         .Some(c) => c,
         .None => return false,
     }
-    let remote = match git_core.config_get(cfg.clone(), "extensions.partialclone") {
+    let remote = match git_core.config_get(cfg, "extensions.partialclone") {
         .Some(value) => value,
         .None => return false,
     }
@@ -586,9 +586,9 @@ pub fn promisor_fetch_oids(git_dir: str, oids: Vec<str>) -> bool needs { std.sys
     let is_http = url.starts_with("http://") || url.starts_with("https://")
     let opened: Option<PktIo> = try {
         if is_http {
-            Option.Some(pktio_http_open(url.clone())?)
+            Option.Some(pktio_http_open(url)?)
         } else {
-            let u = parse_git_url(url.clone())?
+            let u = parse_git_url(url)?
             Option.Some(net_connect(u)?)
         }
     } catch {
@@ -606,7 +606,7 @@ pub fn promisor_fetch_oids(git_dir: str, oids: Vec<str>) -> bool needs { std.sys
             let _ = v2_read_handshake(mut io)?;
             true
         } else {
-            let u2 = parse_git_url(url.clone())?
+            let u2 = parse_git_url(url)?
             let _ = v2_handshake(mut io, u2)?;
             true
         }
@@ -647,10 +647,10 @@ pub fn promisor_fetch_oids(git_dir: str, oids: Vec<str>) -> bool needs { std.sys
 }
 
 pub fn promisor_ensure_tree(git_dir: str, tree_oid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
-    if !promisor_active(git_dir.clone()) {
+    if !promisor_active(git_dir) {
         return true
     }
-    let flat_opt: Option<Vec<git_core.IndexEntry>> = try { Option.Some(git_core.flatten_tree(git_dir.clone(), tree_oid)?) } catch { git_core.GitError.Message(_) => Option.None }
+    let flat_opt: Option<Vec<git_core.IndexEntry>> = try { Option.Some(git_core.flatten_tree(git_dir, tree_oid)?) } catch { git_core.GitError.Message(_) => Option.None }
     let flat = match flat_opt {
         .Some(v) => v,
         .None => return false,
@@ -660,7 +660,7 @@ pub fn promisor_ensure_tree(git_dir: str, tree_oid: str) -> bool needs { std.sys
         if entry.mode == 57344u32 {
             continue
         }
-        if !git_core.object_exists(git_dir.clone(), entry.oid.clone()) {
+        if !git_core.object_exists(git_dir, entry.oid) {
             missing.push(entry.oid.clone())
         }
     }
@@ -669,10 +669,10 @@ pub fn promisor_ensure_tree(git_dir: str, tree_oid: str) -> bool needs { std.sys
 }
 
 pub fn promisor_ensure_oid(git_dir: str, oid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
-    if git_core.object_exists(git_dir.clone(), oid.clone()) {
+    if git_core.object_exists(git_dir, oid) {
         return true
     }
-    if !promisor_active(git_dir.clone()) {
+    if !promisor_active(git_dir) {
         return true
     }
     let one: Vec<str> = [oid.clone()]

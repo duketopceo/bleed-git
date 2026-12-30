@@ -17,18 +17,18 @@ pub fn receive_advertise_bytes(git_dir: str) -> Vec<u8> needs { std.sys.Fs } {
     let out = std.bytes.Bytes.with_capacity(1024u64)
     let refs = try { git_core.list_refs(git_dir)? } catch { git_core.GitError.Message(_) => [] }
     let caps: Vec<str> = [
-        "report-status".clone(),
-        "delete-refs".clone(),
-        "quiet".clone(),
-        "ofs-delta".clone(),
-        "object-format=sha1".clone(),
-        "agent=bleed-git/0.1".clone(),
+        "report-status",
+        "delete-refs",
+        "quiet",
+        "ofs-delta",
+        "object-format=sha1",
+        "agent=bleed-git/0.1",
     ]
     if refs.len() == 0u64 {
         git_core.pkt_append_text(mut out, git_core.receive_advertisement_line(git_core.ZERO_OID, "capabilities^{}", caps, true))
     } else {
         let first_ref = refs[0].clone()
-        git_core.pkt_append_text(mut out, git_core.receive_advertisement_line(first_ref.oid.clone(), first_ref.name.clone(), caps, true))
+        git_core.pkt_append_text(mut out, git_core.receive_advertisement_line(first_ref.oid, first_ref.name, caps, true))
         let i = 1u64
         while i < refs.len() {
             let entry = refs[i].clone()
@@ -42,7 +42,7 @@ pub fn receive_advertise_bytes(git_dir: str) -> Vec<u8> needs { std.sys.Fs } {
 
 fn receive_install_pack_bytes(git_dir: str, raw: [u8]) -> Option<str> needs { std.sys.Fs } {
     if raw.len() < 32u64 || raw[0] != 80u8 || raw[1] != 65u8 || raw[2] != 67u8 || raw[3] != 75u8 {
-        return .Some("invalid pack signature".clone())
+        return .Some("invalid pack signature")
     }
     let summary = try {
         git_core.index_pack_summary(raw, Option.Some(git_dir.clone()))?
@@ -50,26 +50,26 @@ fn receive_install_pack_bytes(git_dir: str, raw: [u8]) -> Option<str> needs { st
         git_core.GitError.Message(text) => return .Some(text.clone())
     }
     let checksum = summary.pack_checksum.clone()
-    let pack_dir = std.path.join(std.path.join(git_dir.clone(), "objects"), "pack")
-    let pack_path = std.path.join(pack_dir.clone(), "pack-${checksum}.pack")
+    let pack_dir = std.path.join(std.path.join(git_dir, "objects"), "pack")
+    let pack_path = std.path.join(pack_dir, "pack-${checksum}.pack")
     let idx_path = std.path.join(pack_dir, "pack-${checksum}.idx")
-    if !pack_fs_exists(pack_path.clone()) {
+    if !pack_fs_exists(pack_path) {
         try {
-            std.sys.Fs.write_atomic(pack_path.clone(), raw)?
+            std.sys.Fs.write_atomic(pack_path, raw)?
         } catch {
-            std.sys.IoError { .. } => return .Some("could not store received packfile".clone())
+            std.sys.IoError { .. } => return .Some("could not store received packfile")
         }
     }
     let encoded = try {
-        git_core.encode_pack_index(checksum.clone(), summary.entries)?
+        git_core.encode_pack_index(checksum, summary.entries)?
     } catch {
         git_core.GitError.Message(text) => return .Some(text.clone())
     }
-    if !pack_fs_exists(idx_path.clone()) {
+    if !pack_fs_exists(idx_path) {
         try {
             std.sys.Fs.write_atomic(idx_path, encoded)?
         } catch {
-            std.sys.IoError { .. } => return .Some("could not store received pack index".clone())
+            std.sys.IoError { .. } => return .Some("could not store received pack index")
         }
     }
     Option.None
@@ -107,7 +107,7 @@ fn receive_log_enabled(git_dir: str, is_bare: bool) -> bool needs { std.sys.Fs }
 fn receive_reason_of(err: git_core.RefUpdateError) -> str {
     match err {
         .Message(text) => text.clone(),
-        .Locked(_name, _target, _path) => "failed to lock".clone(),
+        .Locked(_name, _target, _path) => "failed to lock",
     }
 }
 
@@ -115,9 +115,9 @@ pub fn receive_apply_request(git_dir: str, request: git_core.ReceiveRequest, pac
     let cfg = try { load_local_config(git_dir)? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
     let is_bare = receive_repo_is_bare(git_dir)
     let log_enabled = receive_log_enabled(git_dir, is_bare)
-    let deny_non_ff = receive_config_bool(cfg.clone(), "receive.denynonfastforwards", false)
-    let deny_deletes = receive_config_bool(cfg.clone(), "receive.denydeletes", false)
-    let deny_current_raw = git_core.config_get(cfg.clone(), "receive.denycurrentbranch")
+    let deny_non_ff = receive_config_bool(cfg, "receive.denynonfastforwards", false)
+    let deny_deletes = receive_config_bool(cfg, "receive.denydeletes", false)
+    let deny_current_raw = git_core.config_get(cfg, "receive.denycurrentbranch")
     let deny_current = match deny_current_raw {
         .Some(value) => value.trim() != "ignore" && value.trim() != "warn",
         .None => !is_bare,
@@ -137,19 +137,19 @@ pub fn receive_apply_request(git_dir: str, request: git_core.ReceiveRequest, pac
                         applied_results.push(git_core.ReceiveResult {
                             refname: command.refname.clone(),
                             ok: false,
-                            reason: "unpacker error".clone(),
+                            reason: "unpacker error",
                             old_oid: command.old_oid.clone(),
                             new_oid: command.new_oid.clone(),
                         })
                     }
                     return ReceiveOutcome { unpack_message: reason.clone(), results: applied_results }
                 }
-                .None => "ok".clone(),
+                .None => "ok",
             },
-            .None => "ok".clone(),
+            .None => "ok",
         }
     } else {
-        "ok".clone()
+        "ok"
     }
 
     let results: Vec<git_core.ReceiveResult> = []
@@ -160,12 +160,12 @@ pub fn receive_apply_request(git_dir: str, request: git_core.ReceiveRequest, pac
         let delete_requested = new_oid == git_core.ZERO_OID
         let reason = ""
         let allowed = true
-        if !git_core.is_valid_refname(refname.clone()) || !refname.starts_with("refs/") {
+        if !git_core.is_valid_refname(refname) || !refname.starts_with("refs/") {
             allowed = false
-            reason = "funny refname".clone()
+            reason = "funny refname"
         }
         let current: Option<str> = if allowed {
-            try { git_core.resolve_ref(git_dir, refname.clone())? } catch { git_core.GitError.Message(_) => Option.None }
+            try { git_core.resolve_ref(git_dir, refname)? } catch { git_core.GitError.Message(_) => Option.None }
         } else {
             Option.None
         }
@@ -174,14 +174,14 @@ pub fn receive_apply_request(git_dir: str, request: git_core.ReceiveRequest, pac
             .None => git_core.ZERO_OID.clone(),
         }
         if allowed {
-            if !delete_requested && !git_core.object_exists(git_dir, new_oid.clone()) {
+            if !delete_requested && !git_core.object_exists(git_dir, new_oid) {
                 allowed = false
-                reason = "missing necessary objects".clone()
+                reason = "missing necessary objects"
             }
         }
         if allowed && old_oid != current_oid {
             allowed = false
-            reason = if current_oid == git_core.ZERO_OID { "reference already exists".clone() } else { "stale info".clone() }
+            reason = if current_oid == git_core.ZERO_OID { "reference already exists" } else { "stale info" }
         }
         if allowed && delete_requested {
             if current_oid == git_core.ZERO_OID {
@@ -190,32 +190,32 @@ pub fn receive_apply_request(git_dir: str, request: git_core.ReceiveRequest, pac
             }
             if deny_deletes {
                 allowed = false
-                reason = "deletion prohibited".clone()
+                reason = "deletion prohibited"
             } else if deny_current && !is_bare {
-                match head_target.clone() {
+                match head_target {
                     .Some(target) => if target == refname {
                         allowed = false
-                        reason = "branch is currently checked out".clone()
+                        reason = "branch is currently checked out"
                     },
                     .None => (),
                 }
             }
         }
         if allowed && !delete_requested && deny_current && !is_bare {
-            match head_target.clone() {
+            match head_target {
                 .Some(target) => if target == refname {
                     allowed = false
-                    reason = "branch is currently checked out".clone()
+                    reason = "branch is currently checked out"
                 },
                 .None => (),
             }
         }
         if allowed && !delete_requested && deny_non_ff && refname.starts_with("refs/heads/") && current_oid != git_core.ZERO_OID && new_oid != current_oid {
-            let old_peeled = try { git_core.peel_object(git_dir, current_oid.clone())? } catch { git_core.GitError.Message(_) => ("".clone(), "".clone()) }
-            let new_peeled = try { git_core.peel_object(git_dir, new_oid.clone())? } catch { git_core.GitError.Message(_) => ("".clone(), "".clone()) }
-            if old_peeled.0 == "commit" && new_peeled.0 == "commit" && !git_core.is_ancestor(git_dir, old_peeled.1.clone(), new_peeled.1.clone()) {
+            let old_peeled = try { git_core.peel_object(git_dir, current_oid)? } catch { git_core.GitError.Message(_) => ("", "") }
+            let new_peeled = try { git_core.peel_object(git_dir, new_oid)? } catch { git_core.GitError.Message(_) => ("", "") }
+            if old_peeled.0 == "commit" && new_peeled.0 == "commit" && !git_core.is_ancestor(git_dir, old_peeled.1, new_peeled.1) {
                 allowed = false
-                reason = "non-fast-forward".clone()
+                reason = "non-fast-forward"
             }
         }
         if allowed && old_oid != new_oid {
@@ -259,7 +259,7 @@ pub fn receive_apply_body(git_dir: str, body: [u8], ident: str, message: str) ->
     let request = try {
         git_core.parse_receive_request(body)?
     } catch {
-        git_core.GitError.Message(_) => return ReceiveOutcome { unpack_message: "error: invalid receive request".clone(), results: [] }
+        git_core.GitError.Message(_) => return ReceiveOutcome { unpack_message: "error: invalid receive request", results: [] }
     }
     let pack_raw: Option<Vec<u8>> = if request.pack_offset < body.len() {
         let pack = std.bytes.Bytes.with_capacity(body.len() - request.pack_offset)
@@ -309,8 +309,8 @@ pub fn run_receive_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.S
         receive_pack_err("usage: git receive-pack [--advertise-refs] <git-dir>\n")
         return 129
     }
-    let raw_dir = if positional.len() == 1u64 { positional[0].clone() } else { ".".clone() }
-    let path = if std.path.is_abs(raw_dir.clone()) { raw_dir.clone() } else { std.path.join(opts.cwd.clone(), raw_dir.clone()) }
+    let raw_dir = if positional.len() == 1u64 { positional[0].clone() } else { "." }
+    let path = if std.path.is_abs(raw_dir) { raw_dir.clone() } else { std.path.join(opts.cwd, raw_dir) }
     let git_dir = match git_dir_for_upload_path(path) {
         .Some(found) => found,
         .None => {
@@ -339,8 +339,8 @@ pub fn run_receive_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.S
             return 1
         }
     }
-    let report = git_core.receive_cap_requested(request.caps.clone(), "report-status") || git_core.receive_cap_requested(request.caps.clone(), "report-status-v2")
-    let outcome = receive_apply_body(git_dir, body, receive_default_ident(opts), "push".clone())
+    let report = git_core.receive_cap_requested(request.caps, "report-status") || git_core.receive_cap_requested(request.caps, "report-status-v2")
+    let outcome = receive_apply_body(git_dir, body, receive_default_ident(opts), "push")
     if report {
         write_stdout_bytes(git_core.receive_status_bytes(outcome.unpack_message, outcome.results))
     }

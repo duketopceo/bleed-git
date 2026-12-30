@@ -120,7 +120,7 @@ fn rt_parse_table(raw: [u8]) -> Vec<RtRef> fails { GitError } {
             let dv = rt_read_varint(raw, pos, restart_start)?
             pos = dv.1
             if value_type == 0u64 {
-                records.push(RtRef { name: name.clone(), kind: "delete", oid: "".clone(), peeled: .None })
+                records.push(RtRef { name: name.clone(), kind: "delete", oid: "", peeled: .None })
             } else if value_type == 1u64 {
                 if pos + oid_len > restart_start {
                     fail .Message("truncated reftable oid")
@@ -287,7 +287,7 @@ fn rt_build_table(refs: Vec<RtRef>, min_upd: u64, max_upd: u64, oid_len: u64) ->
     let count = 0u64
     for rec0 in sorted {
         let rec = rec0.clone()
-        let prefix = if idx % 16u64 == 0u64 { 0u64 } else { rt_common_prefix(prev_name.clone(), rec.name.clone()) }
+        let prefix = if idx % 16u64 == 0u64 { 0u64 } else { rt_common_prefix(prev_name, rec.name) }
         if idx % 16u64 == 0u64 {
             rt_push_u24(mut restarts, (if oid_len == 32u64 { 28u64 } else { 24u64 }) + 4u64 + body.len())
             restart_count = restart_count + 1u64
@@ -384,7 +384,7 @@ fn rt_write_snapshot(git_dir: str, refs: Vec<RtRef>) -> () needs { std.sys.Fs } 
     let nonce = suffix
     while nonce.len() < 8u64 { nonce = "0${nonce}" }
     let name = "0x${rt_pad_hex(next, 12u64)}-0x${rt_pad_hex(next, 12u64)}-${nonce[0..8u64]}.ref"
-    let path = std.path.join(base, name.clone())
+    let path = std.path.join(base, name)
     let fd = try {
         std.sys.Fs.open_os(std.path.OsPath.from_str(path), .ReadWriteCreateTrunc)?
     } catch {
@@ -416,7 +416,7 @@ pub fn reftable_update_direct(git_dir: str, name: str, oid: str) -> () needs { s
     let live = reftable_load(git_dir)?
     let rec = RtRef { name: name.clone(), kind: "direct", oid: oid.clone(), peeled: .None }
     let updated = rt_apply(live, rec)
-    let peeled = rt_peel_if_tag(git_dir, oid.clone())?
+    let peeled = rt_peel_if_tag(git_dir, oid)?
     let with_peel: Vec<RtRef> = []
     for item in updated {
         if item.name == name {

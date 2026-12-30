@@ -26,8 +26,8 @@ fn patch_id_add_hex(left: str, right: str) -> str {
     let carry = 0u64
     let i = 0u64
     while i < 20u64 {
-        let a = patch_id_hex_value(left.clone(), i * 2u64) * 16u64 + patch_id_hex_value(left.clone(), i * 2u64 + 1u64)
-        let b = patch_id_hex_value(right.clone(), i * 2u64) * 16u64 + patch_id_hex_value(right.clone(), i * 2u64 + 1u64)
+        let a = patch_id_hex_value(left, i * 2u64) * 16u64 + patch_id_hex_value(left, i * 2u64 + 1u64)
+        let b = patch_id_hex_value(right, i * 2u64) * 16u64 + patch_id_hex_value(right, i * 2u64 + 1u64)
         let total = a + b + carry
         let byte = total % 256u64
         carry = total / 256u64
@@ -57,7 +57,7 @@ fn patch_id_remove_space(line: str) -> str {
 fn patch_id_oid_prefix(text: str) -> Option<str> {
     if text.len() < 40u64 { return Option.None }
     let candidate = text[0..40u64].clone()
-    if !std.enc.is_lower_hex(candidate.clone()) { return Option.None }
+    if !std.enc.is_lower_hex(candidate) { return Option.None }
     Option.Some(candidate)
 }
 
@@ -71,6 +71,7 @@ fn patch_id_line_oid(line: str) -> Option<str> {
     Option.None
 }
 
+@derive(Copy)
 struct PatchHeaderState {
     before: i64,
     after: i64,
@@ -110,7 +111,7 @@ fn patch_id_scan_header(line: str, before_in: i64, after_in: i64) -> PatchHeader
 
 pub fn patch_id_compute(raw: str, stable: bool, verbatim: bool) -> Vec<str> {
     let results: Vec<str> = []
-    let lines = std.text.lines(raw.clone())
+    let lines = std.text.lines(raw)
     let previous = patch_id_zero()
     let li = 0u64
     while li < lines.len() {
@@ -130,7 +131,7 @@ pub fn patch_id_compute(raw: str, stable: bool, verbatim: bool) -> Vec<str> {
                 if verbatim { current = "${current}${line}\n" }
                 continue
             }
-            let oid_candidate = patch_id_line_oid(line.clone())
+            let oid_candidate = patch_id_line_oid(line)
             match oid_candidate {
                 .Some(found) => {
                     next_oid = found
@@ -146,7 +147,7 @@ pub fn patch_id_compute(raw: str, stable: bool, verbatim: bool) -> Vec<str> {
                     after = 0i64
                     current = "${current}${pre_oid}${post_oid}"
                     if stable {
-                        result = patch_id_add_hex(result.clone(), std.enc.hex_str(std.crypto.sha1(current.clone())))
+                        result = patch_id_add_hex(result, std.enc.hex_str(std.crypto.sha1(current.clone())))
                         current = ""
                     }
                     continue
@@ -176,7 +177,7 @@ pub fn patch_id_compute(raw: str, stable: bool, verbatim: bool) -> Vec<str> {
             }
             if before == 0i64 && after == 0i64 {
                 if line.starts_with("@@ -") {
-                    let scanned = patch_id_scan_header(line.clone(), before, after)
+                    let scanned = patch_id_scan_header(line, before, after)
                     if scanned.ok {
                         before = scanned.before
                         after = scanned.after
@@ -187,7 +188,7 @@ pub fn patch_id_compute(raw: str, stable: bool, verbatim: bool) -> Vec<str> {
                     break
                 }
                 if stable {
-                    result = patch_id_add_hex(result.clone(), std.enc.hex_str(std.crypto.sha1(current.clone())))
+                    result = patch_id_add_hex(result, std.enc.hex_str(std.crypto.sha1(current.clone())))
                     current = ""
                 }
                 before = -1i64
@@ -195,12 +196,12 @@ pub fn patch_id_compute(raw: str, stable: bool, verbatim: bool) -> Vec<str> {
             }
             if line.starts_with("-") || line.starts_with(" ") { before = before - 1i64 }
             if line.starts_with("+") || line.starts_with(" ") { after = after - 1i64 }
-            let piece = if verbatim { "${line}\n" } else { patch_id_remove_space(line.clone()) }
+            let piece = if verbatim { "${line}\n" } else { patch_id_remove_space(line) }
             current = "${current}${piece}"
             has_content = true
         }
         if has_content {
-            result = patch_id_add_hex(result.clone(), std.enc.hex_str(std.crypto.sha1(current.clone())))
+            result = patch_id_add_hex(result, std.enc.hex_str(std.crypto.sha1(current.clone())))
             results.push("${result} ${previous}")
         }
         if next_oid != patch_id_zero() { previous = next_oid }
@@ -209,7 +210,7 @@ pub fn patch_id_compute(raw: str, stable: bool, verbatim: bool) -> Vec<str> {
 }
 
 pub fn commit_patch_id(git_dir: str, commit_oid: str) -> Option<str> needs { std.sys.Fs } {
-    let loaded: Option<Commit> = try { Option.Some(read_commit(git_dir, commit_oid.clone())?) } catch { _ => Option.None }
+    let loaded: Option<Commit> = try { Option.Some(read_commit(git_dir, commit_oid)?) } catch { _ => Option.None }
     let commit = match loaded { .Some(v) => v, .None => return Option.None }
     if commit.parents.len() > 1u64 { return Option.None }
     let old_tree: Option<str> = if commit.parents.len() == 1u64 {

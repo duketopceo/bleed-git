@@ -280,7 +280,7 @@ fn pack_lean_load(
         return (pair.0, data)
     }
     if code == PACK_TYPE_REF_DELTA {
-        let base_idx_opt = pack_lean_find_oid(oids, resolved, entry.base_oid.clone(), idx)
+        let base_idx_opt = pack_lean_find_oid(oids, resolved, entry.base_oid, idx)
         match base_idx_opt {
             .Some(base_idx) => {
                 let pair = pack_lean_load(raw, entries, oids, resolved, base_idx, git_dir, depth + 1u64)?
@@ -291,7 +291,7 @@ fn pack_lean_load(
         }
         match git_dir {
             .Some(gd) => {
-                let base = read(gd, entry.base_oid.clone())?
+                let base = read(gd, entry.base_oid)?
                 let data = apply_delta(base.data, entry.payload)?
                 return (base.kind, data)
             }
@@ -344,9 +344,9 @@ pub fn index_pack_summary(raw: [u8], git_dir: Option<str>) -> PackIndexSummary n
                 .None => fail .Message("pack offset delta base not found"),
             }
             if resolved[base_idx] {
-                let pair = pack_lean_load(raw, entries, oids, resolved, base_idx, git_dir.clone(), 0u64)?
+                let pair = pack_lean_load(raw, entries, oids, resolved, base_idx, git_dir, 0u64)?
                 let data = apply_delta(pair.1, entry.payload)?
-                let oid = object_id(pair.0.clone(), data)
+                let oid = object_id(pair.0, data)
                 oids[idx] = oid.clone()
                 kinds[idx] = pair.0
                 resolved[idx] = true
@@ -377,9 +377,9 @@ pub fn index_pack_summary(raw: [u8], git_dir: Option<str>) -> PackIndexSummary n
                     .None => fail .Message("pack offset delta base not found"),
                 }
                 if resolved[base_idx] {
-                    let pair = pack_lean_load(raw, entries, oids, resolved, base_idx, git_dir.clone(), 0u64)?
+                    let pair = pack_lean_load(raw, entries, oids, resolved, base_idx, git_dir, 0u64)?
                     let data = apply_delta(pair.1, entry.payload)?
-                    let oid = object_id(pair.0.clone(), data)
+                    let oid = object_id(pair.0, data)
                     oids[idx] = oid.clone()
                     kinds[idx] = pair.0
                     resolved[idx] = true
@@ -390,12 +390,12 @@ pub fn index_pack_summary(raw: [u8], git_dir: Option<str>) -> PackIndexSummary n
                 }
             } else {
                 let base_oid = entries[idx].base_oid.clone()
-                let base_idx_opt = pack_lean_find_oid(oids, resolved, base_oid.clone(), idx)
+                let base_idx_opt = pack_lean_find_oid(oids, resolved, base_oid, idx)
                 match base_idx_opt {
                     .Some(base_idx) => {
-                        let pair = pack_lean_load(raw, entries, oids, resolved, base_idx, git_dir.clone(), 0u64)?
+                        let pair = pack_lean_load(raw, entries, oids, resolved, base_idx, git_dir, 0u64)?
                         let data = apply_delta(pair.1, entry.payload)?
-                        let oid = object_id(pair.0.clone(), data)
+                        let oid = object_id(pair.0, data)
                         oids[idx] = oid.clone()
                         kinds[idx] = pair.0
                         resolved[idx] = true
@@ -403,10 +403,10 @@ pub fn index_pack_summary(raw: [u8], git_dir: Option<str>) -> PackIndexSummary n
                         progress = true
                     }
                     .None => {
-                        let external: Option<GitObject> = match git_dir.clone() {
+                        let external: Option<GitObject> = match git_dir {
                             .Some(gd) => {
                                 let found: Option<GitObject> = try {
-                                    Option.Some(read(gd, base_oid.clone())?)
+                                    Option.Some(read(gd, base_oid)?)
                                 } catch {
                                     GitError.Message(_) => Option.None
                                 }
@@ -417,7 +417,7 @@ pub fn index_pack_summary(raw: [u8], git_dir: Option<str>) -> PackIndexSummary n
                         match external {
                             .Some(base) => {
                                 let data = apply_delta(base.data, entry.payload)?
-                                let oid = object_id(base.kind.clone(), data)
+                                let oid = object_id(base.kind, data)
                                 oids[idx] = oid.clone()
                                 kinds[idx] = base.kind
                                 resolved[idx] = true

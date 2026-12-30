@@ -42,23 +42,23 @@ fn url_parse_scp_parts(raw: str) -> Option<ParsedUrlParts> {
     let path = if tail.starts_with("~") {
         tail.clone()
     } else if tail.starts_with("/") {
-        std.path.normalize(tail.clone())
+        std.path.normalize(tail)
     } else {
         std.path.normalize("/${tail}")
     }
     .Some(ParsedUrlParts {
-        scheme: "ssh".clone(),
+        scheme: "ssh",
         host: host,
-        port: "".clone(),
+        port: "",
         path: path,
         user: user,
-        password: "".clone(),
+        password: "",
     })
 }
 
 fn url_parse_http_parts(raw: str) -> Option<ParsedUrlParts> {
     let parsed = try {
-        std.url.parse(raw.clone())?
+        std.url.parse(raw)?
     } catch {
         std.Malformed { .. } => return Option.None
     }
@@ -80,13 +80,13 @@ fn url_parse_http_parts(raw: str) -> Option<ParsedUrlParts> {
     let host = if host_raw.contains(":") && !host_raw.starts_with("[") {
         "[${host_raw}]"
     } else if host_raw.len() == 0u64 && parsed.scheme == "file" {
-        "".clone()
+        ""
     } else {
         host_raw.clone()
     }
     let port = match parsed.port {
         .Some(value) => "${value}",
-        .None => "".clone(),
+        .None => "",
     }
     .Some(ParsedUrlParts {
         scheme: parsed.scheme.clone(),
@@ -105,7 +105,7 @@ fn url_parse_component(parts: ParsedUrlParts, component: str) -> str {
     if component == "path" { return parts.path.clone() }
     if component == "user" { return parts.user.clone() }
     if component == "password" { return parts.password.clone() }
-    "".clone()
+    ""
 }
 
 pub fn run_url_parse(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
@@ -145,14 +145,14 @@ pub fn run_url_parse(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
         write_stderr("usage: git url-parse [-c <component>] [--] <url>...\n\n    -c, --[no-]component <component>\n                          which URL component to extract\n")
         return 129
     }
-    if has_component && !url_parse_component_valid(component.clone()) {
+    if has_component && !url_parse_component_valid(component) {
         write_stderr("fatal: invalid git URL component '${component}'\n")
         return 128
     }
     for raw in urls.clone() {
-        let parts: Option<ParsedUrlParts> = match url_parse_scp_parts(raw.clone()) {
+        let parts: Option<ParsedUrlParts> = match url_parse_scp_parts(raw) {
             .Some(value) => .Some(value.clone()),
-            .None => match url_parse_http_parts(raw.clone()) {
+            .None => match url_parse_http_parts(raw) {
                 .Some(value) => .Some(value.clone()),
                 .None => Option.None,
             },
@@ -160,7 +160,7 @@ pub fn run_url_parse(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
         match parts {
             .Some(value) => {
                 if has_component {
-                    let text = url_parse_component(value.clone(), component.clone())
+                    let text = url_parse_component(value, component)
                     write_stdout("${text}\n")
                 }
             }

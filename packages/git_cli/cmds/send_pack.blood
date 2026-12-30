@@ -38,7 +38,7 @@ pub fn run_send_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdi
     }
     let push_opts = GlobalOptions {
         cwd: opts.cwd.clone(),
-        command: Option.Some("push".clone()),
+        command: Option.Some("push"),
         command_args: translated,
         config_overrides: opts.config_overrides.clone(),
         git_dir: opts.git_dir.clone(),
@@ -52,9 +52,9 @@ pub fn run_send_pack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdi
 }
 
 test "send pack translates default options" {
-    let args: Vec<str> = ["--force".clone(), "--signed=if-asked".clone(), "origin".clone(), "main".clone()]
+    let args: Vec<str> = ["--force", "--signed=if-asked", "origin", "main"]
     let translated: Vec<str> = []
-    for arg in args.clone() {
+    for arg in args {
         if arg == "--signed" || arg == "--no-signed" || arg.starts_with("--signed=") {
             ()
         } else {

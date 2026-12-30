@@ -27,7 +27,7 @@ fn pack_kind_code(kind: str) -> u8 fails { GitError } {
 
 fn pack_read_any(git_dir: str, store: PackedStore, has_store: bool, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
     if has_store {
-        match packed_store_read(git_dir, store, oid.clone())? {
+        match packed_store_read(git_dir, store, oid)? {
             .Some(obj) => return obj,
             .None => (),
         }
@@ -45,7 +45,7 @@ pub fn build_pack(git_dir: str, oids: Vec<str>, ofs_delta: bool, window: u64, ma
     let has_store = store.packs.len() > 0u64
     let items: Vec<PackWriteItem> = []
     for oid in oids.clone() {
-        let obj = pack_read_any(git_dir, store, has_store, oid.clone())?
+        let obj = pack_read_any(git_dir, store, has_store, oid)?
         items.push(PackWriteItem {
             oid: oid.clone(),
             kind: obj.kind.clone(),
@@ -137,7 +137,7 @@ pub fn build_pack(git_dir: str, oids: Vec<str>, ofs_delta: bool, window: u64, ma
     let checksum = pack_sha1_hex(body)
     let final_raw = std.bytes.Bytes.with_capacity(body.len() + 20u64)
     final_raw.push_bytes(body)
-    final_raw.push_bytes(pack_oid_bytes(checksum.clone())?)
+    final_raw.push_bytes(pack_oid_bytes(checksum)?)
     BuiltPack { raw: final_raw.into_vec(), entries: entries, checksum: checksum, count: items.len() }
 }
 
@@ -161,9 +161,9 @@ pub fn write_built_pack(git_dir: str, built: BuiltPack) -> PackFilePaths needs {
     try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => fail .Message("could not create pack directory") }
     let pack_path = std.path.join(dir, "pack-${built.checksum}.pack")
     let idx_path = std.path.join(dir, "pack-${built.checksum}.idx")
-    let idx_raw = encode_pack_index(built.checksum.clone(), built.entries)?
-    pack_write_atomic(pack_path.clone(), built.raw)?
-    pack_write_atomic(idx_path.clone(), idx_raw)?
+    let idx_raw = encode_pack_index(built.checksum, built.entries)?
+    pack_write_atomic(pack_path, built.raw)?
+    pack_write_atomic(idx_path, idx_raw)?
     PackFilePaths { pack_path: pack_path, idx_path: idx_path, checksum: built.checksum.clone(), count: built.count }
 }
 
@@ -181,7 +181,7 @@ pub fn reuse_single_pack_paths(git_dir: str, reachable_oids: Vec<str>) -> Option
         return Option.None
     }
     let idx_path = idx_paths[0].clone()
-    let raw = try { std.sys.Fs.read(idx_path.clone())? } catch { std.sys.IoError { .. } => return Option.None }
+    let raw = try { std.sys.Fs.read(idx_path)? } catch { std.sys.IoError { .. } => return Option.None }
     let parsed = try { pack_parse_index(raw)? } catch { GitError.Message(_) => return Option.None }
     let index = parsed
     if index.entries.len() != reachable_oids.len() {
@@ -194,7 +194,7 @@ pub fn reuse_single_pack_paths(git_dir: str, reachable_oids: Vec<str>) -> Option
         }
     }
     let pack_path = "${idx_path[0..idx_path.len() - 4u64].clone()}.pack"
-    let pack_exists = try { std.sys.Fs.exists(pack_path.clone())? } catch { std.sys.IoError { .. } => false }
+    let pack_exists = try { std.sys.Fs.exists(pack_path)? } catch { std.sys.IoError { .. } => false }
     if !pack_exists {
         return Option.None
     }
@@ -203,7 +203,7 @@ pub fn reuse_single_pack_paths(git_dir: str, reachable_oids: Vec<str>) -> Option
 
 pub fn copy_pack_to_repo(src_pack: str, src_idx: str, dest_git_dir: str) -> () needs { std.sys.Fs } fails { GitError } {
     let dir = pack_dir_path(dest_git_dir)
-    try { std.sys.Fs.make_dir_all(dir.clone())? } catch { std.sys.IoError { .. } => fail .Message("could not create pack directory") }
+    try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => fail .Message("could not create pack directory") }
     let psegs = src_pack.split("/")
     let isegs = src_idx.split("/")
     if psegs.len() == 0u64 || isegs.len() == 0u64 {
@@ -211,7 +211,7 @@ pub fn copy_pack_to_repo(src_pack: str, src_idx: str, dest_git_dir: str) -> () n
     }
     let pfile = psegs[psegs.len() - 1u64].clone()
     let ifile = isegs[isegs.len() - 1u64].clone()
-    let dest_pack = std.path.join(dir.clone(), pfile)
+    let dest_pack = std.path.join(dir, pfile)
     let dest_idx = std.path.join(dir, ifile)
     let _ = try { std.sys.Fs.copy_file(src_pack, dest_pack)? } catch { std.sys.IoError { .. } => fail .Message("could not copy source pack") }
     let _ = try { std.sys.Fs.copy_file(src_idx, dest_idx)? } catch { std.sys.IoError { .. } => fail .Message("could not copy source pack index") }

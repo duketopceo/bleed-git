@@ -21,31 +21,31 @@ fn f_mark(marks: Vec<FMark>, oid: str) -> Option<u64> {
 }
 
 fn f_add_mark(mut marks: Vec<FMark>, oid: str) -> u64 {
-    match f_mark(marks.clone(), oid.clone()) {
+    match f_mark(marks, oid) {
         .Some(n) => n,
         .None => { let n = marks.len() + 1u64; marks.push(FMark { oid: oid.clone(), num: n }); n }
     }
 }
 
 fn f_mode(mode: u32) -> str {
-    if mode == 33261u32 { "100755".clone() }
-    else if mode == 40960u32 { "120000".clone() }
-    else if mode == 57344u32 { "160000".clone() }
-    else { "100644".clone() }
+    if mode == 33261u32 { "100755" }
+    else if mode == 40960u32 { "120000" }
+    else if mode == 57344u32 { "160000" }
+    else { "100644" }
 }
 
 fn f_emit_blobs(git_dir: str, tree: str, prefix: str, mut out: Vec<u8>, mut marks: Vec<FMark>) -> Vec<FMark> needs { std.sys.Fs } {
-    let entries = try { git_core.read_tree(git_dir.clone(), tree.clone())? } catch { git_core.GitError.Message(_) => [] }
+    let entries = try { git_core.read_tree(git_dir, tree)? } catch { git_core.GitError.Message(_) => [] }
     for e in entries.clone() {
         if e.mode == 16384u32 {
-            marks = f_emit_blobs(git_dir.clone(), e.oid.clone(), "${prefix}${e.name}/", mut out, mut marks)
+            marks = f_emit_blobs(git_dir, e.oid, "${prefix}${e.name}/", mut out, mut marks)
         } else if e.mode != 57344u32 {
             let full = "${prefix}${e.name}"
-            f_push(mut out, "M ${f_mode(e.mode.clone())} ")
-            match f_mark(marks.clone(), e.oid.clone()) {
+            f_push(mut out, "M ${f_mode(e.mode)} ")
+            match f_mark(marks, e.oid) {
                 .Some(n) => f_push(mut out, ":${n} ${full}\n"),
                 .None => {
-                    let obj = try { git_core.read(git_dir.clone(), e.oid.clone())? } catch { git_core.GitError.Message(_) => git_core.GitObject { kind: "blob", data: [] } }
+                    let obj = try { git_core.read(git_dir, e.oid)? } catch { git_core.GitError.Message(_) => git_core.GitObject { kind: "blob", data: [] } }
                     f_push(mut out, "inline ${full}\ndata ${obj.data.len()}\n")
                     for x in obj.data.clone() { out.push(x) }
                     f_push(mut out, "\n")
@@ -56,16 +56,16 @@ fn f_emit_blobs(git_dir: str, tree: str, prefix: str, mut out: Vec<u8>, mut mark
     marks.clone()
 }
 
-pub fn run_fast_export(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
-    let repo = try { open_git_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+pub fn run_fast_export(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let git_dir = repo.git_dir.clone()
-    let refs = try { git_core.list_refs(git_dir.clone())? } catch { _ => [] }
+    let refs = try { git_core.list_refs(git_dir)? } catch { _ => [] }
     let heads: Vec<git_core.RefEntry> = []
     for r in refs.clone() { if r.name.starts_with("refs/heads/") { heads.push(r.clone()) } }
     if heads.len() == 0u64 { write_stderr("fatal: no branches to export\n"); return 128u8 }
     let tips: Vec<str> = []
     for h in heads.clone() { tips.push(h.oid.clone()) }
-    let nodes = try { git_core.walk_tips(git_dir.clone(), tips.clone(), [])? } catch { _ => { write_stderr("fatal: cannot walk history\n"); return 128u8 } }
+    let nodes = try { git_core.walk_tips(git_dir, tips, [])? } catch { _ => { write_stderr("fatal: cannot walk history\n"); return 128u8 } }
     let ordered: Vec<git_core.CommitNode> = []
     let k = nodes.len()
     while k > 0u64 { ordered.push(nodes[k - 1u64].clone()); k = k - 1u64 }
@@ -75,30 +75,30 @@ pub fn run_fast_export(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.St
     for n in ordered.clone() {
         let tree = n.commit.tree.clone()
         f_push(mut out, "commit refs/heads/${primary}\n")
-        let nnum = f_add_mark(mut marks, n.oid.clone())
-        f_push(mut out, "mark :${nnum}\nauthor ${git_core.format_signature(n.commit.author.clone())}\ncommitter ${git_core.format_signature(n.commit.committer.clone())}\ndata ${n.commit.message.len()}\n${n.commit.message}\n")
+        let nnum = f_add_mark(mut marks, n.oid)
+        f_push(mut out, "mark :${nnum}\nauthor ${git_core.format_signature(n.commit.author)}\ncommitter ${git_core.format_signature(n.commit.committer)}\ndata ${n.commit.message.len()}\n${n.commit.message}\n")
         if n.commit.parents.len() > 0u64 {
-            match f_mark(marks.clone(), n.commit.parents[0].clone()) {
+            match f_mark(marks, n.commit.parents[0].clone()) {
                 .Some(pm) => f_push(mut out, "from :${pm}\n"),
                 .None => (),
             }
             if n.commit.parents.len() > 1u64 {
                 let pi = 1u64
                 while pi < n.commit.parents.len() {
-                    match f_mark(marks.clone(), n.commit.parents[pi].clone()) { .Some(pm) => f_push(mut out, "merge :${pm}\n"), .None => () }
+                    match f_mark(marks, n.commit.parents[pi].clone()) { .Some(pm) => f_push(mut out, "merge :${pm}\n"), .None => () }
                     pi = pi + 1u64
                 }
             }
         }
         f_push(mut out, "deleteall\n")
-        marks = f_emit_blobs(git_dir.clone(), tree.clone(), "", mut out, mut marks)
+        marks = f_emit_blobs(git_dir, tree, "", mut out, mut marks)
         f_push(mut out, "\n")
     }
     for h in heads.clone() {
         let short = h.name[11..h.name.len()].clone()
         if short != primary {
             f_push(mut out, "reset ${h.name}\n")
-            match f_mark(marks.clone(), h.oid.clone()) { .Some(n) => f_push(mut out, "from :${n}\n\n"), .None => f_push(mut out, "\n") }
+            match f_mark(marks, h.oid) { .Some(n) => f_push(mut out, "from :${n}\n\n"), .None => f_push(mut out, "\n") }
         }
     }
     write_stdout_bytes(out)
@@ -108,9 +108,9 @@ pub fn run_fast_export(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.St
 fn f_read_line(data: Vec<u8>, pos: u64) -> str {
     let end = pos
     while end < data.len() && data[end] != 10u8 { end = end + 1u64 }
-    if end <= pos { return "".clone() }
+    if end <= pos { return "" }
     let slice = data[pos..end].clone()
-    try { bytes_to_utf8(slice, "stream")? } catch { _ => "".clone() }
+    try { bytes_to_utf8(slice, "stream")? } catch { _ => "" }
 }
 
 fn f_next_line(data: Vec<u8>, mut pos: u64) -> str {
@@ -121,44 +121,41 @@ fn f_next_line(data: Vec<u8>, mut pos: u64) -> str {
 }
 
 pub fn run_fast_import(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
-    let repo = try { open_git_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let git_dir = repo.git_dir.clone()
     let raw = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }
     let pos = 0u64
     let marks: Vec<FMark> = []
     let branches: Vec<FBranch> = []
     let entries: Vec<git_core.IndexEntry> = []
-    let parent_oid = ""
-    let author = resolve_identity(opts.clone(), Option.Some(repo.clone()), "author")
-    let committer = resolve_identity(opts.clone(), Option.Some(repo.clone()), "committer")
+    let author = resolve_identity(opts, Option.Some(repo.clone()), "author")
+    let committer = resolve_identity(opts, Option.Some(repo.clone()), "committer")
     let cur_branch = ""
     let cur_msg = ""
     let cur_author = author.clone()
     let cur_committer = committer.clone()
     let cur_parents: Vec<str> = []
     let cur_mark = 0u64
-    let in_commit = false
     while pos < raw.len() {
         let line_start = pos
-        let line = f_read_line(raw.clone(), line_start)
+        let line = f_read_line(raw, line_start)
         let line_end = pos + line.len()
         pos = if line_end < raw.len() { line_end + 1u64 } else { line_end }
         if line.len() == 0u64 { continue }
         if line.starts_with("blob") {
-            let data_len_line = f_read_line(raw.clone(), pos)
+            let data_len_line = f_read_line(raw, pos)
             pos = pos + data_len_line.len() + 1u64
             let n = try { std.text.parse_u64(data_len_line[5..data_len_line.len()].clone())? } catch { _ => 0u64 }
             let payload = raw[pos..pos + n].clone()
             pos = pos + n
             let blobbytes: Vec<u8> = []
             for x in payload.clone() { blobbytes.push(x) }
-            let oid = try { git_core.write(git_dir.clone(), "blob", blobbytes)? } catch { _ => { write_stderr("fatal: blob write failed\n"); return 128u8 } }
-            let next = f_read_line(raw.clone(), pos)
+            let oid = try { git_core.write(git_dir, "blob", blobbytes)? } catch { _ => { write_stderr("fatal: blob write failed\n"); return 128u8 } }
+            let next = f_read_line(raw, pos)
             if next.starts_with("mark :") { pos = pos + next.len() + 1u64; let num = try { std.text.parse_u64(next[6..next.len()].clone())? } catch { _ => 0u64 }; marks.push(FMark { oid: oid.clone(), num: num }) }
             continue
         }
         if line.starts_with("commit ") {
-            in_commit = true
             cur_branch = line[7..line.len()].clone()
             cur_parents = []
             cur_msg = ""
@@ -167,7 +164,7 @@ pub fn run_fast_import(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.St
             cur_author = author.clone()
             cur_committer = committer.clone()
             while pos < raw.len() {
-                let l = f_read_line(raw.clone(), pos)
+                let l = f_read_line(raw, pos)
                 if l.starts_with("commit ") || l.starts_with("reset ") || l.starts_with("blob") || l.starts_with("tag ") { break }
                 let le = pos + l.len()
                 pos = if le < raw.len() { le + 1u64 } else { le }
@@ -176,59 +173,58 @@ pub fn run_fast_import(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.St
                 else if l.starts_with("committer ") { match git_core.parse_signature_line(l[10..l.len()].clone()) { .Some(s) => cur_committer = s, .None => () } }
                 else if l.starts_with("from :") {
                     let num = try { std.text.parse_u64(l[6..l.len()].clone())? } catch { _ => 0u64 }
-                    match f_mark(marks.clone(), "") { .Some(_) => () , .None => () }
-                    for m in marks.clone() { if m.num == num { cur_parents.push(m.oid.clone()) } }
+                    match f_mark(marks, "") { .Some(_) => () , .None => () }
+                    for mi in 0..marks.len() { if marks[mi].num == num { cur_parents.push(marks[mi].oid.clone()) } }
                 }
                 else if l.starts_with("merge :") {
                     let num = try { std.text.parse_u64(l[7..l.len()].clone())? } catch { _ => 0u64 }
-                    for m in marks.clone() { if m.num == num { cur_parents.push(m.oid.clone()) } }
+                    for mi in 0..marks.len() { if marks[mi].num == num { cur_parents.push(marks[mi].oid.clone()) } }
                 }
                 else if l.starts_with("data ") {
                     let n = try { std.text.parse_u64(l[5..l.len()].clone())? } catch { _ => 0u64 }
                     let slice = raw[pos..pos + n].clone()
-                    cur_msg = try { bytes_to_utf8(slice, "message")? } catch { _ => "".clone() }
+                    cur_msg = try { bytes_to_utf8(slice, "message")? } catch { _ => "" }
                     pos = pos + n
                 }
                 else if l.starts_with("M ") {
-                    let parts = std.text.split(l.clone(), " ")
+                    let parts = std.text.split(l, " ")
                     if parts.len() >= 4u64 {
                         let mode_s = parts[1].clone()
                         let mode = if mode_s == "100755" { 33261u32 } else if mode_s == "120000" { 40960u32 } else { 33188u32 }
                         let target = parts[2].clone()
                         let path = parts[3].clone()
                         if target == "inline" {
-                            let dl = f_read_line(raw.clone(), pos)
+                            let dl = f_read_line(raw, pos)
                             let n = try { std.text.parse_u64(dl[5..dl.len()].clone())? } catch { _ => 0u64 }
                             let payload = raw[pos + dl.len() + 1u64..pos + dl.len() + 1u64 + n].clone()
                             pos = pos + dl.len() + 1u64 + n
                             let bb: Vec<u8> = []
                             for x in payload.clone() { bb.push(x) }
-                            let boid = try { git_core.write(git_dir.clone(), "blob", bb)? } catch { _ => "" }
-                            entries.push(git_core.zero_stat_entry(path.clone(), boid, mode, 0u8))
+                            let boid = try { git_core.write(git_dir, "blob", bb)? } catch { _ => { write_stderr("fatal: blob write failed\n"); return 128u8 } }
+                            entries.push(git_core.zero_stat_entry(path, boid, mode, 0u8))
                         } else if target.starts_with(":") {
                             let num = try { std.text.parse_u64(target[1..target.len()].clone())? } catch { _ => 0u64 }
-                            for m in marks.clone() { if m.num == num { entries.push(git_core.zero_stat_entry(path.clone(), m.oid.clone(), mode, 0u8)) } }
+                            for mi in 0..marks.len() { if marks[mi].num == num { entries.push(git_core.zero_stat_entry(path, marks[mi].oid.clone(), mode, 0u8)) } }
                         } else {
-                            entries.push(git_core.zero_stat_entry(path.clone(), target.clone(), mode, 0u8))
+                            entries.push(git_core.zero_stat_entry(path, target, mode, 0u8))
                         }
                     }
                 }
                 else if l.starts_with("deleteall") { entries.clear() }
             }
-            let tree = try { git_core.write_root_tree(git_dir.clone(), entries.clone())? } catch { _ => { write_stderr("fatal: tree write failed\n"); return 128u8 } }
+            let tree = try { git_core.write_root_tree(git_dir, entries)? } catch { _ => { write_stderr("fatal: tree write failed\n"); return 128u8 } }
             let commit = git_core.Commit { tree: tree, parents: cur_parents.clone(), author: cur_author.clone(), committer: cur_committer.clone(), message: cur_msg.clone() }
-            let coid = try { git_core.write_commit(git_dir.clone(), commit)? } catch { _ => { write_stderr("fatal: commit write failed\n"); return 128u8 } }
+            let coid = try { git_core.write_commit(git_dir, commit)? } catch { _ => { write_stderr("fatal: commit write failed\n"); return 128u8 } }
             if cur_mark > 0u64 { marks.push(FMark { oid: coid.clone(), num: cur_mark }) }
             let updated = false
             for bi in 0..branches.len() { if branches[bi].name == cur_branch { branches[bi].oid = coid.clone(); updated = true } }
             if !updated { branches.push(FBranch { name: cur_branch.clone(), oid: coid.clone() }) }
-            in_commit = false
             continue
         }
         if line.starts_with("reset ") {
             cur_branch = line[6..line.len()].clone()
             while pos < raw.len() {
-                let l = f_read_line(raw.clone(), pos)
+                let l = f_read_line(raw, pos)
                 if l.starts_with("from :") {
                     pos = pos + l.len() + 1u64
                     let num = try { std.text.parse_u64(l[6..l.len()].clone())? } catch { _ => 0u64 }
@@ -237,7 +233,7 @@ pub fn run_fast_import(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.St
                     let _ = oid
                     let _ = target
                     let mut_found_oid = ""
-                    for m in marks.clone() { if m.num == num { mut_found_oid = m.oid.clone() } }
+                    for mi in 0..marks.len() { if marks[mi].num == num { mut_found_oid = marks[mi].oid.clone() } }
                     let roid = mut_found_oid
                     let updated = false
                     for bi in 0..branches.len() { if branches[bi].name == cur_branch { branches[bi].oid = roid.clone(); updated = true } }
@@ -249,8 +245,8 @@ pub fn run_fast_import(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.St
     }
     for b in branches.clone() {
         if b.name.starts_with("refs/") {
-            let ident = git_core.format_signature(committer.clone())
-            let old = try { git_core.update_ref(git_dir.clone(), git_core.RefUpdate { name: b.name.clone(), new_oid: Option.Some(b.oid.clone()), old_oid: Option.None, no_deref: false, message: "fast-import".clone(), ident: ident, log_refs: [b.name.clone()] })?; true } catch { _ => false }
+            let ident = git_core.format_signature(committer)
+            let old = try { git_core.update_ref(git_dir, git_core.RefUpdate { name: b.name.clone(), new_oid: Option.Some(b.oid.clone()), old_oid: Option.None, no_deref: false, message: "fast-import", ident: ident, log_refs: [b.name.clone()] })?; true } catch { _ => false }
             if !old { write_stderr("fatal: cannot update ${b.name}\n"); return 128u8 }
             write_stdout("branch ${b.name}\n")
         }

@@ -9,7 +9,7 @@ priv fn merge_file_read(path: str) -> Option<str> needs { std.sys.Fs } {
     try { Option.Some(std.text.from_utf8_slice(raw)?) } catch { std.Malformed { .. } => Option.None }
 }
 
-pub fn run_merge_file(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+pub fn run_merge_file(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let to_stdout = false
     let diff3 = false
     let quiet = false
@@ -53,9 +53,9 @@ pub fn run_merge_file(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Std
     let ours_path = files[0].clone()
     let base_path = files[1].clone()
     let theirs_path = files[2].clone()
-    let ours = match merge_file_read(ours_path.clone()) { .Some(v) => v.clone(), .None => { write_stderr("error: Could not open ${ours_path}\n"); return 255 } }
-    let base = match merge_file_read(base_path.clone()) { .Some(v) => v.clone(), .None => { write_stderr("error: Could not open ${base_path}\n"); return 255 } }
-    let theirs = match merge_file_read(theirs_path.clone()) { .Some(v) => v.clone(), .None => { write_stderr("error: Could not open ${theirs_path}\n"); return 255 } }
+    let ours = match merge_file_read(ours_path) { .Some(v) => v.clone(), .None => { write_stderr("error: Could not open ${ours_path}\n"); return 255 } }
+    let base = match merge_file_read(base_path) { .Some(v) => v.clone(), .None => { write_stderr("error: Could not open ${base_path}\n"); return 255 } }
+    let theirs = match merge_file_read(theirs_path) { .Some(v) => v.clone(), .None => { write_stderr("error: Could not open ${theirs_path}\n"); return 255 } }
     let ol = ours_path.clone()
     if labels.len() >= 1u64 { ol = labels[0].clone() }
     let bl = base_path.clone()
@@ -64,9 +64,9 @@ pub fn run_merge_file(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Std
     if labels.len() >= 3u64 { tl = labels[2].clone() }
     let result = git_core.merge_text3(base, ours, theirs, ol, bl, tl, diff3, prefer)
     if to_stdout {
-        write_stdout(result.text.clone())
+        write_stdout(result.text)
     } else {
-        try { std.sys.Fs.write(ours_path.clone(), std.bytes.of_str(result.text.clone()))? } catch { std.sys.IoError { .. } => { write_stderr("error: Could not write ${ours_path}\n"); return 255 } }
+        try { std.sys.Fs.write(ours_path, std.bytes.of_str(result.text))? } catch { std.sys.IoError { .. } => { write_stderr("error: Could not write ${ours_path}\n"); return 255 } }
     }
     let _ = quiet
     let count = if result.conflicts > 127u64 { 127u64 } else { result.conflicts }

@@ -20,14 +20,14 @@ pub fn run_fmt_merge_msg(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.
     let raw = if source.len() == 0u64 || source == "-" {
         try { read_stdin_bytes()? } catch { _ => return 1 }
     } else {
-        try { std.sys.Fs.read(source.clone())? } catch { _ => return 1 }
+        try { std.sys.Fs.read(source)? } catch { _ => return 1 }
     }
     let text = std.text.from_utf8_slice(raw) ?? ""
     let branches: Vec<str> = []
-    for line_raw in std.text.lines(text.clone()) {
+    for line_raw in std.text.lines(text) {
         let line = line_raw.trim()
         if line.len() == 0u64 { continue }
-        let tok = std.text.split(line.clone(), "\t")
+        let tok = std.text.split(line, "\t")
         let desc = if tok.len() >= 2u64 { tok[tok.len() - 1u64].clone().trim() } else { line.clone() }
         if desc.starts_with("branch '") {
             let rest = desc[8..desc.len()].clone()

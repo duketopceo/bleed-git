@@ -6,10 +6,10 @@ pub fn run_commit_graph(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.E
         return 129
     }
     let sub = opts.command_args[0].clone()
-    let repo = match try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } } { r => r }
+    let repo = match try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } } { r => r }
     let git_dir = repo.git_dir.clone()
     if sub == "verify" {
-        match git_core.commit_graph_verify(git_dir.clone()) {
+        match git_core.commit_graph_verify(git_dir) {
             .Some(msg) => { write_stderr("commit-graph error: ${msg}\n"); return 1 }
             .None => { write_stdout("commit-graph file is well-formed\n"); return 0 }
         }
@@ -38,23 +38,23 @@ pub fn run_commit_graph(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.E
     }
     let oids: Vec<str> = []
     if reachable {
-        let tips = git_core.collect_ref_tips(git_dir.clone(), true)
-        let nodes = try { git_core.walk_tips(git_dir.clone(), tips, [])? } catch { _ => [] }
+        let tips = git_core.collect_ref_tips(git_dir, true)
+        let nodes = try { git_core.walk_tips(git_dir, tips, [])? } catch { _ => [] }
         for node in nodes.clone() { oids.push(node.oid.clone()) }
     }
     if stdin_commits {
         let raw = try { read_stdin_bytes()? } catch { _ => return 1 }
         let text = std.text.from_utf8_slice(raw) ?? ""
-        for line in std.text.lines(text.clone()) {
+        for line in std.text.lines(text) {
             let spec = line.trim()
             if spec.len() == 0u64 { continue }
-            match git_core.parse_revision(git_dir.clone(), spec.clone()) {
+            match git_core.parse_revision(git_dir, spec) {
                 .Some(oid) => oids.push(oid.clone()),
                 .None => { write_stderr("fatal: bad revision '${spec}'\n"); return 128 }
             }
         }
     }
-    let count = try { git_core.commit_graph_write(git_dir.clone(), oids)? } catch { git_core.GitError.Message(msg) => { write_stderr("fatal: ${msg}\n"); return 128 } }
+    let count = try { git_core.commit_graph_write(git_dir, oids)? } catch { git_core.GitError.Message(msg) => { write_stderr("fatal: ${msg}\n"); return 128 } }
     let _ = count
     0u8
 }

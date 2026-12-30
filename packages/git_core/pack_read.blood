@@ -379,7 +379,7 @@ pub fn pack_index_find(index: PackIndex, oid: str) -> Option<PackIndexEntry> {
     while lo < hi {
         let mid = lo + (hi - lo) / 2u64
         let entry = index.entries[mid]
-        match entry.oid.cmp(oid.clone()) {
+        match entry.oid.cmp(oid) {
             .Less => lo = mid + 1u64,
             .Greater => hi = mid,
             .Equal => return .Some(entry.clone()),

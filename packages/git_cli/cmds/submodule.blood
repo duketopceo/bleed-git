@@ -5,13 +5,13 @@ fn sm_usage() -> str {
 }
 
 fn sm_config_path(repo: WorkRepo) -> str needs { std.sys.Fs } {
-    std.path.join(git_core.worktree_common_dir(repo.git_dir.clone()), "config")
+    std.path.join(git_core.worktree_common_dir(repo.git_dir), "config")
 }
 
 fn sm_config_set(common: str, key: str, value: str) -> bool needs { std.sys.Fs } {
     let path = std.path.join(common, "config")
-    let cfg = try { git_core.load_config(path.clone())? } catch { _ => return false }
-    let _ = git_core.config_set(mut cfg, key.clone(), value.clone())
+    let cfg = try { git_core.load_config(path)? } catch { _ => return false }
+    let _ = git_core.config_set(mut cfg, key, value)
     let formatted = try { git_core.format_config_checked(cfg)? } catch { _ => return false }
     try { git_core.write_locked(path, std.bytes.of_str(formatted))? } catch { _ => return false }
     true
@@ -28,8 +28,8 @@ fn sm_filter(specs: Vec<git_core.SubmoduleSpec>, filters: Vec<str>) -> Vec<git_c
     }
     let out: Vec<git_core.SubmoduleSpec> = []
     for spec in specs {
-        for f in filters.clone() {
-            if spec.path == f || spec.name == f {
+        for fi in 0..filters.len() {
+            if spec.path == filters[fi] || spec.name == filters[fi] {
                 out.push(spec.clone())
             }
         }
@@ -38,20 +38,20 @@ fn sm_filter(specs: Vec<git_core.SubmoduleSpec>, filters: Vec<str>) -> Vec<git_c
 }
 
 fn sm_stage_paths(repo: WorkRepo, paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
-    let idx = try { git_core.read_index(repo.git_dir.clone())? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+    let idx = try { git_core.read_index(repo.git_dir)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
     let entries: Vec<git_core.IndexEntry> = []
     for entry in idx.entries.clone() {
         let replace = false
-        for p in paths.clone() {
-            if entry.name == p { replace = true }
+        for pi in 0..paths.len() {
+            if entry.name == paths[pi] { replace = true }
         }
         if !replace { entries.push(entry.clone()) }
     }
     for p in paths.clone() {
-        let abs = std.path.join(repo.work_tree.clone(), p.clone())
-        let st = try { std.sys.Fs.lstat(abs.clone())? } catch { _ => continue }
+        let abs = std.path.join(repo.work_tree, p)
+        let st = try { std.sys.Fs.lstat(abs)? } catch { _ => continue }
         if st.kind is .Dir {
-            let dotgit = std.path.join(abs.clone(), ".git")
+            let dotgit = std.path.join(abs, ".git")
             let exists = try { std.sys.Fs.exists(dotgit)? } catch { _ => false }
             if !exists { continue }
             let sub_opts = GlobalOptions {
@@ -67,10 +67,10 @@ fn sm_stage_paths(repo: WorkRepo, paths: Vec<str>) -> u8 needs { std.sys.Fs, std
                 is_pathspec_icase: false,
             }
             let sub = try { open_work_repo(sub_opts)? } catch { _ => continue }
-            let head: Option<str> = try { git_core.resolve_ref(sub.git_dir.clone(), "HEAD")? } catch { _ => Option.None }
+            let head: Option<str> = try { git_core.resolve_ref(sub.git_dir, "HEAD")? } catch { _ => Option.None }
             match head {
                 .Some(oid) => {
-                    let flags = git_core.path_length_bits(p.clone())
+                    let flags = git_core.path_length_bits(p)
                     entries.push(git_core.IndexEntry {
                         ctime_sec: 0u32, ctime_nsec: 0u32, mtime_sec: 0u32, mtime_nsec: 0u32,
                         dev: 0u32, ino: 0u32, mode: git_core.MODE_GITLINK, uid: 0u32, gid: 0u32,
@@ -81,9 +81,9 @@ fn sm_stage_paths(repo: WorkRepo, paths: Vec<str>) -> u8 needs { std.sys.Fs, std
             }
         } else {
             let data = try { std.sys.Fs.read(abs)? } catch { _ => continue }
-            let oid = try { git_core.write(repo.git_dir.clone(), "blob", data)? } catch { _ => continue }
+            let oid = try { git_core.write(repo.git_dir, "blob", data)? } catch { _ => continue }
             let mode = git_core.mode_from_stat(st)
-            let flags = git_core.path_length_bits(p.clone())
+            let flags = git_core.path_length_bits(p)
             entries.push(git_core.IndexEntry {
                 ctime_sec: 0u32, ctime_nsec: 0u32, mtime_sec: 0u32, mtime_nsec: 0u32,
                 dev: 0u32, ino: 0u32, mode: mode, uid: 0u32, gid: 0u32,
@@ -93,7 +93,7 @@ fn sm_stage_paths(repo: WorkRepo, paths: Vec<str>) -> u8 needs { std.sys.Fs, std
     }
     let sorted = git_core.sort_index_entries(entries)
     let rc: u8 = try {
-        git_core.write_index(repo.git_dir.clone(), git_core.Index { version: 2u32, entries: sorted.clone() })?
+        git_core.write_index(repo.git_dir, git_core.Index { version: 2u32, entries: sorted.clone() })?
         0u8
     } catch {
         git_core.GitError.Message(t) => {
@@ -105,9 +105,9 @@ fn sm_stage_paths(repo: WorkRepo, paths: Vec<str>) -> u8 needs { std.sys.Fs, std
 }
 
 fn sm_append_gitmodules(repo: WorkRepo, name: str, path: str, url: str) -> bool needs { std.sys.Fs } {
-    let gm = std.path.join(repo.work_tree.clone(), ".gitmodules")
-    let old = try { std.sys.Fs.read_text(gm.clone())? } catch { _ => "" }
-    for spec in git_core.read_gitmodules(repo.work_tree.clone()) {
+    let gm = std.path.join(repo.work_tree, ".gitmodules")
+    let old = try { std.sys.Fs.read_text(gm)? } catch { _ => "" }
+    for spec in git_core.read_gitmodules(repo.work_tree) {
         if spec.path == path {
             return true
         }
@@ -121,8 +121,8 @@ fn sm_append_gitmodules(repo: WorkRepo, name: str, path: str, url: str) -> bool 
 }
 
 fn sm_clone_one(opts: GlobalOptions, work_tree: str, path: str, url: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
-    let dest = std.path.join(work_tree, path.clone())
-    let dotgit = std.path.join(dest.clone(), ".git")
+    let dest = std.path.join(work_tree, path)
+    let dotgit = std.path.join(dest, ".git")
     let exists = try { std.sys.Fs.exists(dotgit)? } catch { _ => false }
     if exists {
         return 0u8
@@ -144,10 +144,10 @@ fn sm_clone_one(opts: GlobalOptions, work_tree: str, path: str, url: str) -> u8 
 
 fn sm_status(opts: GlobalOptions, filters: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
-    let specs = sm_filter(git_core.read_gitmodules(repo.work_tree.clone()), filters)
+    let specs = sm_filter(git_core.read_gitmodules(repo.work_tree), filters)
     for spec in specs {
-        let target = git_core.submodule_gitlink_oid(repo.git_dir.clone(), spec.path.clone())
-        let head = git_core.submodule_subrepo_head(repo.git_dir.clone(), repo.work_tree.clone(), spec.path.clone())
+        let target = git_core.submodule_gitlink_oid(repo.git_dir, spec.path)
+        let head = git_core.submodule_subrepo_head(repo.git_dir, repo.work_tree, spec.path)
         match target {
             .Some(oid) => {
                 match head {
@@ -166,11 +166,11 @@ fn sm_status(opts: GlobalOptions, filters: Vec<str>) -> u8 needs { std.sys.Fs, s
 
 fn sm_init(opts: GlobalOptions, filters: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
-    let common = git_core.worktree_common_dir(repo.git_dir.clone())
-    for spec in sm_filter(git_core.read_gitmodules(repo.work_tree.clone()), filters) {
+    let common = git_core.worktree_common_dir(repo.git_dir)
+    for spec in sm_filter(git_core.read_gitmodules(repo.work_tree), filters) {
         if spec.url.len() > 0u64 {
-            let _ = sm_config_set(common.clone(), "submodule.${spec.name}.url", spec.url.clone())
-            let _ = sm_config_set(common.clone(), "submodule.${spec.name}.active", "true")
+            let _ = sm_config_set(common, "submodule.${spec.name}.url", spec.url)
+            let _ = sm_config_set(common, "submodule.${spec.name}.active", "true")
             write_stdout("Submodule '${spec.name}' (${spec.url}) registered for path '${spec.path}'\n")
         }
     }
@@ -178,15 +178,15 @@ fn sm_init(opts: GlobalOptions, filters: Vec<str>) -> u8 needs { std.sys.Fs, std
 }
 
 fn sm_update(opts: GlobalOptions, filters: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
-    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
-    let common = git_core.worktree_common_dir(repo.git_dir.clone())
-    for spec in sm_filter(git_core.read_gitmodules(repo.work_tree.clone()), filters) {
-        let cfg_url = sm_config_get(common.clone(), "submodule.${spec.name}.url")
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let common = git_core.worktree_common_dir(repo.git_dir)
+    for spec in sm_filter(git_core.read_gitmodules(repo.work_tree), filters) {
+        let cfg_url = sm_config_get(common, "submodule.${spec.name}.url")
         let url = match cfg_url { .Some(v) => v, .None => spec.url.clone() }
-        let rc = sm_clone_one(opts.clone(), repo.work_tree.clone(), spec.path.clone(), url)
+        let rc = sm_clone_one(opts, repo.work_tree, spec.path, url)
         if rc != 0u8 { return rc }
-        let target = git_core.submodule_gitlink_oid(repo.git_dir.clone(), spec.path.clone())
-        let sub_path = std.path.join(repo.work_tree.clone(), spec.path.clone())
+        let target = git_core.submodule_gitlink_oid(repo.git_dir, spec.path)
+        let sub_path = std.path.join(repo.work_tree, spec.path)
         let sub_opts = GlobalOptions {
             cwd: sub_path.clone(), command: Option.None, command_args: [], config_overrides: opts.config_overrides.clone(),
             git_dir: Option.None, work_tree: Option.None, is_help_requested: false, is_version_requested: false,
@@ -195,7 +195,7 @@ fn sm_update(opts: GlobalOptions, filters: Vec<str>) -> u8 needs { std.sys.Fs, s
         let sub = try { open_work_repo(sub_opts)? } catch { err => { report_error(err); return exit_code(err) } }
         match target {
             .Some(oid) => {
-                let tree = match git_core.peel_to_tree_oid(sub.git_dir.clone(), oid.clone()) {
+                let tree = match git_core.peel_to_tree_oid(sub.git_dir, oid) {
                     .Some(t) => t,
                     .None => {
                         write_stderr("fatal: unable to find commit '${oid}' in submodule '${spec.path}'\n")
@@ -203,15 +203,15 @@ fn sm_update(opts: GlobalOptions, filters: Vec<str>) -> u8 needs { std.sys.Fs, s
                     },
                 }
                 let entries: Vec<git_core.IndexEntry> = try {
-                    git_core.checkout_apply_tree_fresh(sub.git_dir.clone(), sub.work_tree.clone(), tree.clone())?
+                    git_core.checkout_apply_tree_fresh(sub.git_dir, sub.work_tree, tree)?
                 } catch {
                     git_core.GitError.Message(t) => {
                         write_stderr("fatal: ${t}\n")
                         return 128
                     }
                 }
-                let _ = try { git_core.write_index(sub.git_dir.clone(), git_core.Index { version: 2u32, entries: entries.clone() })?; true } catch { _ => false }
-                let _ = try { std.sys.Fs.write(std.path.join(sub.git_dir.clone(), "HEAD"), std.bytes.of_str("${oid}\n"))?; true } catch { _ => false }
+                let _ = try { git_core.write_index(sub.git_dir, git_core.Index { version: 2u32, entries: entries.clone() })?; true } catch { _ => false }
+                let _ = try { std.sys.Fs.write(std.path.join(sub.git_dir, "HEAD"), std.bytes.of_str("${oid}\n"))?; true } catch { _ => false }
                 write_stdout("Submodule path '${spec.path}': checked out '${oid}'\n")
             },
             .None => (),
@@ -222,16 +222,16 @@ fn sm_update(opts: GlobalOptions, filters: Vec<str>) -> u8 needs { std.sys.Fs, s
 
 fn sm_sync(opts: GlobalOptions, filters: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
-    let common = git_core.worktree_common_dir(repo.git_dir.clone())
-    for spec in sm_filter(git_core.read_gitmodules(repo.work_tree.clone()), filters) {
-        let _ = sm_config_set(common.clone(), "submodule.${spec.name}.url", spec.url.clone())
+    let common = git_core.worktree_common_dir(repo.git_dir)
+    for spec in sm_filter(git_core.read_gitmodules(repo.work_tree), filters) {
+        let _ = sm_config_set(common, "submodule.${spec.name}.url", spec.url)
         write_stdout("Synchronizing submodule url for '${spec.path}'\n")
     }
     0u8
 }
 
 fn sm_add(opts: GlobalOptions, rest: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
-    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let positional: Vec<str> = []
     let i = 0u64
     while i < rest.len() {
@@ -245,29 +245,29 @@ fn sm_add(opts: GlobalOptions, rest: Vec<str>) -> u8 needs { std.sys.Fs, std.sys
         return 129
     }
     let url = positional[0].clone()
-    let raw_path = if positional.len() >= 2u64 { positional[1].clone() } else { std.path.file_name(url.clone()) ?? "submodule" }
+    let raw_path = if positional.len() >= 2u64 { positional[1].clone() } else { std.path.file_name(url) ?? "submodule" }
     let path = if raw_path.starts_with("./") { raw_path[2..raw_path.len()].clone() } else { raw_path.clone() }
-    let name = std.path.file_name(path.clone()) ?? path.clone()
-    let rc = sm_clone_one(opts.clone(), repo.work_tree.clone(), path.clone(), url.clone())
+    let name = std.path.file_name(path) ?? path.clone()
+    let rc = sm_clone_one(opts, repo.work_tree, path, url)
     if rc != 0u8 { return rc }
-    if !sm_append_gitmodules(repo.clone(), name.clone(), path.clone(), url.clone()) {
+    if !sm_append_gitmodules(repo, name, path, url) {
         write_stderr("fatal: could not write .gitmodules\n")
         return 128
     }
-    let common = git_core.worktree_common_dir(repo.git_dir.clone())
-    let _ = sm_config_set(common, "submodule.${name}.url", url.clone())
-    sm_stage_paths(repo.clone(), [".gitmodules", path.clone()])
+    let common = git_core.worktree_common_dir(repo.git_dir)
+    let _ = sm_config_set(common, "submodule.${name}.url", url)
+    sm_stage_paths(repo, [".gitmodules", path.clone()])
 }
 
 fn sm_deinit(opts: GlobalOptions, rest: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
-    let specs = git_core.read_gitmodules(repo.work_tree.clone())
+    let specs = git_core.read_gitmodules(repo.work_tree)
     let filters: Vec<str> = []
     for arg in rest { if !arg.starts_with("-") { filters.push(arg.clone()) } }
     for spec in sm_filter(specs, filters) {
-        let dest = std.path.join(repo.work_tree.clone(), spec.path.clone())
-        let _ = try { std.sys.Fs.remove_tree(dest.clone())?; true } catch { _ => false }
-        let _ = try { std.sys.Fs.remove(dest.clone())?; true } catch { _ => false }
+        let dest = std.path.join(repo.work_tree, spec.path)
+        let _ = try { std.sys.Fs.remove_tree(dest)?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.remove(dest)?; true } catch { _ => false }
         let _ = try { std.sys.Fs.make_dir_all(dest)?; true } catch { _ => false }
         write_stdout("Cleared directory '${spec.path}'\n")
     }
@@ -288,8 +288,8 @@ fn sm_set_url(opts: GlobalOptions, rest: Vec<str>) -> u8 needs { std.sys.Fs, std
         return 129
     }
     let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
-    let common = git_core.worktree_common_dir(repo.git_dir.clone())
-    match git_core.submodule_by_path(git_core.read_gitmodules(repo.work_tree.clone()), rest[1].clone()) {
+    let common = git_core.worktree_common_dir(repo.git_dir)
+    match git_core.submodule_by_path(git_core.read_gitmodules(repo.work_tree), rest[1].clone()) {
         .Some(spec) => {
             let _ = sm_config_set(common, "submodule.${spec.name}.url", rest[0].clone())
             0u8

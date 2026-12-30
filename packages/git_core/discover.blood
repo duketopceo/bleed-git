@@ -43,7 +43,7 @@ fn resolve_existing_dir(path: str) -> Option<str> needs { std.sys.Fs } {
 fn repo_config_bare(git_dir: str) -> Option<bool> needs { std.sys.Fs } {
     let config_path = std.path.join(git_dir, "config")
     let raw = try {
-        std.sys.Fs.read_text(config_path.clone())?
+        std.sys.Fs.read_text(config_path)?
     } catch {
         std.sys.IoError { .. } => return .None
         std.Malformed { .. } => return .None
@@ -70,14 +70,14 @@ fn ensure_linked_worktree_links(admin_dir: str) -> () needs { std.sys.Fs } {
     for name in names {
         let target = std.path.join(common, name)
         let link = std.path.join(admin_dir, name)
-        let target_exists = try { std.sys.Fs.exists(target.clone())? } catch { _ => false }
+        let target_exists = try { std.sys.Fs.exists(target)? } catch { _ => false }
         if !target_exists { continue }
-        let link_exists = try { std.sys.Fs.exists(link.clone())? } catch { _ => false }
+        let link_exists = try { std.sys.Fs.exists(link)? } catch { _ => false }
         if link_exists {
             if name == "refs" {
-                let children = try { std.sys.Fs.list(link.clone())? } catch { _ => [] }
+                let children = try { std.sys.Fs.list(link)? } catch { _ => [] }
                 if children.len() == 0u64 {
-                    let _ = try { std.sys.Fs.remove_tree(link.clone())?; true } catch { _ => false }
+                    let _ = try { std.sys.Fs.remove_tree(link)?; true } catch { _ => false }
                     let _ = try { std.sys.Fs.symlink(target, link)?; true } catch { _ => false }
                 }
             }
@@ -105,7 +105,7 @@ fn pointer_target(dir: str, dot_git_path: str) -> Option<str> needs { std.sys.Fs
     let candidate = if std.path.is_abs(raw) { raw.clone() } else { std.path.join(dir, raw) }
     match resolve_existing_dir(candidate) {
         .Some(admin) => {
-            ensure_linked_worktree_links(admin.clone())
+            ensure_linked_worktree_links(admin)
             .Some(admin.clone())
         }
         .None => .None,

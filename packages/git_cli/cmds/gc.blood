@@ -30,27 +30,27 @@ pub fn run_gc(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.
         }
         i = i + 1u64
     }
-    let git_dir = try { pack_require_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
-    let cfg = try { load_effective_config(opts.clone(), Option.None)? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
-    let auto_setting = config_lookup_int(opts.clone(), cfg.clone(), "gc.auto") ?? 6700i64
-    let pack_limit = config_lookup_int(opts.clone(), cfg.clone(), "gc.autopacklimit") ?? 50i64
+    let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let cfg = try { load_effective_config(opts, Option.None)? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
+    let auto_setting = config_lookup_int(opts, cfg, "gc.auto") ?? 6700i64
+    let pack_limit = config_lookup_int(opts, cfg, "gc.autopacklimit") ?? 50i64
     if auto {
         if auto_setting <= 0i64 { return 0u8 }
         let loose_limit = auto_setting.to_u64()
         let limit = if pack_limit <= 0i64 { 0u64 } else { pack_limit.to_u64() }
-        if !git_core.gc_should_auto(git_dir.clone(), limit, loose_limit) { return 0u8 }
+        if !git_core.gc_should_auto(git_dir, limit, loose_limit) { return 0u8 }
     }
     let now_secs = std.time.wall_ns() / 1000000000i64
     if prune_enabled {
         let expire = if expire_now { 0i64 } else { expire_secs }
-        let _ = git_core.gc_prune_loose(git_dir.clone(), expire, now_secs, false)
+        let _ = git_core.gc_prune_loose(git_dir, expire, now_secs, false)
     }
     let _ = aggressive
     try {
-        repack_apply(git_dir.clone(), true, true, true, false)?
+        repack_apply(git_dir, true, true, true, false)?
     } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     try {
-        git_core.pack_refs_all(git_dir.clone(), false, false)?
+        git_core.pack_refs_all(git_dir, false, false)?
     } catch {
         git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 }
         git_core.LockError.Busy(path) => { write_stderr("fatal: unable to create '${path}': File exists.\n"); return 128 }

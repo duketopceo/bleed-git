@@ -151,7 +151,7 @@ test "receive request parses commands capabilities and pack offset" {
     assert parsed.commands[1].new_oid == oid_b
     assert parsed.caps.len() == 3u64
     assert parsed.caps[2] == "ofs-delta"
-    assert receive_cap_requested(parsed.caps.clone(), "report-status")
+    assert receive_cap_requested(parsed.caps, "report-status")
     assert raw_offset_is_pack(parsed.pack_offset, 4u64)
 }
 

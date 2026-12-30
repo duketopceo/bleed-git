@@ -41,7 +41,7 @@ fn daemon_parse(args: Vec<str>) -> DaemonOptions fails { CliError } {
         } else if arg.starts_with("--port=") {
             let value = arg[7..arg.len()].clone()
             port = try {
-                std.num.parse_u16(value.clone())?
+                std.num.parse_u16(value)?
             } catch {
                 std.Malformed { .. } => fail .Usage("fatal: invalid port '${value}'\n")
                 std.Overflow { .. } => fail .Usage("fatal: invalid port '${value}'\n")
@@ -53,7 +53,7 @@ fn daemon_parse(args: Vec<str>) -> DaemonOptions fails { CliError } {
             }
             let value = args[i].clone()
             port = try {
-                std.num.parse_u16(value.clone())?
+                std.num.parse_u16(value)?
             } catch {
                 std.Malformed { .. } => fail .Usage("fatal: invalid port '${value}'\n")
                 std.Overflow { .. } => fail .Usage("fatal: invalid port '${value}'\n")
@@ -117,7 +117,7 @@ pub fn run_daemon(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, st
         }
     }
     let bits = try {
-        daemon_listen_bits(parsed.listen.clone())?
+        daemon_listen_bits(parsed.listen)?
     } catch {
         err => {
             report_error(err)
@@ -127,7 +127,7 @@ pub fn run_daemon(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, st
     if parsed.inetd {
         let io = pktio_stdio()
         let ok = try {
-            serve_v2_session(mut io, parsed.base_path.clone(), !parsed.verbose)?
+            serve_v2_session(mut io, parsed.base_path, !parsed.verbose)?
             true
         } catch {
             NetError.Message(text) => {
@@ -166,7 +166,7 @@ pub fn run_daemon(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Net, st
         }
         let io = pktio_connected(move client)
         let ok = try {
-            serve_v2_session(mut io, parsed.base_path.clone(), !parsed.verbose)?
+            serve_v2_session(mut io, parsed.base_path, !parsed.verbose)?
             true
         } catch {
             NetError.Message(text) => {

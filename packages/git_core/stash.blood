@@ -1,7 +1,7 @@
 namespace git_core
 
 pub fn stash_snapshot_entry(git_dir: str, work_tree: str, name: str, fallback_mode: u32) -> Option<IndexEntry> needs { std.sys.Fs } {
-    let abs = std.path.join(work_tree, name.clone())
+    let abs = std.path.join(work_tree, name)
     let st = try {
         std.sys.Fs.lstat(abs)?
     } catch {
@@ -12,7 +12,7 @@ pub fn stash_snapshot_entry(git_dir: str, work_tree: str, name: str, fallback_mo
     }
     let data = if st.kind is .Symlink {
         try {
-            let target = std.sys.Fs.read_link(std.path.join(work_tree, name.clone()))?
+            let target = std.sys.Fs.read_link(std.path.join(work_tree, name))?
             std.bytes.of_str(target)
         } catch {
             std.sys.IoError { .. } => return Option.None
@@ -41,10 +41,10 @@ pub fn stash_snapshot_entry(git_dir: str, work_tree: str, name: str, fallback_mo
 pub fn stash_write_entries(git_dir: str, work_tree: str, source: Vec<IndexEntry>) -> Vec<IndexEntry> needs { std.sys.Fs } {
     let out: Vec<IndexEntry> = []
     for entry in source.clone() {
-        if entry_stage(entry.clone()) != 0u8 {
+        if entry_stage(entry) != 0u8 {
             continue
         }
-        match stash_snapshot_entry(git_dir, work_tree, entry.name.clone(), entry.mode) {
+        match stash_snapshot_entry(git_dir, work_tree, entry.name, entry.mode) {
             .Some(snap) => out.push(snap),
             .None => (),
         }
@@ -60,7 +60,7 @@ pub fn stash_tree(git_dir: str, entries: Vec<IndexEntry>) -> Option<str> needs {
 pub fn stash_add_tree_entries(git_dir: str, work_tree: str, paths: Vec<str>) -> Vec<IndexEntry> needs { std.sys.Fs } {
     let out: Vec<IndexEntry> = []
     for path in paths.clone() {
-        match stash_snapshot_entry(git_dir, work_tree, path.clone(), 0u32) {
+        match stash_snapshot_entry(git_dir, work_tree, path, 0u32) {
             .Some(entry) => out.push(entry),
             .None => (),
         }

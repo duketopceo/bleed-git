@@ -20,7 +20,7 @@ fn tag_target_oid(data: [u8]) -> Option<str> {
 
 fn reach_object(git_dir: str, store: PackedStore, has_store: bool, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
     if has_store {
-        match packed_store_read(git_dir, store, oid.clone())? {
+        match packed_store_read(git_dir, store, oid)? {
             .Some(obj) => return obj,
             .None => (),
         }
@@ -46,7 +46,7 @@ pub fn collect_reachable_objects(git_dir: str, tips: Vec<str>) -> Vec<ReachableO
             continue
         }
         seen.insert(oid.clone())
-        let obj = reach_object(git_dir, store, has_store, oid.clone())?
+        let obj = reach_object(git_dir, store, has_store, oid)?
         result.push(ReachableObject { oid: oid.clone(), kind: obj.kind.clone() })
         if obj.kind == "commit" {
             let commit = match parse_commit(obj.data)? {

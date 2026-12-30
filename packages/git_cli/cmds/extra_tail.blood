@@ -1,22 +1,22 @@
 namespace git_cli
 
 fn tail_identity_text(git_dir: str, opts: GlobalOptions, role: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let id = resolve_identity(opts.clone(), Option.Some(git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.None, is_bare: true }), role)
+    let id = resolve_identity(opts, Option.Some(git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.None, is_bare: true }), role)
     git_core.format_signature(id)
 }
 
 fn tail_apply_ref(git_dir: str, name: str, new_oid: Option<str>, old_oid: Option<str>, message: str, opts: GlobalOptions, no_deref: bool) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let log_refs: Vec<str> = []
-    let sym_target: Option<str> = try { git_core.read_symbolic_ref(git_dir.clone(), name.clone())? } catch { git_core.GitError.Message(_) => Option.None }
+    let sym_target: Option<str> = try { git_core.read_symbolic_ref(git_dir, name)? } catch { git_core.GitError.Message(_) => Option.None }
     let target_for_log = if !no_deref {
         match sym_target { .Some(t) => t.clone(), .None => name.clone() }
     } else { name.clone() }
-    if update_ref_log_enabled(opts.clone(), git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.None, is_bare: true }, target_for_log.clone(), false) {
+    if update_ref_log_enabled(opts, git_core.Repo { git_dir: git_dir.clone(), work_tree: Option.None, is_bare: true }, target_for_log, false) {
         log_refs.push(target_for_log.clone())
     }
-    let ident = tail_identity_text(git_dir.clone(), opts.clone(), "committer")
+    let ident = tail_identity_text(git_dir, opts, "committer")
     try {
-        git_core.update_ref(git_dir.clone(), git_core.RefUpdate { name: name.clone(), new_oid: new_oid.clone(), old_oid: old_oid.clone(), no_deref: no_deref, message: message.clone(), ident: ident, log_refs: log_refs })?;
+        git_core.update_ref(git_dir, git_core.RefUpdate { name: name.clone(), new_oid: new_oid.clone(), old_oid: old_oid.clone(), no_deref: no_deref, message: message.clone(), ident: ident, log_refs: log_refs })?;
         true
     } catch {
         git_core.RefUpdateError.Locked(a, b, c) => { write_stderr("fatal: cannot lock ref '${a}': ${c}\n"); false }
@@ -31,7 +31,7 @@ pub fn run_refs(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
         return 129
     }
     let sub = args[0].clone()
-    let repo = try { open_git_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let git_dir = repo.git_dir.clone()
     if sub == "list" {
         let count = 0u64
@@ -47,7 +47,7 @@ pub fn run_refs(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
             else if !a.starts_with("-") { patterns.push(a) }
             i = i + 1u64
         }
-        let refs = try { git_core.list_refs(git_dir.clone())? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+        let refs = try { git_core.list_refs(git_dir)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
         let shown = 0u64
         for r in refs.clone() {
             let mut_selected = patterns.len() == 0u64
@@ -56,15 +56,15 @@ pub fn run_refs(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
             }
             if !mut_selected { continue }
             if count > 0u64 && shown >= count { break }
-            let kind = try { git_core.read(git_dir.clone(), r.oid.clone())?.kind } catch { git_core.GitError.Message(_) => "unknown" }
+            let kind = try { git_core.read(git_dir, r.oid)?.kind } catch { git_core.GitError.Message(_) => "unknown" }
             write_stdout("${r.oid} ${kind}\t${r.name}\n")
             shown = shown + 1u64
         }
         if include_root {
-            let h: Option<str> = try { git_core.resolve_ref(git_dir.clone(), "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+            let h: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
             match h {
                 .Some(oid) => {
-                    let kind = try { git_core.read(git_dir.clone(), oid.clone())?.kind } catch { git_core.GitError.Message(_) => "unknown" }
+                    let kind = try { git_core.read(git_dir, oid)?.kind } catch { git_core.GitError.Message(_) => "unknown" }
                     write_stdout("${oid} ${kind}\tHEAD\n")
                 }
                 .None => ()
@@ -74,7 +74,7 @@ pub fn run_refs(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     }
     if sub == "exists" {
         if args.len() < 2u64 { write_stderr("usage: git refs exists <ref>\n"); return 129 }
-        let r: Option<str> = try { git_core.resolve_ref(git_dir.clone(), args[1].clone())? } catch { git_core.GitError.Message(_) => Option.None }
+        let r: Option<str> = try { git_core.resolve_ref(git_dir, args[1].clone())? } catch { git_core.GitError.Message(_) => Option.None }
         return match r { .Some(_) => 0u8, .None => 1u8 }
     }
     if sub == "migrate" {
@@ -118,36 +118,36 @@ pub fn run_refs(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
         if rest.len() < 2u64 { write_stderr("usage: git refs ${sub} <ref> <new-value>\n"); return 129 }
         let name = rest[0].clone()
         let raw = rest[1].clone()
-        let resolved = match git_core.parse_revision(git_dir.clone(), raw.clone()) { .Some(o) => o, .None => raw.clone() }
+        let resolved = match git_core.parse_revision(git_dir, raw) { .Some(o) => o, .None => raw.clone() }
         let old: Option<str> = if sub == "create" { Option.Some("0000000000000000000000000000000000000000") } else if rest.len() > 2u64 { Option.Some(rest[2].clone()) } else { Option.None }
-        if !tail_apply_ref(git_dir.clone(), name, Option.Some(resolved), old, message, opts.clone(), no_deref) { return 1u8 }
+        if !tail_apply_ref(git_dir, name, Option.Some(resolved), old, message, opts, no_deref) { return 1u8 }
         return 0u8
     }
     if sub == "delete" {
         if rest.len() < 1u64 { write_stderr("usage: git refs delete <ref> [<old-value>]\n"); return 129 }
         let old: Option<str> = if rest.len() > 1u64 { Option.Some(rest[1].clone()) } else { Option.None }
-        if !tail_apply_ref(git_dir.clone(), rest[0].clone(), Option.None, old, message, opts.clone(), no_deref) { return 1u8 }
+        if !tail_apply_ref(git_dir, rest[0].clone(), Option.None, old, message, opts, no_deref) { return 1u8 }
         return 0u8
     }
     if sub == "rename" {
         if rest.len() < 2u64 { write_stderr("usage: git refs rename <old-ref> <new-ref>\n"); return 129 }
         let old_ref = rest[0].clone()
         let new_ref = rest[1].clone()
-        let oid: Option<str> = try { git_core.resolve_ref(git_dir.clone(), old_ref.clone())? } catch { git_core.GitError.Message(_) => Option.None }
+        let oid: Option<str> = try { git_core.resolve_ref(git_dir, old_ref)? } catch { git_core.GitError.Message(_) => Option.None }
         match oid {
             .Some(value) => {
-                if !tail_apply_ref(git_dir.clone(), new_ref.clone(), Option.Some(value), Option.Some("0000000000000000000000000000000000000000"), message.clone(), opts.clone(), no_deref) { return 1u8 }
-                if !tail_apply_ref(git_dir.clone(), old_ref, Option.None, Option.None, message, opts.clone(), no_deref) { return 1u8 }
+                if !tail_apply_ref(git_dir, new_ref, Option.Some(value), Option.Some("0000000000000000000000000000000000000000"), message, opts, no_deref) { return 1u8 }
+                if !tail_apply_ref(git_dir, old_ref, Option.None, Option.None, message, opts, no_deref) { return 1u8 }
                 return 0u8
             }
             .None => { write_stderr("fatal: ref '${old_ref}' does not exist\n"); return 128 }
         }
     }
     if sub == "verify" {
-        let refs = try { git_core.list_refs(git_dir.clone())? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+        let refs = try { git_core.list_refs(git_dir)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
         let bad = 0u64
         for r in refs.clone() {
-            let ok: Option<str> = try { git_core.resolve_ref(git_dir.clone(), r.name.clone())? } catch { git_core.GitError.Message(_) => Option.None }
+            let ok: Option<str> = try { git_core.resolve_ref(git_dir, r.name)? } catch { git_core.GitError.Message(_) => Option.None }
             match ok { .Some(_) => (), .None => { write_stderr("error: ref '${r.name}' is broken\n"); bad = bad + 1u64 } }
         }
         return if bad == 0u64 { 0u8 } else { 1u8 }
@@ -190,21 +190,19 @@ pub fn run_credential_store(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.s
         else if line.starts_with("password=") { password = line[9..line.len()].clone() }
     }
     if protocol.len() == 0u64 || host.len() == 0u64 { return 0u8 }
-    let existing = try { std.sys.Fs.read(store_path.clone())? } catch { std.sys.IoError { .. } => b"" }
+    let existing = try { std.sys.Fs.read(store_path)? } catch { std.sys.IoError { .. } => b"" }
     let content = std.text.from_utf8_slice(existing) ?? ""
     let kept: Vec<str> = []
-    let matched = false
     for line in std.text.lines(content) {
         if line.trim().len() == 0u64 { continue }
         let marker = "${protocol}://"
-        let restu = if line.starts_with(marker.clone()) { line[marker.len()..line.len()].clone() } else { line.clone() }
-        let at = std.text.find(restu.clone(), "@") ?? 0u64
+        let restu = if line.starts_with(marker) { line[marker.len()..line.len()].clone() } else { line.clone() }
+        let at = std.text.find(restu, "@") ?? 0u64
         let h = if at < restu.len() { restu[at + 1u64..restu.len()].clone() } else { restu.clone() }
         let hit = h == host && (username.len() == 0u64 || restu.starts_with("${username}:") || restu.starts_with("${username}@"))
         if hit {
-            matched = true
             if action == "get" {
-                let first = std.text.find(restu.clone(), ":") ?? 0u64
+                let first = std.text.find(restu, ":") ?? 0u64
                 let rel = std.text.find(restu[first + 1u64..restu.len()].clone(), "@") ?? restu.len()
                 let second = if first + 1u64 + rel < restu.len() { first + 1u64 + rel } else { restu.len() }
                 let u = if at > 0u64 && first < at { restu[0..first].clone() } else if at > 0u64 { restu[0..at].clone() } else { "" }
@@ -222,11 +220,11 @@ pub fn run_credential_store(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.s
         if !has_entry { kept.push(entry) }
         let out = ""
         for k in kept.clone() { out = "${out}${k}\n" }
-        let _ = try { std.sys.Fs.write(store_path.clone(), std.bytes.of_str(out))?; true } catch { _ => { write_stderr("fatal: unable to write credential file\n"); return 128 } }
+        let _ = try { std.sys.Fs.write(store_path, std.bytes.of_str(out))?; true } catch { _ => { write_stderr("fatal: unable to write credential file\n"); return 128 } }
     } else if action == "erase" {
         let out = ""
         for k in kept.clone() { out = "${out}${k}\n" }
-        let _ = try { std.sys.Fs.write(store_path.clone(), std.bytes.of_str(out))?; true } catch { _ => { write_stderr("fatal: unable to write credential file\n"); return 128 } }
+        let _ = try { std.sys.Fs.write(store_path, std.bytes.of_str(out))?; true } catch { _ => { write_stderr("fatal: unable to write credential file\n"); return 128 } }
     }
     0u8
 }
@@ -239,17 +237,16 @@ fn tail_config_save(git_dir: str, cfg: git_core.Config) -> bool needs { std.sys.
 
 pub fn run_remote(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = opts.command_args.clone()
-    let repo = try { open_git_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let git_dir = repo.git_dir.clone()
     let mut_cfg = try { git_core.load_config("${git_dir}/config")? } catch { git_core.ConfigError.Message(t) => { write_stderr("error: ${t}\n"); return 128 } }
-    let verb = false
     let verbose = false
     let push = false
     let positional: Vec<str> = []
     let i = 0u64
     while i < args.len() {
         let a = args[i].clone()
-        if a == "-v" || a == "--verbose" { verbose = true; verb = true }
+        if a == "-v" || a == "--verbose" { verbose = true }
         else if a == "--push" { push = true }
         else if a == "-h" || a == "--help" { write_stdout("usage: git remote [-v | --verbose]\n   or: git remote add [-f] [--push] <name> <url>\n"); return 0u8 }
         else if a.starts_with("-") { write_stderr("error: unknown option `${a}'\n"); return 129 }
@@ -260,7 +257,7 @@ pub fn run_remote(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     for e in mut_cfg.entries.clone() {
         if e.key.starts_with("remote.") {
             let restk = e.key[7..e.key.len()].clone()
-            let dot = std.text.find(restk.clone(), ".") ?? restk.len()
+            let dot = std.text.find(restk, ".") ?? restk.len()
             let name = restk[0..dot].clone()
             if name.len() > 0u64 && (e.key.ends_with(".url") || e.key.ends_with(".pushurl")) && !names.contains(name.clone()) { names.push(name) }
         }
@@ -269,9 +266,9 @@ pub fn run_remote(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     if positional.len() == 0u64 {
         for name in names.clone() {
             if verbose {
-                let urls = git_core.config_get_all(mut_cfg.clone(), "remote.${name}.url")
+                let urls = git_core.config_get_all(mut_cfg, "remote.${name}.url")
                 for u in urls.clone() { write_stdout("${name}\t${u} (fetch)\n") }
-                let purls = git_core.config_get_all(mut_cfg.clone(), "remote.${name}.pushurl")
+                let purls = git_core.config_get_all(mut_cfg, "remote.${name}.pushurl")
                 if purls.len() > 0u64 {
                     for u in purls.clone() { write_stdout("${name}\t${u} (push)\n") }
                 } else {
@@ -285,8 +282,8 @@ pub fn run_remote(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     if action == "get-url" {
         if positional.len() < 2u64 { write_stderr("error: missing remote name\n"); return 129 }
         let name = positional[1].clone()
-        let urls = git_core.config_get_all(mut_cfg.clone(), "remote.${name}.pushurl")
-        let base = git_core.config_get_all(mut_cfg.clone(), "remote.${name}.url")
+        let urls = git_core.config_get_all(mut_cfg, "remote.${name}.pushurl")
+        let base = git_core.config_get_all(mut_cfg, "remote.${name}.url")
         if push && urls.len() > 0u64 { write_stdout("${urls[0]}\n"); return 0u8 }
         if base.len() > 0u64 { write_stdout("${base[0]}\n"); return 0u8 }
         write_stderr("fatal: No such remote '${name}'\n")
@@ -298,7 +295,7 @@ pub fn run_remote(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         let url = positional[2].clone()
         let _ = git_core.config_set(mut mut_cfg, "remote.${name}.url", url)
         let _ = git_core.config_set(mut mut_cfg, "remote.${name}.fetch", "+refs/heads/*:refs/remotes/${name}/*")
-        if !tail_config_save(git_dir.clone(), mut_cfg) { return 128 }
+        if !tail_config_save(git_dir, mut_cfg) { return 128 }
         return 0u8
     }
     if action == "set-url" {
@@ -306,8 +303,8 @@ pub fn run_remote(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         let name = positional[1].clone()
         let url = positional[2].clone()
         let key = if push { "remote.${name}.pushurl" } else { "remote.${name}.url" }
-        let _ = git_core.config_set(mut mut_cfg, key.clone(), url)
-        if !tail_config_save(git_dir.clone(), mut_cfg) { return 128 }
+        let _ = git_core.config_set(mut mut_cfg, key, url)
+        if !tail_config_save(git_dir, mut_cfg) { return 128 }
         return 0u8
     }
     if action == "remove" || action == "rm" {
@@ -316,21 +313,21 @@ pub fn run_remote(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         let kept: Vec<git_core.ConfigEntry> = []
         for e in mut_cfg.entries.clone() { if !e.key.starts_with("remote.${name}.") { kept.push(e.clone()) } }
         mut_cfg.entries = kept
-        if !tail_config_save(git_dir.clone(), mut_cfg) { return 128 }
+        if !tail_config_save(git_dir, mut_cfg) { return 128 }
         return 0u8
     }
     if action == "rename" {
         if positional.len() < 3u64 { write_stderr("usage: git remote rename <old> <new>\n"); return 129 }
         let old = positional[1].clone()
         let newn = positional[2].clone()
-        let urls = git_core.config_get_all(mut_cfg.clone(), "remote.${old}.url")
-        let fetches = git_core.config_get_all(mut_cfg.clone(), "remote.${old}.fetch")
+        let urls = git_core.config_get_all(mut_cfg, "remote.${old}.url")
+        let fetches = git_core.config_get_all(mut_cfg, "remote.${old}.fetch")
         let kept: Vec<git_core.ConfigEntry> = []
         for e in mut_cfg.entries.clone() { if !e.key.starts_with("remote.${old}.") { kept.push(e.clone()) } }
         mut_cfg.entries = kept
         for u in urls.clone() { let _ = git_core.config_set(mut mut_cfg, "remote.${newn}.url", u) }
         for f in fetches.clone() { let _ = git_core.config_set(mut mut_cfg, "remote.${newn}.fetch", f) }
-        if !tail_config_save(git_dir.clone(), mut_cfg) { return 128 }
+        if !tail_config_save(git_dir, mut_cfg) { return 128 }
         return 0u8
     }
     write_stderr("error: unknown subcommand '${action}'\n")
@@ -345,7 +342,7 @@ fn tail_glob_match(pat: str, txt: str) -> bool {
         if rest.len() == 0u64 { return true }
         let ti = 0u64
         while ti <= txt.len() {
-            if tail_glob_match(rest.clone(), txt[ti..txt.len()].clone()) { return true }
+            if tail_glob_match(rest, txt[ti..txt.len()].clone()) { return true }
             ti = ti + 1u64
         }
         return false
@@ -355,9 +352,9 @@ fn tail_glob_match(pat: str, txt: str) -> bool {
     false
 }
 
-fn tail_replace_write(git_dir: str, original: str, replacement: str, opts: GlobalOptions, force: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+fn tail_replace_write(git_dir: str, original: str, replacement: str, opts: GlobalOptions, force: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let name = "refs/replace/${original}"
-    let existing: Option<str> = try { git_core.resolve_ref(git_dir.clone(), name.clone())? } catch { git_core.GitError.Message(_) => Option.None }
+    let existing: Option<str> = try { git_core.resolve_ref(git_dir, name)? } catch { git_core.GitError.Message(_) => Option.None }
     let expected: Option<str> = match existing {
         .Some(_) => if !force {
             write_stderr("error: replace ref '${name}' already exists\n")
@@ -366,22 +363,22 @@ fn tail_replace_write(git_dir: str, original: str, replacement: str, opts: Globa
         .None => Option.Some("0000000000000000000000000000000000000000"),
     }
     try {
-        git_core.update_ref(git_dir.clone(), git_core.RefUpdate { name: name.clone(), new_oid: Option.Some(replacement.clone()), old_oid: expected, no_deref: false, message: "".clone(), ident: "".clone(), log_refs: [] })?;
+        git_core.update_ref(git_dir, git_core.RefUpdate { name: name.clone(), new_oid: Option.Some(replacement.clone()), old_oid: expected, no_deref: false, message: "", ident: "", log_refs: [] })?;
     } catch { git_core.RefUpdateError.Locked(a, b, c) => { write_stderr("fatal: cannot lock ref '${a}': ${c}\n"); return 128 }
             git_core.RefUpdateError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
     0u8
 }
 
-pub fn run_replace(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+pub fn run_replace(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = opts.command_args.clone()
-    let repo = try { open_git_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let git_dir = repo.git_dir.clone()
     let delete = false
     let list_only = false
     let force = false
     let graft = false
     let convert_graft = false
-    let format = "".clone()
+    let format = ""
     let positional: Vec<str> = []
     let i = 0u64
     while i < args.len() {
@@ -406,7 +403,7 @@ pub fn run_replace(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     }
     if convert_graft {
         let graft_path = "${git_dir}/info/grafts"
-        let raw = match try { std.sys.Fs.read(graft_path.clone())? } catch { _ => { return 0u8 } } { b => b }
+        let raw = match try { std.sys.Fs.read(graft_path)? } catch { _ => { return 0u8 } } { b => b }
         let text = try { std.text.from_utf8_slice(raw)? } catch { _ => { write_stderr("error: cannot read grafts file\n"); return 255 } }
         for line in std.text.lines(text) {
             let trimmed = line.trim()
@@ -416,21 +413,21 @@ pub fn run_replace(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                 if tok.len() > 0u64 { parts.push(tok.trim().clone()) }
             }
             if parts.len() == 0u64 { continue }
-            let original = git_core.parse_revision(git_dir.clone(), parts[0].clone()) ?? ""
+            let original = git_core.parse_revision(git_dir, parts[0].clone()) ?? ""
             if original.len() == 0u64 { write_stderr("error: bad graft line '${trimmed}'\n"); return 255 }
             let parents: Vec<str> = []
             let pi = 1u64
             while pi < parts.len() {
-                let po = git_core.parse_revision(git_dir.clone(), parts[pi].clone()) ?? ""
+                let po = git_core.parse_revision(git_dir, parts[pi].clone()) ?? ""
                 if po.len() == 0u64 { write_stderr("error: bad graft parent '${parts[pi]}'\n"); return 255 }
                 parents.push(po)
                 pi = pi + 1u64
             }
-            let base: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(git_dir.clone(), original.clone())?) } catch { _ => Option.None }
+            let base: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(git_dir, original)?) } catch { _ => Option.None }
             match base {
                 .Some(c) => {
-                    let n = try { git_core.write_commit(git_dir.clone(), git_core.Commit { tree: c.tree, parents: parents, author: c.author, committer: c.committer, message: c.message })? } catch { git_core.GitError.Message(t) => { write_stderr("error: ${t}\n"); return 255 } }
-                    let rc = tail_replace_write(git_dir.clone(), original.clone(), n, opts.clone(), force)
+                    let n = try { git_core.write_commit(git_dir, git_core.Commit { tree: c.tree, parents: parents, author: c.author, committer: c.committer, message: c.message })? } catch { git_core.GitError.Message(t) => { write_stderr("error: ${t}\n"); return 255 } }
+                    let rc = tail_replace_write(git_dir, original, n, opts, force)
                     if rc != 0u8 { return rc }
                 },
                 .None => { write_stderr("error: cannot read commit '${parts[0]}'\n"); return 255 },
@@ -445,34 +442,34 @@ pub fn run_replace(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
             return 129
         }
         let raw_commit = positional[0].clone()
-        let original = git_core.parse_revision(git_dir.clone(), raw_commit.clone()) ?? ""
-        let base_oid = match git_core.peel_to_commit(git_dir.clone(), original.clone()) { .Some(v) => v, .None => { write_stderr("error: object '${raw_commit}' is not a commit\n"); return 255 } }
-        let base: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(git_dir.clone(), base_oid.clone())?) } catch { _ => Option.None }
+        let original = git_core.parse_revision(git_dir, raw_commit) ?? ""
+        let base_oid = match git_core.peel_to_commit(git_dir, original) { .Some(v) => v, .None => { write_stderr("error: object '${raw_commit}' is not a commit\n"); return 255 } }
+        let base: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(git_dir, base_oid)?) } catch { _ => Option.None }
         let c = match base { .Some(v) => v, .None => { write_stderr("error: cannot read commit '${raw_commit}'\n"); return 255 } }
         let parents: Vec<str> = []
         let pi = 1u64
         while pi < positional.len() {
-            let pv = git_core.parse_revision(git_dir.clone(), positional[pi].clone()) ?? ""
-            match git_core.peel_to_commit(git_dir.clone(), pv.clone()) {
+            let pv = git_core.parse_revision(git_dir, positional[pi].clone()) ?? ""
+            match git_core.peel_to_commit(git_dir, pv) {
                 .Some(po) => parents.push(po),
                 .None => { write_stderr("error: object '${positional[pi]}' is not a commit\n"); return 255 },
             }
             pi = pi + 1u64
         }
-        let new_oid = try { git_core.write_commit(git_dir.clone(), git_core.Commit { tree: c.tree, parents: parents, author: c.author, committer: c.committer, message: c.message })? } catch { git_core.GitError.Message(t) => { write_stderr("error: ${t}\n"); return 255 } }
+        let new_oid = try { git_core.write_commit(git_dir, git_core.Commit { tree: c.tree, parents: parents, author: c.author, committer: c.committer, message: c.message })? } catch { git_core.GitError.Message(t) => { write_stderr("error: ${t}\n"); return 255 } }
         if new_oid == base_oid {
             write_stderr("error: new commit is the same as the old one: '${base_oid}'\n")
             return 255
         }
-        return tail_replace_write(git_dir.clone(), original, new_oid, opts.clone(), force)
+        return tail_replace_write(git_dir, original, new_oid, opts, force)
     }
     if delete {
         if positional.len() == 0u64 { write_stderr("fatal: replace -d requires an object\n"); return 128 }
         for raw in positional.clone() {
-            let oid = git_core.parse_revision(git_dir.clone(), raw.clone()) ?? raw.clone()
+            let oid = git_core.parse_revision(git_dir, raw) ?? raw.clone()
             let name = "refs/replace/${oid}"
             try {
-                git_core.update_ref(git_dir.clone(), git_core.RefUpdate { name: name.clone(), new_oid: Option.None, old_oid: Option.None, no_deref: false, message: "".clone(), ident: "".clone(), log_refs: [] })?;
+                git_core.update_ref(git_dir, git_core.RefUpdate { name: name.clone(), new_oid: Option.None, old_oid: Option.None, no_deref: false, message: "", ident: "", log_refs: [] })?;
             } catch { git_core.RefUpdateError.Locked(a, b, c) => { write_stderr("fatal: cannot lock ref '${a}': ${c}\n"); return 128 }
             git_core.RefUpdateError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
             write_stdout("Deleted replace ref '${oid}'\n")
@@ -480,20 +477,20 @@ pub fn run_replace(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         return 0u8
     }
     if list_only || (positional.len() == 0u64 && !delete) {
-        let refs = try { git_core.list_refs(git_dir.clone())? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
+        let refs = try { git_core.list_refs(git_dir)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } }
         for r in refs.clone() {
             if !r.name.starts_with("refs/replace/") { continue }
             let old_oid = r.name[13..r.name.len()].clone()
             let matched = positional.len() == 0u64
             for pattern in positional.clone() {
-                if tail_glob_match(pattern.clone(), old_oid.clone()) { matched = true }
+                if tail_glob_match(pattern, old_oid) { matched = true }
             }
             if !matched { continue }
             if format == "medium" {
                 write_stdout("${old_oid} -> ${r.oid}\n")
             } else if format == "long" {
-                let k1 = try { git_core.read(git_dir.clone(), old_oid.clone())?.kind } catch { git_core.GitError.Message(_) => "unknown" }
-                let k2 = try { git_core.read(git_dir.clone(), r.oid.clone())?.kind } catch { git_core.GitError.Message(_) => "unknown" }
+                let k1 = try { git_core.read(git_dir, old_oid)?.kind } catch { git_core.GitError.Message(_) => "unknown" }
+                let k2 = try { git_core.read(git_dir, r.oid)?.kind } catch { git_core.GitError.Message(_) => "unknown" }
                 write_stdout("${old_oid} (${k1}) -> ${r.oid} (${k2})\n")
             } else {
                 write_stdout("${old_oid}\n")
@@ -502,7 +499,7 @@ pub fn run_replace(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         return 0u8
     }
     if positional.len() < 2u64 { write_stderr("usage: git replace <object> <replacement>\n"); return 129 }
-    let original = git_core.parse_revision(git_dir.clone(), positional[0].clone()) ?? positional[0].clone()
-    let replacement = git_core.parse_revision(git_dir.clone(), positional[1].clone()) ?? positional[1].clone()
-    tail_replace_write(git_dir.clone(), original, replacement, opts.clone(), force)
+    let original = git_core.parse_revision(git_dir, positional[0].clone()) ?? positional[0].clone()
+    let replacement = git_core.parse_revision(git_dir, positional[1].clone()) ?? positional[1].clone()
+    tail_replace_write(git_dir, original, replacement, opts, force)
 }

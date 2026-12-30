@@ -198,11 +198,11 @@ pub fn packed_store_open(git_dir: str) -> PackedStore needs { std.sys.Fs } fails
     let packs: Vec<LoadedPack> = []
     let idx_paths = pack_idx_paths(git_dir)
     for idx_path in idx_paths.clone() {
-        let raw = try { std.sys.Fs.read(idx_path.clone())? } catch { std.sys.IoError { .. } => fail .Message("could not read pack index '${idx_path}'") }
+        let raw = try { std.sys.Fs.read(idx_path)? } catch { std.sys.IoError { .. } => fail .Message("could not read pack index '${idx_path}'") }
         let index = pack_parse_index(raw)?
-        let pack_path = pack_path_for_idx(idx_path.clone())
+        let pack_path = pack_path_for_idx(idx_path)
         let fd = try {
-            std.sys.Fs.open_os(std.path.OsPath.from_str(pack_path.clone()), .Read)?
+            std.sys.Fs.open_os(std.path.OsPath.from_str(pack_path), .Read)?
         } catch {
             std.sys.IoError { .. } => fail .Message("could not read packfile '${pack_path}'")
         }
@@ -251,7 +251,7 @@ fn store_find_pack(store: PackedStore, oid: str) -> Option<(u64, PackIndexEntry)
     let pi = 0u64
     while pi < store.packs.len() {
         let pack = store.packs[pi]
-        match pack_index_find(pack.index, oid.clone()) {
+        match pack_index_find(pack.index, oid) {
             .Some(entry) => return .Some((pi, entry)),
             .None => (),
         }
@@ -272,7 +272,7 @@ fn store_decode_entry(git_dir: str, store: PackedStore, pack_i: u64, fd: std.os.
     }
     if entry.kind_code == PACK_TYPE_REF_DELTA {
         let base_oid = entry.base_oid.clone()
-        match store_find_pack(store, base_oid.clone()) {
+        match store_find_pack(store, base_oid) {
             .Some(found) => {
                 if found.0 == pack_i {
                     let base = store_read_offset(git_dir, store, pack_i, fd, found.1.offset, found.1.crc, false, depth + 1u64)?
@@ -289,7 +289,7 @@ fn store_decode_entry(git_dir: str, store: PackedStore, pack_i: u64, fd: std.os.
                 }
             }
             .None => {
-                let base = read_depth(git_dir, base_oid.clone(), depth + 1u64)?
+                let base = read_depth(git_dir, base_oid, depth + 1u64)?
                 let data = apply_delta(base.data, entry.payload)?
                 return GitObject { kind: base.kind, data: data }
             }
@@ -330,7 +330,7 @@ fn store_read_offset_fast(git_dir: str, store: PackedStore, pack_i: u64, fd: std
     }
     if entry.kind_code == PACK_TYPE_REF_DELTA {
         let base_oid = entry.base_oid.clone()
-        match store_find_pack(store, base_oid.clone()) {
+        match store_find_pack(store, base_oid) {
             .Some(found) => {
                 if found.0 == pack_i {
                     let base = store_read_offset_fast(git_dir, store, pack_i, fd, found.1.offset, depth + 1u64)?
@@ -347,7 +347,7 @@ fn store_read_offset_fast(git_dir: str, store: PackedStore, pack_i: u64, fd: std
                 }
             }
             .None => {
-                let base = read_depth(git_dir, base_oid.clone(), depth + 1u64)?
+                let base = read_depth(git_dir, base_oid, depth + 1u64)?
                 let data = apply_delta(base.data, entry.payload)?
                 return GitObject { kind: base.kind, data: data }
             }
@@ -368,7 +368,7 @@ pub fn packed_store_read_fast_fd(git_dir: str, store: PackedStore, pack_i: u64, 
 }
 
 pub fn packed_store_read_depth(git_dir: str, store: PackedStore, oid: str, depth: u64) -> Option<GitObject> needs { std.sys.Fs } fails { GitError } {
-    let found = match store_find_pack(store, oid.clone()) {
+    let found = match store_find_pack(store, oid) {
         .Some(v) => v,
         .None => return .None,
     }
@@ -376,7 +376,7 @@ pub fn packed_store_read_depth(git_dir: str, store: PackedStore, oid: str, depth
     let entry = found.1
     let pack = store.packs[pack_i]
     let fd = try {
-        std.sys.Fs.open_os(std.path.OsPath.from_str(pack.pack_path.clone()), .Read)?
+        std.sys.Fs.open_os(std.path.OsPath.from_str(pack.pack_path), .Read)?
     } catch {
         std.sys.IoError { .. } => fail .Message("could not read packfile '${pack.pack_path}'")
     }

@@ -10,14 +10,13 @@ fn pull_nested(opts: GlobalOptions, command: str, args: Vec<str>) -> GlobalOptio
         work_tree: opts.work_tree.clone(),
         is_help_requested: false,
         is_version_requested: false,
-        pathspec_mode: opts.pathspec_mode.clone(),
+        pathspec_mode: opts.pathspec_mode,
         is_pathspec_icase: opts.is_pathspec_icase,
     }
 }
 
 pub fn run_pull(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
     let fetch_args: Vec<str> = []
-    let merge_args: Vec<str> = []
     let rebase = false
     let ff_only = false
     let no_ff = false
@@ -34,7 +33,7 @@ pub fn run_pull(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
         } else if arg == "--ff" { () 
         } else if arg == "--squash" { squash = true
         } else if arg == "--no-commit" { no_commit = true
-        } else if arg == "-q" || arg == "--quiet" { fetch_args.push("-q".clone()) }
+        } else if arg == "-q" || arg == "--quiet" { fetch_args.push("-q") }
         else if arg == "-v" || arg == "--verbose" || arg == "--no-stat" || arg == "--stat" || arg == "--progress" || arg == "--no-progress" || arg == "--no-edit" || arg == "--allow-unrelated-histories" || arg == "--autostash" || arg == "--no-autostash" { () }
         else if arg == "-h" || arg == "--help" {
             write_stdout("usage: git pull [<options>] [<repository> [<refspec>...]]\n")
@@ -46,20 +45,20 @@ pub fn run_pull(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
         i = i + 1u64
     }
     for arg in positional.clone() { fetch_args.push(arg.clone()) }
-    let rc = run_fetch(pull_nested(opts.clone(), "fetch", fetch_args))
+    let rc = run_fetch(pull_nested(opts, "fetch", fetch_args))
     if rc != 0u8 { return rc }
-    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
-    let target_oid = match git_core.resolve_revision(repo.git_dir.clone(), "FETCH_HEAD") { .Some(v) => v, .None => "" }
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let target_oid = match git_core.resolve_revision(repo.git_dir, "FETCH_HEAD") { .Some(v) => v, .None => "" }
     if rebase {
         let args: Vec<str> = []
         if target_oid.len() > 0u64 { args.push(target_oid.clone()) }
         return run_rebase(pull_nested(opts, "rebase", args))
     }
     let margs: Vec<str> = []
-    if ff_only { margs.push("--ff-only".clone()) }
-    if no_ff { margs.push("--no-ff".clone()) }
-    if squash { margs.push("--squash".clone()) }
-    if no_commit { margs.push("--no-commit".clone()) }
+    if ff_only { margs.push("--ff-only") }
+    if no_ff { margs.push("--no-ff") }
+    if squash { margs.push("--squash") }
+    if no_commit { margs.push("--no-commit") }
     if target_oid.len() > 0u64 { margs.push(target_oid.clone()) }
     run_merge(pull_nested(opts, "merge", margs))
 }

@@ -5,11 +5,11 @@ fn mail_pad4(n: u64) -> str {
 }
 
 fn mail_write_file(path: str, text: str) -> () needs { std.sys.Fs, std.sys.Stdio } {
-    let parent = std.path.parent(path.clone()) ?? ""
+    let parent = std.path.parent(path) ?? ""
     if parent.len() > 0u64 {
-        let _ = try { std.sys.Fs.make_dir_all(parent.clone())?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { _ => false }
     }
-    let _ = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(text.clone()))?; true } catch { _ => { write_stderr("error: cannot write ${path}\n"); false } }
+    let _ = try { std.sys.Fs.write(path, std.bytes.of_str(text))?; true } catch { _ => { write_stderr("error: cannot write ${path}\n"); false } }
 }
 
 pub fn run_mailsplit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
@@ -35,10 +35,10 @@ pub fn run_mailsplit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdi
     let raw = if input.len() == 0u64 || input == "-" {
         try { read_stdin_bytes()? } catch { _ => return 1 }
     } else {
-        try { std.sys.Fs.read(input.clone())? } catch { _ => return 1 }
+        try { std.sys.Fs.read(input)? } catch { _ => return 1 }
     }
     let text = std.text.from_utf8_slice(raw) ?? ""
-    let lines = std.text.split(text.clone(), "\n")
+    let lines = std.text.split(text, "\n")
     let messages: Vec<str> = []
     let current = ""
     let started = false
@@ -59,8 +59,8 @@ pub fn run_mailsplit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdi
     if out_dir.len() == 0u64 { out_dir = "." }
     let idx = 1u64
     for msg in messages.clone() {
-        let path = std.path.join(out_dir.clone(), mail_pad4(idx))
-        mail_write_file(path, msg.clone())
+        let path = std.path.join(out_dir, mail_pad4(idx))
+        mail_write_file(path, msg)
         idx = idx + 1u64
     }
     let count = if messages.len() > 0u64 { messages.len() } else { 0u64 }
@@ -69,14 +69,14 @@ pub fn run_mailsplit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdi
 }
 
 fn mail_header_value(lines: Vec<str>, name: str) -> str {
-    let lower_name = "${std.text.lower(name.clone())}:"
+    let lower_name = "${std.text.lower(name)}:"
     let out = ""
     let i = 0u64
     while i < lines.len() {
         let line = lines[i].clone()
         if line.len() == 0u64 { break }
-        let lower_line = std.text.lower(line.clone())
-        if lower_line.starts_with(lower_name.clone()) {
+        let lower_line = std.text.lower(line)
+        if lower_line.starts_with(lower_name) {
             out = line[name.len() + 1u64..line.len()].clone().trim()
             i = i + 1u64
             while i < lines.len() {
@@ -104,16 +104,16 @@ pub fn run_mailinfo(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio
     }
     let raw = try { read_stdin_bytes()? } catch { _ => return 1 }
     let text = std.text.from_utf8_slice(raw) ?? ""
-    let lines = std.text.split(text.clone(), "\n")
+    let lines = std.text.split(text, "\n")
     let line_limit = if text.ends_with("\n") && lines.len() > 0u64 { lines.len() - 1u64 } else { lines.len() }
     let header_end = 0u64
     while header_end < line_limit && lines[header_end].len() > 0u64 { header_end = header_end + 1u64 }
     let header: Vec<str> = []
     let hi = 0u64
     while hi < header_end { header.push(lines[hi].clone()); hi = hi + 1u64 }
-    let from = mail_header_value(header.clone(), "From")
-    let subject = mail_header_value(header.clone(), "Subject")
-    let date = mail_header_value(header.clone(), "Date")
+    let from = mail_header_value(header, "From")
+    let subject = mail_header_value(header, "Subject")
+    let date = mail_header_value(header, "Date")
     if subject.starts_with("[PATCH") {
         let rb = match std.text.find_sub_in(subject.clone(), 0u64, subject.len(), "] ") { .Some(p) => p + 2u64, .None => 0u64 }
         if rb > 0u64 { subject = subject[rb..subject.len()].clone() }

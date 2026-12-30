@@ -60,7 +60,7 @@ pub fn parse_git_url(raw: str) -> GitUrl fails { UrlError } {
                 fail .Message("git:// URL has an empty port")
             }
             port = try {
-                std.num.parse_u16(port_raw.clone())?
+                std.num.parse_u16(port_raw)?
             } catch {
                 std.Malformed { .. } => fail .Message("invalid port '${port_raw}' in git:// URL")
                 std.Overflow { .. } => fail .Message("invalid port '${port_raw}' in git:// URL")
@@ -77,7 +77,7 @@ pub fn parse_git_url(raw: str) -> GitUrl fails { UrlError } {
             fail .Message("git:// URL contains a NUL byte")
         }
     }
-    let bits = match url_host_bits(host.clone())? {
+    let bits = match url_host_bits(host)? {
         .Some(value) => value,
         .None => 0u32,
     }

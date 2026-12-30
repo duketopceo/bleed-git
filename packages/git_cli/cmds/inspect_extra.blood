@@ -79,13 +79,13 @@ fn mm_default_text(repo: WorkRepo, explicit: str) -> str needs { std.sys.Fs } {
         return try { std.sys.Fs.read_text(explicit)? } catch { _ => "" }
     }
     let path = std.path.join(repo.work_tree, ".mailmap")
-    let exists = try { std.sys.Fs.exists(path.clone())? } catch { _ => false }
+    let exists = try { std.sys.Fs.exists(path)? } catch { _ => false }
     if !exists { return "" }
     try { std.sys.Fs.read_text(path)? } catch { _ => "" }
 }
 
 pub fn run_check_mailmap(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
-    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let mailmap_file = ""
     let mailmap_blob = ""
     let use_stdin = false
@@ -106,10 +106,10 @@ pub fn run_check_mailmap(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.
             i = i + 1u64
         } else { contacts.push(arg.clone()); i = i + 1u64 }
     }
-    let map_text = mm_default_text(repo.clone(), mailmap_file)
+    let map_text = mm_default_text(repo, mailmap_file)
     if mailmap_blob.len() > 0u64 {
-        let oid = match git_core.parse_revision(repo.git_dir.clone(), mailmap_blob.clone()) { .Some(v) => v, .None => mailmap_blob.clone() }
-        let obj = try { git_core.read(repo.git_dir.clone(), oid)? } catch { git_core.GitError.Message(_) => { write_stderr("fatal: unable to read mailmap blob\n"); return 128 } }
+        let oid = match git_core.parse_revision(repo.git_dir, mailmap_blob) { .Some(v) => v, .None => mailmap_blob.clone() }
+        let obj = try { git_core.read(repo.git_dir, oid)? } catch { git_core.GitError.Message(_) => { write_stderr("fatal: unable to read mailmap blob\n"); return 128 } }
         map_text = std.text.from_utf8_slice(obj.data) ?? ""
     }
     let entries = mm_load(map_text)
@@ -124,7 +124,7 @@ pub fn run_check_mailmap(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.
     } else { for c in contacts.clone() { inputs.push(c.clone()) } }
     for item in inputs {
         let c = mm_trim_contact(item)
-        let mapped = mm_apply(entries.clone(), c.clone())
+        let mapped = mm_apply(entries, c)
         if mapped.email.len() == 0u64 { write_stdout("${mapped.name}\n") }
         else if mapped.name.len() == 0u64 { write_stdout("<${mapped.email}>\n") }
         else { write_stdout("${mapped.name} <${mapped.email}>\n") }
@@ -168,12 +168,12 @@ fn attr_rule_matches(pattern: str, path: str) -> bool {
         return path.contains("/${prefix}") || path.starts_with(prefix)
     }
     let pat = if pattern.starts_with("/") { pattern[1..pattern.len()].clone() } else { pattern.clone() }
-    let has_slash = mm_find(pat.clone(), "/").is_some()
+    let has_slash = mm_find(pat, "/").is_some()
     if !has_slash { return attr_glob_match(pat, attr_basename(path)) }
     if pat.starts_with("**/") {
         let rest = pat[3..pat.len()].clone()
         let base = attr_basename(path)
-        if attr_glob_match(rest.clone(), base) { return true }
+        if attr_glob_match(rest, base) { return true }
     }
     attr_glob_match(pat, path)
 }
@@ -194,7 +194,7 @@ fn attr_parse_file(text: str, mut rules: Vec<AttrRule>) -> Vec<AttrRule> {
             } else if tok.starts_with("-") {
                 rules.push(AttrRule { pattern: pattern.clone(), name: tok[1..tok.len()].clone(), value: "unset" })
             } else {
-                let eq = mm_find(tok.clone(), "=")
+                let eq = mm_find(tok, "=")
                 match eq {
                     .Some(pos) => rules.push(AttrRule { pattern: pattern.clone(), name: tok[0..pos].clone(), value: tok[pos + 1u64..tok.len()].clone() }),
                     .None => rules.push(AttrRule { pattern: pattern.clone(), name: tok.clone(), value: "set" }),
@@ -219,7 +219,7 @@ fn attr_load(repo: WorkRepo, path: str) -> Vec<AttrRule> needs { std.sys.Fs } {
     let i = 0u64
     while i + 1u64 < parts.len() {
         acc = if acc.len() == 0u64 { parts[i].clone() } else { "${acc}/${parts[i]}" }
-        let nested = std.path.join(repo.work_tree, std.path.join(acc.clone(), ".gitattributes"))
+        let nested = std.path.join(repo.work_tree, std.path.join(acc, ".gitattributes"))
         let nt = try { std.sys.Fs.read_text(nested)? } catch { _ => "" }
         rules = attr_parse_file(nt, mut rules)
         i = i + 1u64
@@ -228,7 +228,7 @@ fn attr_load(repo: WorkRepo, path: str) -> Vec<AttrRule> needs { std.sys.Fs } {
 }
 
 pub fn run_check_attr(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
-    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let all = false
     let cached = false
     let stdin_paths = false
@@ -289,21 +289,21 @@ pub fn run_check_attr(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Std
         for line in text.split("\n") { if line.len() > 0u64 { paths.push(line.clone()) } }
     }
     if cached && paths.len() == 0u64 {
-        let idx = try { git_core.read_index(repo.git_dir.clone())? } catch { _ => { write_stderr("fatal: unable to read index\n"); return 128 } }
+        let idx = try { git_core.read_index(repo.git_dir)? } catch { _ => { write_stderr("fatal: unable to read index\n"); return 128 } }
         for e in idx.entries { paths.push(e.name.clone()) }
     }
     for raw_path in paths {
-        let path = normalize_spec(raw_path.clone())
-        let rules = attr_load(repo.clone(), path.clone())
+        let path = normalize_spec(raw_path)
+        let rules = attr_load(repo, path)
         let output_attrs: Vec<str> = []
         if all {
             let names: Vec<str> = []
-            for r in rules.clone() { if !list_contains_str(names.clone(), r.name.clone()) { names.push(r.name.clone()) } }
+            for r in rules.clone() { if !list_contains_str(names, r.name) { names.push(r.name.clone()) } }
             for nm in names { output_attrs.push(nm.clone()) }
         } else { for a in attrs.clone() { output_attrs.push(a.clone()) } }
         for nm in output_attrs {
             let value = "unspecified"
-            for r in rules.clone() { if r.name == nm && attr_rule_matches(r.pattern.clone(), path.clone()) { value = r.value.clone() } }
+            for ri in 0..rules.len() { if rules[ri].name == nm && attr_rule_matches(rules[ri].pattern, path) { value = rules[ri].value.clone() } }
             if all && value == "unspecified" { continue }
             write_stdout("${path}: ${nm}: ${value}\n")
         }
@@ -320,7 +320,7 @@ fn fail_attr_usage(arg: str) -> () needs { std.sys.Stdio } {
     write_stderr("error: unknown option `${arg}'\n")
 }
 
-pub fn run_get_tar_commit_id(opts: GlobalOptions) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+pub fn run_get_tar_commit_id(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
     let raw = try { read_stdin_bytes()? } catch { _ => [] }
     if raw.len() < 512u64 { write_stderr("fatal: git get-tar-commit-id: EOF before reading tar header: No such file or directory\n"); return 128 }
     let off = 0u64
@@ -337,7 +337,7 @@ pub fn run_get_tar_commit_id(opts: GlobalOptions) -> u8 needs { std.sys.Stdio, s
         if (tf == 103u8 || tf == 120u8 || tf == 76u8) && data_off + size <= raw.len() {
             let payload = std.text.from_utf8_slice(raw[data_off..data_off + size]) ?? ""
             let marker = "comment="
-            let idx = mm_find(payload.clone(), marker)
+            let idx = mm_find(payload, marker)
             match idx {
                 .Some(pos) => {
                     let start = pos + 8u64
@@ -368,7 +368,7 @@ fn tar_octal(raw: Vec<u8>, start: u64, len: u64) -> u64 {
     v
 }
 
-pub fn run_column(opts: GlobalOptions) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+pub fn run_column(opts: GlobalOptions) -> u8 needs { std.sys.Stdio } {
     let mode = "column"
     let width = 80u64
     let padding = 1u64
@@ -456,7 +456,7 @@ pub fn run_shortlog(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio
         else if arg == "--numbered" { numbered = true }
         else if arg == "--email" { show_email = true }
         else if arg == "--no-merges" { no_merges = true }
-        else if arg == "--all" { revisions.push("--all".clone()) }
+        else if arg == "--all" { revisions.push("--all") }
         else if arg.starts_with("-") && !arg.starts_with("--") {
             let j = 1u64
             while j < arg.len() {
@@ -467,38 +467,38 @@ pub fn run_shortlog(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio
         } else { revisions.push(arg.clone()) }
         i = i + 1u64
     }
-    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let tips: Vec<str> = []
     for rev in revisions.clone() {
         if rev == "--all" {
-            let refs = try { git_core.list_refs(repo.git_dir.clone())? } catch { git_core.GitError.Message(_) => [] }
+            let refs = try { git_core.list_refs(repo.git_dir)? } catch { git_core.GitError.Message(_) => [] }
             for e in refs { tips.push(e.oid.clone()) }
         } else {
-            match git_core.parse_revision(repo.git_dir.clone(), rev.clone()) {
+            match git_core.parse_revision(repo.git_dir, rev) {
                 .Some(oid) => tips.push(oid.clone()),
                 .None => { write_stderr("fatal: ambiguous argument '${rev}': unknown revision\n"); return 128 }
             }
         }
     }
-    if tips.len() == 0u64 { tips.push("HEAD".clone()) }
-    let nodes = try { git_core.walk_tips(repo.git_dir.clone(), tips, [])? } catch { _ => { write_stderr("fatal: cannot walk revisions\n"); return 128 } }
-    let entries = mm_load(mm_default_text(repo.clone(), ""))
+    if tips.len() == 0u64 { tips.push("HEAD") }
+    let nodes = try { git_core.walk_tips(repo.git_dir, tips, [])? } catch { _ => { write_stderr("fatal: cannot walk revisions\n"); return 128 } }
+    let entries = mm_load(mm_default_text(repo, ""))
     let groups: Vec<ShortGroup> = []
     for node in nodes {
         if no_merges && node.commit.parents.len() > 1u64 { continue }
         let sig = node.commit.author.clone()
-        let mapped = mm_apply(entries.clone(), MailContact { name: sig.name.clone(), email: sig.email.clone() })
+        let mapped = mm_apply(entries, MailContact { name: sig.name.clone(), email: sig.email.clone() })
         let key_name = mapped.name.clone()
         let key_email = mapped.email.clone()
         let found_idx = -1i64
         let gi = 0u64
         while gi < groups.len() { if groups[gi].name == key_name && groups[gi].email == key_email { found_idx = gi.to_i64(); break }; gi = gi + 1u64 }
         if found_idx < 0i64 {
-            groups.push(ShortGroup { name: key_name, email: key_email, count: 1u64, subjects: [git_core.commit_subject(node.commit.message.clone())] })
+            groups.push(ShortGroup { name: key_name, email: key_email, count: 1u64, subjects: [git_core.commit_subject(node.commit.message)] })
         } else {
             let idx = found_idx.to_u64()
             groups[idx].count = groups[idx].count + 1u64
-            groups[idx].subjects.push(git_core.commit_subject(node.commit.message.clone()))
+            groups[idx].subjects.push(git_core.commit_subject(node.commit.message))
         }
     }
     let i2 = 1u64
@@ -537,11 +537,11 @@ fn describe_cands(git_dir: str, include_lightweight: bool, include_all: bool) ->
         let is_tag = e.name.starts_with("refs/tags/")
         let is_allowed = is_tag || (include_all && (e.name.starts_with("refs/heads/") || e.name.starts_with("refs/remotes/")))
         if !is_allowed { continue }
-        let kind_oid: Option<(str, str)> = try { Option.Some(git_core.peel_object(git_dir, e.oid.clone())?) } catch { _ => Option.None }
+        let kind_oid: Option<(str, str)> = try { Option.Some(git_core.peel_object(git_dir, e.oid)?) } catch { _ => Option.None }
         let peeled = match kind_oid { .Some(p) => p, .None => continue }
         if peeled.0 != "commit" { continue }
         let annotated = false
-        let k: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, e.oid.clone())?) } catch { _ => Option.None }
+        let k: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, e.oid)?) } catch { _ => Option.None }
         match k { .Some(obj) => { if obj.kind == "tag" { annotated = true } }, .None => () }
         if is_tag && !annotated && !include_lightweight && !include_all { continue }
         let short = if include_all && e.name.starts_with("refs/") { e.name[5..e.name.len()].clone() } else if e.name.starts_with("refs/tags/") { e.name[10..e.name.len()].clone() } else if e.name.starts_with("refs/heads/") { e.name[11..e.name.len()].clone() } else if e.name.starts_with("refs/") { e.name[5..e.name.len()].clone() } else { e.name.clone() }
@@ -560,10 +560,10 @@ fn distance_to_ancestor(git_dir: str, target: str, ancestor: str, limit: u64) ->
         }
         let next: Vec<str> = []
         for oid in frontier.clone() {
-            if list_contains_str(seen.clone(), oid.clone()) { continue }
+            if list_contains_str(seen, oid) { continue }
             seen.push(oid.clone())
             let c: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(git_dir, oid)?) } catch { _ => Option.None }
-            match c { .Some(commit) => { for p in commit.parents { if !list_contains_str(seen.clone(), p.clone()) && !list_contains_str(next.clone(), p.clone()) { next.push(p.clone()) } } }, .None => () }
+            match c { .Some(commit) => { for p in commit.parents { if !list_contains_str(seen, p) && !list_contains_str(next, p) { next.push(p.clone()) } } }, .None => () }
         }
         frontier = next.clone()
         depth = depth + 1u64
@@ -595,29 +595,29 @@ pub fn run_describe(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio
         else { revs.push(arg.clone()) }
         i = i + 1u64
     }
-    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
-    if revs.len() == 0u64 { revs.push("HEAD".clone()) }
-    let cands = describe_cands(repo.git_dir.clone(), tags, all)
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    if revs.len() == 0u64 { revs.push("HEAD") }
+    let cands = describe_cands(repo.git_dir, tags, all)
     for rev in revs {
-        let base = match git_core.parse_revision(repo.git_dir.clone(), rev.clone()) { .Some(v) => v, .None => { write_stderr("fatal: Not a valid object name ${rev}\n"); return 128 } }
-        let target = match git_core.peel_to_commit(repo.git_dir.clone(), base.clone()) { .Some(v) => v, .None => { write_stderr("fatal: ${rev} is not a commit\n"); return 128 } }
+        let base = match git_core.parse_revision(repo.git_dir, rev) { .Some(v) => v, .None => { write_stderr("fatal: Not a valid object name ${rev}\n"); return 128 } }
+        let target = match git_core.peel_to_commit(repo.git_dir, base) { .Some(v) => v, .None => { write_stderr("fatal: ${rev} is not a commit\n"); return 128 } }
         let best_name = ""
         let best_dist = 0u64
         let best_ann = false
-        let best_commit = ""
         let found = false
-        for c in cands.clone() {
-            match distance_to_ancestor(repo.git_dir.clone(), target.clone(), c.commit.clone(), if found { best_dist } else { 100000u64 }) {
+        for ci in 0..cands.len() {
+            let c = cands[ci]
+            match distance_to_ancestor(repo.git_dir, target, c.commit, if found { best_dist } else { 100000u64 }) {
                 .Some(dist) => {
                     let better = if !found { true } else if dist < best_dist { true } else if dist == best_dist { let ct = c.name.starts_with("tags/") || !all; let bt = best_name.starts_with("tags/") || !all; if ct && !bt { true } else if bt && !ct { false } else { c.name < best_name } } else { false }
-                    if better { found = true; best_name = c.name.clone(); best_dist = dist; best_ann = c.annotated; best_commit = c.commit.clone() }
+                    if better { found = true; best_name = c.name.clone(); best_dist = dist; best_ann = c.annotated }
                 },
                 .None => (),
             }
         }
         if !found {
             if exact { write_stderr("fatal: no tag exactly matches '${rev}'\n"); return 128 }
-            if always { write_stdout("${git_core.abbreviate_oid(repo.git_dir.clone(), target.clone(), abbrev)}\n"); continue }
+            if always { write_stdout("${git_core.abbreviate_oid(repo.git_dir, target, abbrev)}\n"); continue }
             write_stderr("fatal: No names found, cannot describe anything.\n")
             return 128
         }
@@ -628,7 +628,7 @@ pub fn run_describe(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio
         if best_dist == 0u64 && (best_ann || all || tags) && !long {
             write_stdout("${best_name}\n")
         } else {
-            let short = git_core.abbreviate_oid(repo.git_dir.clone(), target.clone(), abbrev)
+            let short = git_core.abbreviate_oid(repo.git_dir, target, abbrev)
             let suffix = if abbrev == 0u64 { "" } else { "-g${short}" }
             write_stdout("${best_name}-${best_dist}${suffix}\n")
         }
@@ -645,7 +645,7 @@ fn revname_find(items: Vec<RevName>, oid: str) -> Option<u64> {
 }
 
 fn revname_assign(mut items: Vec<RevName>, oid: str, name: str, depth: u64) -> Vec<RevName> {
-    match revname_find(items.clone(), oid.clone()) {
+    match revname_find(items, oid) {
         .None => items.push(RevName { oid: oid.clone(), name: name.clone(), depth: depth }),
         .Some(idx) => {
             let existing = items[idx].name.clone()
@@ -661,17 +661,17 @@ fn revname_assign(mut items: Vec<RevName>, oid: str, name: str, depth: u64) -> V
 
 fn revname_walk_first(git_dir: str, oid: str, name: str, depth: u64, max_depth: u64, mut items: Vec<RevName>) -> Vec<RevName> needs { std.sys.Fs } {
     if depth > max_depth { return items.clone() }
-    let new_items = revname_assign(mut items, oid.clone(), name.clone(), depth).clone()
-    let c: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(git_dir, oid.clone())?) } catch { _ => Option.None }
+    let new_items = revname_assign(mut items, oid, name, depth).clone()
+    let c: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(git_dir, oid)?) } catch { _ => Option.None }
     match c {
         .Some(commit) => {
             let kids = commit.parents.clone()
             let k = 0u64
             while k < kids.len() {
                 let p = kids[k].clone()
-                let suffix = if k == 0u64 { if depth == 0u64 { "~1".clone() } else { "~1".clone() } } else { "^${k + 1u64}" }
+                let suffix = if k == 0u64 { if depth == 0u64 { "~1" } else { "~1" } } else { "^${k + 1u64}" }
                 // Stock formats first-parent steps as ~1 or ~N; compose bases below.
-                let base = if k == 0u64 { strip_caret_suffix(name.clone()) } else { strip_caret_suffix(name.clone()) }
+                let base = if k == 0u64 { strip_caret_suffix(name) } else { strip_caret_suffix(name) }
                 let child_name = if k == 0u64 { "${base}~${depth + 1u64}" } else { "${base}^${k + 1u64}" }
                 let _ = suffix
                 new_items = revname_walk_first(git_dir, p, child_name, depth + 1u64, max_depth, mut new_items).clone()
@@ -708,18 +708,18 @@ fn revname_build(git_dir: str, tags_only: bool) -> Vec<RevName> needs { std.sys.
         let is_head = e.name.starts_with("refs/heads/")
         if tags_only && !is_tag { continue }
         if !is_tag && !is_head && !e.name.starts_with("refs/remotes/") { continue }
-        let obj: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, e.oid.clone())?) } catch { _ => Option.None }
+        let obj: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, e.oid)?) } catch { _ => Option.None }
         let annotated = false
         match obj { .Some(o) => { if o.kind == "tag" { annotated = true } }, .None => () }
-        let peeled = match git_core.peel_to_commit(git_dir, e.oid.clone()) { .Some(v) => v, .None => continue }
+        let peeled = match git_core.peel_to_commit(git_dir, e.oid) { .Some(v) => v, .None => continue }
         let base = if is_tag {
             let n = e.name[10..e.name.len()].clone()
             if annotated { "tags/${n}^0" } else { "tags/${n}" }
         } else if is_head { e.name[11..e.name.len()].clone() }
         else { e.name[5..e.name.len()].clone() }
-        items = revname_assign(mut items, peeled.clone(), base.clone(), 0u64)
+        items = revname_assign(mut items, peeled, base, 0u64)
         let parent_name = if is_tag && annotated { base[0..base.len() - 2u64].clone() } else { base.clone() }
-        let c: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(git_dir, peeled.clone())?) } catch { _ => Option.None }
+        let c: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(git_dir, peeled)?) } catch { _ => Option.None }
         match c {
             .Some(commit) => {
                 let k = 0u64
@@ -728,8 +728,8 @@ fn revname_build(git_dir: str, tags_only: bool) -> Vec<RevName> needs { std.sys.
                     let child = if k == 0u64 { "${parent_name}~1" } else { "${parent_name}^${k + 1u64}" }
                     let depth = if k == 0u64 { 1u64 } else { 1u64 }
                     let _ = depth
-                    let c2: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(git_dir, p.clone())?) } catch { _ => Option.None }
-                    items = revname_assign(mut items, p.clone(), child.clone(), 1u64)
+                    let c2: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(git_dir, p)?) } catch { _ => Option.None }
+                    items = revname_assign(mut items, p, child, 1u64)
                     match c2 {
                         .Some(pc) => {
                             let k2 = 0u64
@@ -775,15 +775,15 @@ pub fn run_name_rev(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio
         else { revs.push(arg.clone()) }
         i = i + 1u64
     }
-    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
-    let items = revname_build(repo.git_dir.clone(), tags_only)
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let items = revname_build(repo.git_dir, tags_only)
     if all {
-        let refs = try { git_core.list_refs(repo.git_dir.clone())? } catch { git_core.GitError.Message(_) => [] }
+        let refs = try { git_core.list_refs(repo.git_dir)? } catch { git_core.GitError.Message(_) => [] }
         let tips: Vec<str> = []
         for e in refs { tips.push(e.oid.clone()) }
-        let nodes = try { git_core.walk_tips(repo.git_dir.clone(), tips, [])? } catch { _ => [] }
+        let nodes = try { git_core.walk_tips(repo.git_dir, tips, [])? } catch { _ => [] }
         for node in nodes {
-            let nm = revname_lookup(items.clone(), node.oid.clone()) ?? "undefined"
+            let nm = revname_lookup(items, node.oid) ?? "undefined"
             write_stdout("${node.oid} ${nm}\n")
         }
         return 0
@@ -801,11 +801,11 @@ pub fn run_name_rev(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio
         for line in text.split("\n") { if line.len() > 0u64 { inputs.push(line.clone()) } }
     }
     for r in revs.clone() { inputs.push(r.clone()) }
-    if inputs.len() == 0u64 { inputs.push("HEAD".clone()) }
+    if inputs.len() == 0u64 { inputs.push("HEAD") }
     for input in inputs {
-        let oid = match git_core.parse_revision(repo.git_dir.clone(), input.clone()) { .Some(v) => v, .None => { write_stderr("fatal: Could not get object for ${input}\n"); return 128 } }
-        let commit = git_core.peel_to_commit(repo.git_dir.clone(), oid.clone()) ?? oid.clone()
-        let nm = revname_lookup(items.clone(), commit.clone()) ?? "undefined"
+        let oid = match git_core.parse_revision(repo.git_dir, input) { .Some(v) => v, .None => { write_stderr("fatal: Could not get object for ${input}\n"); return 128 } }
+        let commit = git_core.peel_to_commit(repo.git_dir, oid) ?? oid.clone()
+        let nm = revname_lookup(items, commit) ?? "undefined"
         if name_only {
             write_stdout("${nm}\n")
         } else if use_stdin {

@@ -87,15 +87,15 @@ fn merge_parse(args: Vec<str>) -> MergeCli fails { CliError } {
 
 fn merge_remove_state(git_dir: str) needs { std.sys.Fs } {
     for name in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] {
-        let _ = try { std.sys.Fs.remove(std.path.join(git_dir, name.clone()))?; true } catch { std.sys.IoError { .. } => false }
+        let _ = try { std.sys.Fs.remove(std.path.join(git_dir, name))?; true } catch { std.sys.IoError { .. } => false }
     }
 }
 
 fn merge_write_file(path: str, text: str) -> () needs { std.sys.Fs } {
     let ok = try {
-        let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path.clone()), .ReadWriteCreateTrunc)?
+        let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path), .ReadWriteCreateTrunc)?
         let wrote = try {
-            std.sys.Fs.write_all(fd, std.bytes.of_str(text.clone()))?
+            std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
             true
         } catch {
             std.sys.IoError { .. } => false
@@ -110,7 +110,7 @@ fn merge_write_file(path: str, text: str) -> () needs { std.sys.Fs } {
 
 fn merge_write_state(git_dir: str, head_oid: str, theirs: str, message: str) needs { std.sys.Fs } {
     merge_write_file(std.path.join(git_dir, "MERGE_HEAD"), "${theirs}\n")
-    merge_write_file(std.path.join(git_dir, "MERGE_MSG"), message.clone())
+    merge_write_file(std.path.join(git_dir, "MERGE_MSG"), message)
     merge_write_file(std.path.join(git_dir, "MERGE_MODE"), "")
     merge_write_file(std.path.join(git_dir, "ORIG_HEAD"), "${head_oid}\n")
 }
@@ -118,7 +118,7 @@ fn merge_write_state(git_dir: str, head_oid: str, theirs: str, message: str) nee
 fn merge_diffstat(git_dir: str, old_tree: str, new_tree: str) -> str needs { std.sys.Fs } {
     let entries = git_core.diff_trees(git_dir, Option.Some(old_tree.clone()), Option.Some(new_tree.clone()), git_core.default_diff_options())
     if entries.is_empty() { return "" }
-    let out = git_core.diff_stat(entries.clone(), git_dir)
+    let out = git_core.diff_stat(entries, git_dir)
     for entry in entries.clone() {
         if entry.status == "A" {
             out = "${out} create mode ${git_core.format_mode6(entry.new_mode)}\n"
@@ -130,7 +130,7 @@ fn merge_diffstat(git_dir: str, old_tree: str, new_tree: str) -> str needs { std
 }
 
 fn merge_read_state(git_dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
-    let raw = try { std.sys.Fs.read_text(std.path.join(git_dir, name.clone()))? } catch {
+    let raw = try { std.sys.Fs.read_text(std.path.join(git_dir, name))? } catch {
         std.sys.IoError { .. } => return Option.None
         std.Malformed { .. } => return Option.None
     }
@@ -150,25 +150,25 @@ fn merge_head_update(opts: GlobalOptions, git_dir: str, old_oid: str, new_oid: s
         Option.None
     } catch {
         git_core.RefUpdateError.Message(text) => Option.Some(text.clone())
-        git_core.RefUpdateError.Locked(_, _, _) => Option.Some("cannot lock ref 'HEAD'".clone())
+        git_core.RefUpdateError.Locked(_, _, _) => Option.Some("cannot lock ref 'HEAD'")
     }
 }
 
-fn merge_commit_it(opts: GlobalOptions, git_dir: str, work_tree: str, head_oid: str, theirs: Option<str>, tree: str, message: str) -> MergeCommitOutcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+fn merge_commit_it(opts: GlobalOptions, git_dir: str, work_tree: str, head_oid: str, theirs: Option<str>, tree: str, message: str) -> MergeCommitOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let author = resolve_identity(opts, Option.None, "author")
     let committer = resolve_identity(opts, Option.None, "committer")
     let parents: Vec<str> = [head_oid.clone()]
     match theirs.clone() { .Some(v) => parents.push(v), .None => () }
     let oid = try { git_core.write_commit(git_dir, git_core.Commit { tree: tree.clone(), parents: parents.clone(), author: author.clone(), committer: committer.clone(), message: message.clone() })? } catch { git_core.GitError.Message(text) => return MergeCommitOutcome { oid: "", error: Option.Some(text.clone()) } }
     let reflog_message = "merge: ${git_core.commit_summary(message)}"
-    match merge_head_update(opts, git_dir, head_oid, oid.clone(), reflog_message) {
+    match merge_head_update(opts, git_dir, head_oid, oid, reflog_message) {
         .Some(err) => MergeCommitOutcome { oid: "", error: Option.Some(err) },
         .None => { merge_remove_state(git_dir); MergeCommitOutcome { oid: oid.clone(), error: Option.None } }
     }
 }
 
 pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
-    let parsed = try { merge_parse(opts.command_args.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let parsed = try { merge_parse(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
     let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let git_dir = repo.git_dir.clone()
     let work_tree = repo.work_tree.clone()
@@ -176,7 +176,7 @@ pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     let head_oid = match resolved_head { .Some(v) => v, .None => { write_stderr("fatal: Non-fast-forward commit does not make sense into an empty head\n"); return 128 } }
     if parsed.abort {
         let orig = match merge_read_state(git_dir, "ORIG_HEAD") { .Some(v) => v, .None => { write_stderr("fatal: There is no merge to abort (MERGE_HEAD missing).\n"); return 128 } }
-        let tree = match git_core.peel_to_tree_oid(git_dir, orig.clone()) { .Some(v) => v, .None => { write_stderr("fatal: Could not parse object '${orig}'\n"); return 128 } }
+        let tree = match git_core.peel_to_tree_oid(git_dir, orig) { .Some(v) => v, .None => { write_stderr("fatal: Could not parse object '${orig}'\n"); return 128 } }
         let entries = try { git_core.checkout_apply_tree(git_dir, work_tree, Option.None, tree, true)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
         let _ = try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: entries })?; true } catch { git_core.GitError.Message(_) => false }
         let _ = merge_head_update(opts, git_dir, head_oid, orig, "reset: moving to ORIG_HEAD")
@@ -187,7 +187,7 @@ pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         let theirs = match merge_read_state(git_dir, "MERGE_HEAD") { .Some(v) => v, .None => { write_stderr("fatal: There is no merge in progress (MERGE_HEAD missing).\n"); return 128 } }
         let idx = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
         let stage0: Vec<git_core.IndexEntry> = []
-        for entry in idx.entries.clone() { if git_core.entry_stage(entry.clone()) == 0u8 { stage0.push(entry.clone()) } else { write_stderr("fatal: Exiting because of unfinished merge.\n"); return 128 } }
+        for entry in idx.entries.clone() { if git_core.entry_stage(entry) == 0u8 { stage0.push(entry.clone()) } else { write_stderr("fatal: Exiting because of unfinished merge.\n"); return 128 } }
         let tree = try { git_core.write_root_tree(git_dir, stage0)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
         let msg = match merge_read_state(git_dir, "MERGE_MSG") { .Some(v) => v, .None => "" }
         let committed = merge_commit_it(opts, git_dir, work_tree, head_oid, Option.Some(theirs), tree, msg)
@@ -207,20 +207,20 @@ pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     }
     let idx = try { read_index_or_error(git_dir)? } catch { err => { report_error(err); return exit_code(err) } }
     for entry in idx.entries.clone() {
-        if git_core.entry_stage(entry.clone()) != 0u8 { write_stderr("error: Merging is not possible because you have unmerged files.\n"); return 128 }
+        if git_core.entry_stage(entry) != 0u8 { write_stderr("error: Merging is not possible because you have unmerged files.\n"); return 128 }
     }
-    let status = try { git_core.compute_status(git_dir, work_tree.clone(), git_core.StatusOptions { untracked_mode: 0u8, show_ignored: false, pathspec: [] })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let status = try { git_core.compute_status(git_dir, work_tree, git_core.StatusOptions { untracked_mode: 0u8, show_ignored: false, pathspec: [] })? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     if !status.entries.is_empty() {
         write_stderr("error: Your local changes to the following files would be overwritten by merge:\n\t${status.entries[0].path}\nPlease commit your changes or stash them before you merge.\nAborting\n")
         return 2u8
     }
     let target_raw = parsed.targets[0].clone()
-    let target_oid = match git_core.parse_revision(git_dir, target_raw.clone()) { .Some(v) => v, .None => { write_stderr("merge: ${target_raw} - not something we can merge\n"); return 1 } }
-    let theirs_oid = match git_core.peel_to_commit(git_dir, target_oid.clone()) { .Some(v) => v, .None => { write_stderr("merge: ${target_raw} - not something we can merge\n"); return 1 } }
-    let head_commit = try { git_core.read_commit(git_dir, head_oid.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
-    let theirs_commit = try { git_core.read_commit(git_dir, theirs_oid.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let target_oid = match git_core.parse_revision(git_dir, target_raw) { .Some(v) => v, .None => { write_stderr("merge: ${target_raw} - not something we can merge\n"); return 1 } }
+    let theirs_oid = match git_core.peel_to_commit(git_dir, target_oid) { .Some(v) => v, .None => { write_stderr("merge: ${target_raw} - not something we can merge\n"); return 1 } }
+    let head_commit = try { git_core.read_commit(git_dir, head_oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let theirs_commit = try { git_core.read_commit(git_dir, theirs_oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     if theirs_oid == head_oid { write_stdout("Already up to date.\n"); return 0u8 }
-    let bases = git_core.merge_bases(git_dir, head_oid.clone(), theirs_oid.clone())
+    let bases = git_core.merge_bases(git_dir, head_oid, theirs_oid)
     if bases.is_empty() {
         write_stderr("fatal: refusing to merge unrelated histories\n")
         return 128
@@ -231,12 +231,12 @@ pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     let label = target_raw.clone()
     let desc = match local_branch { .Some(_) => "branch '${target_raw}'", .None => "commit '${target_raw}'" }
     if ff && !parsed.no_ff && !parsed.squash {
-        let entries = try { git_core.checkout_apply_tree(git_dir, work_tree.clone(), Option.Some(head_commit.tree.clone()), theirs_commit.tree.clone(), false)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        let entries = try { git_core.checkout_apply_tree(git_dir, work_tree, Option.Some(head_commit.tree.clone()), theirs_commit.tree, false)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
         let _ = try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: entries })?; true } catch { git_core.GitError.Message(_) => false }
-        match merge_head_update(opts, git_dir, head_oid.clone(), theirs_oid.clone(), "merge ${target_raw}: Fast-forward") { .Some(err) => { write_stderr("fatal: ${err}\n"); return 128 }, .None => () }
+        match merge_head_update(opts, git_dir, head_oid, theirs_oid, "merge ${target_raw}: Fast-forward") { .Some(err) => { write_stderr("fatal: ${err}\n"); return 128 }, .None => () }
         if !parsed.quiet {
             write_stdout("Updating ${git_core.abbreviate_oid(git_dir, head_oid, 7u64)}..${git_core.abbreviate_oid(git_dir, theirs_oid, 7u64)}\nFast-forward\n")
-            write_stdout(merge_diffstat(git_dir, head_commit.tree.clone(), theirs_commit.tree.clone()))
+            write_stdout(merge_diffstat(git_dir, head_commit.tree, theirs_commit.tree))
         }
         return 0u8
     }
@@ -244,14 +244,14 @@ pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         write_stderr("fatal: Not possible to fast-forward, aborting.\n")
         return 128
     }
-    let base_commit = try { git_core.read_commit(git_dir, base_oid.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let base_commit = try { git_core.read_commit(git_dir, base_oid)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     let outcome = if parsed.strategy == "ours" {
-        let ours_entries = try { git_core.flatten_tree(git_dir, head_commit.tree.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        let ours_entries = try { git_core.flatten_tree(git_dir, head_commit.tree)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
         git_core.MergeOutcome { worktree_tree: head_commit.tree.clone(), entries: ours_entries, conflicts: [] }
     } else {
-        try { git_core.merge_trees3(git_dir, base_commit.tree.clone(), head_commit.tree.clone(), theirs_commit.tree.clone(), "HEAD", label.clone(), false, parsed.prefer)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        try { git_core.merge_trees3(git_dir, base_commit.tree, head_commit.tree, theirs_commit.tree, "HEAD", label, false, parsed.prefer)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     }
-    let entries = try { git_core.checkout_apply_tree(git_dir, work_tree.clone(), Option.Some(head_commit.tree.clone()), outcome.worktree_tree.clone(), true)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let entries = try { git_core.checkout_apply_tree(git_dir, work_tree, Option.Some(head_commit.tree.clone()), outcome.worktree_tree, true)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     // Keep checkout stat data for stage-0 entries while preserving unmerged stages.
     let final_entries: Vec<git_core.IndexEntry> = []
     if outcome.conflicts.len() == 0u64 {
@@ -259,7 +259,7 @@ pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     } else {
         let checked_scan = 0u64
         for entry in outcome.entries.clone() {
-            if git_core.entry_stage(entry.clone()) == 0u8 {
+            if git_core.entry_stage(entry) == 0u8 {
                 while checked_scan < entries.len() && entries[checked_scan].name < entry.name {
                     checked_scan = checked_scan + 1u64
                 }
@@ -274,7 +274,7 @@ pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     let _ = try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: final_entries })?; true } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     let default_msg = "Merge ${desc}\n"
     let message = match parsed.message { .Some(v) => "${v}\n", .None => default_msg }
-    merge_write_state(git_dir, head_oid.clone(), theirs_oid.clone(), message.clone())
+    merge_write_state(git_dir, head_oid, theirs_oid, message)
     if outcome.conflicts.len() > 0u64 {
         write_stdout("Auto-merging ${outcome.conflicts[0]}\nCONFLICT (content): Merge conflict in ${outcome.conflicts[0]}\n")
         write_stderr("Automatic merge failed; fix conflicts and then commit the result.\n")
@@ -285,13 +285,13 @@ pub fn run_merge(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         write_stderr("Automatic merge went well; stopped before committing as requested\n")
         return 0u8
     }
-    let committed = merge_commit_it(opts, git_dir, work_tree, head_oid.clone(), Option.Some(theirs_oid.clone()), outcome.worktree_tree.clone(), message)
+    let committed = merge_commit_it(opts, git_dir, work_tree, head_oid, Option.Some(theirs_oid.clone()), outcome.worktree_tree, message)
     match committed.error {
         .Some(err) => { write_stderr("fatal: ${err}\n"); return 128 }
         .None => {
             if !parsed.quiet {
                 write_stdout("Merge made by the '${parsed.strategy}' strategy.\n")
-                write_stdout(merge_diffstat(git_dir, head_commit.tree.clone(), outcome.worktree_tree.clone()))
+                write_stdout(merge_diffstat(git_dir, head_commit.tree, outcome.worktree_tree))
             }
             return 0u8
         }

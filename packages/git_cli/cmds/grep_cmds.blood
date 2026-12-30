@@ -126,7 +126,7 @@ fn grep_parse(args: Vec<str>, work_tree: str) -> GrepOptions needs { std.sys.Fs 
         } else if rev.len() == 0u64 {
             // A revision token only when it contains no path separator and does not exist as a file.
             let looks_path = item.contains("/") || item == "."
-            let full = std.path.join(work_tree.clone(), item.clone())
+            let full = std.path.join(work_tree, item)
             let fs_exists = try { std.sys.Fs.exists(full)? } catch { _ => false }
             if !looks_path && !fs_exists { rev = item.clone() }
             else { paths.push(item.clone()) }
@@ -243,7 +243,7 @@ fn grep_atom_match(atom: GAtom, text: str, pos: u64, icase: bool) -> bool {
     if pos >= text.len() { return false }
     if atom.kind == "any" { return true }
     let b = text.byte(pos)
-    if atom.kind == "class" { return grep_class_match(atom.cls.clone(), atom.negate, b, icase) }
+    if atom.kind == "class" { return grep_class_match(atom.cls, atom.negate, b, icase) }
     let a = if icase { grep_fold(atom.lit) } else { atom.lit }
     let c = if icase { grep_fold(b) } else { b }
     a == c
@@ -251,7 +251,7 @@ fn grep_atom_match(atom: GAtom, text: str, pos: u64, icase: bool) -> bool {
 
 fn grep_quant(atoms: Vec<GAtom>, idx: u64, text: str, pos: u64, icase: bool, count: u64, min: u64, max: u64) -> Option<u64> {
     if count >= min {
-        match grep_from(atoms.clone(), idx + 1u64, text, pos, icase) {
+        match grep_from(atoms, idx + 1u64, text, pos, icase) {
             .Some(v) => return Option.Some(v),
             .None => (),
         }
@@ -266,7 +266,7 @@ fn grep_from(atoms: Vec<GAtom>, idx: u64, text: str, pos: u64, icase: bool) -> O
     if idx >= atoms.len() { return Option.Some(pos) }
     let atom = atoms[idx].clone()
     if atom.quant == 0u8 {
-        if grep_atom_match(atom.clone(), text, pos, icase) {
+        if grep_atom_match(atom, text, pos, icase) {
             let adv = if atom.kind == "start" || atom.kind == "end" || atom.kind == "wordb" || atom.kind == "wordstart" || atom.kind == "wordend" { pos } else { pos + 1u64 }
             return grep_from(atoms, idx + 1u64, text, adv, icase)
         }
@@ -294,7 +294,7 @@ fn grep_split_top(pattern: str, sep: u8) -> Vec<str> {
 }
 
 fn grep_expand_ere(pattern: str) -> Vec<str> {
-    let branches = grep_split_top(pattern.clone(), 124u8)
+    let branches = grep_split_top(pattern, 124u8)
     let out: Vec<str> = []
     for br in branches {
         let open: Option<u64> = Option.None
@@ -319,7 +319,7 @@ fn grep_expand_ere(pattern: str) -> Vec<str> {
                 let suffix = if close + 1u64 <= br.len() { br[close + 1u64..br.len()].clone() } else { "" }
                 let ins = grep_expand_ere(inner)
                 let sufs = grep_expand_ere(suffix)
-                for a in ins.clone() { for b in sufs.clone() { out.push("${prefix}${a}${b}") } }
+                for ai in 0..ins.len() { for bi in 0..sufs.len() { out.push("${prefix}${ins[ai]}${sufs[bi]}") } }
             },
         }
     }
@@ -327,17 +327,17 @@ fn grep_expand_ere(pattern: str) -> Vec<str> {
 }
 
 fn grep_compile(pattern: str, extended: bool, icase: bool) -> Vec<Vec<GAtom>> {
-    let pat = if icase { std.text.lower(pattern.clone()) } else { pattern.clone() }
+    let pat = if icase { std.text.lower(pattern) } else { pattern.clone() }
     let expanded: Vec<str> = []
-    if extended { expanded = grep_expand_ere(pat.clone()) } else { expanded.push(pat.clone()) }
+    if extended { expanded = grep_expand_ere(pat) } else { expanded.push(pat.clone()) }
     let out: Vec<Vec<GAtom>> = []
-    for e in expanded { out.push(grep_parse_atoms(e.clone(), extended)) }
+    for e in expanded { out.push(grep_parse_atoms(e, extended)) }
     out
 }
 
 fn grep_match_at(atoms: Vec<GAtom>, text: str, start: u64, word: bool, icase: bool) -> Option<u64> {
     if word && start > 0u64 && grep_is_word(text.byte(start - 1u64)) { return Option.None }
-    let end = match grep_from(atoms.clone(), 0u64, text, start, icase) { .Some(v) => v, .None => return Option.None }
+    let end = match grep_from(atoms, 0u64, text, start, icase) { .Some(v) => v, .None => return Option.None }
     if word && end < text.len() && grep_is_word(text.byte(end)) { return Option.None }
     Option.Some(end)
 }
@@ -345,7 +345,7 @@ fn grep_match_at(atoms: Vec<GAtom>, text: str, start: u64, word: bool, icase: bo
 fn grep_find(atoms: Vec<GAtom>, text: str, word: bool, icase: bool) -> Option<(u64, u64)> {
     let start = 0u64
     while start <= text.len() {
-        match grep_match_at(atoms.clone(), text, start, word, icase) {
+        match grep_match_at(atoms, text, start, word, icase) {
             .Some(end) => return Option.Some((start, end)),
             .None => (),
         }
@@ -355,18 +355,18 @@ fn grep_find(atoms: Vec<GAtom>, text: str, word: bool, icase: bool) -> Option<(u
 }
 
 fn grep_fixed_find(pattern: str, text: str, icase: bool, word: bool) -> Option<(u64, u64)> {
-    let pat = if icase { std.text.lower(pattern.clone()) } else { pattern.clone() }
-    let hay = if icase { std.text.lower(text.clone()) } else { text.clone() }
+    let pat = if icase { std.text.lower(pattern) } else { pattern.clone() }
+    let hay = if icase { std.text.lower(text) } else { text.clone() }
     if pat.len() == 0u64 { return Option.Some((0u64, 0u64)) }
     if !word {
-        let found: Option<u64> = try { Option.Some(std.text.find(hay.clone(), pat.clone())?) } catch { std.NotFound { .. } => Option.None }
+        let found: Option<u64> = try { Option.Some(std.text.find(hay, pat)?) } catch { std.NotFound { .. } => Option.None }
         let at = match found { .Some(v) => v, .None => return Option.None }
         return Option.Some((at, at + pat.len()))
     }
     let offset = 0u64
     while offset + pat.len() <= hay.len() {
         let tail = hay[offset..hay.len()].clone()
-        let found: Option<u64> = try { Option.Some(std.text.find(tail, pat.clone())?) } catch { std.NotFound { .. } => Option.None }
+        let found: Option<u64> = try { Option.Some(std.text.find(tail, pat)?) } catch { std.NotFound { .. } => Option.None }
         let rel = match found { .Some(v) => v, .None => return Option.None }
         let at = offset + rel
         let before_ok = !word || at == 0u64 || !grep_is_word(hay.byte(at - 1u64))
@@ -380,10 +380,10 @@ fn grep_fixed_find(pattern: str, text: str, icase: bool, word: bool) -> Option<(
 fn grep_line_find(patterns: Vec<Vec<GAtom>>, fixed_pat: str, opts: GrepOptions, line: str) -> bool {
     let hit = false
     if opts.fixed {
-        match grep_fixed_find(fixed_pat.clone(), line.clone(), opts.ignore_case, opts.word) { .Some(_) => hit = true, .None => () }
+        match grep_fixed_find(fixed_pat, line, opts.ignore_case, opts.word) { .Some(_) => hit = true, .None => () }
     } else {
         for atoms in patterns.clone() {
-            match grep_find(atoms.clone(), line.clone(), opts.word, opts.ignore_case) { .Some(_) => { hit = true; break }, .None => () }
+            match grep_find(atoms, line, opts.word, opts.ignore_case) { .Some(_) => { hit = true; break }, .None => () }
         }
     }
     if opts.invert { !hit } else { hit }
@@ -394,10 +394,10 @@ struct GrepBlob { path: str, data: str }
 fn grep_path_selected(paths: Vec<str>, name: str) -> bool {
     if paths.len() == 0u64 { return true }
     for p in paths {
-        let pat = normalize_spec(p.clone())
+        let pat = normalize_spec(p)
         if pat == name || name.starts_with("${pat}/") { return true }
-        if pat.ends_with("/") && name.starts_with(pat.clone()) { return true }
-        if attr_glob_match(pat.clone(), name.clone()) { return true }
+        if pat.ends_with("/") && name.starts_with(pat) { return true }
+        if attr_glob_match(pat, name) { return true }
     }
     false
 }
@@ -427,7 +427,7 @@ fn grep_emit_fast_bytes(opts: GrepOptions, path: str, data: [u8], pat: [u8], mut
     let first = grep_find_bytes(data, 0u64, len, pat)
     if opts.files_without {
         if first == Option.None {
-            out.push_str(path.clone())
+            out.push_str(path)
             if opts.null_sep { out.push_byte(0u8) } else { out.push_str("\n") }
         }
         return total
@@ -437,7 +437,7 @@ fn grep_emit_fast_bytes(opts: GrepOptions, path: str, data: [u8], pat: [u8], mut
     total = total + 1u64
     if opts.quiet { return total }
     if opts.files_with {
-        out.push_str(path.clone())
+        out.push_str(path)
         if opts.null_sep { out.push_byte(0u8) } else { out.push_str("\n") }
         return total
     }
@@ -481,9 +481,9 @@ fn grep_emit_fast_bytes(opts: GrepOptions, path: str, data: [u8], pat: [u8], mut
 
 fn grep_emit_fast_fixed(opts: GrepOptions, path: str, data: str, pat_raw: str, mut total: u64) -> Option<u64> needs { std.sys.Stdio } {
     if pat_raw.len() == 0u64 || opts.word || opts.invert { return Option.None }
-    let pat = if opts.ignore_case { std.text.lower(pat_raw.clone()) } else { pat_raw.clone() }
-    let hay = if opts.ignore_case { std.text.lower(data.clone()) } else { data.clone() }
-    let first_opt: Option<u64> = try { Option.Some(std.text.find(hay.clone(), pat.clone())?) } catch { std.NotFound { .. } => Option.None }
+    let pat = if opts.ignore_case { std.text.lower(pat_raw) } else { pat_raw.clone() }
+    let hay = if opts.ignore_case { std.text.lower(data) } else { data.clone() }
+    let first_opt: Option<u64> = try { Option.Some(std.text.find(hay, pat)?) } catch { std.NotFound { .. } => Option.None }
     if opts.files_without {
         match first_opt {
             .None => write_stdout("${path}${if opts.null_sep { "\u{0000}" } else { "\n" }}"),
@@ -509,7 +509,7 @@ fn grep_emit_fast_fixed(opts: GrepOptions, path: str, data: str, pat_raw: str, m
         let scanned = 0u64
         while pos < len {
             let tail = hay[pos..len].clone()
-            let found: Option<u64> = try { Option.Some(std.text.find(tail, pat.clone())?) } catch { std.NotFound { .. } => Option.None }
+            let found: Option<u64> = try { Option.Some(std.text.find(tail, pat)?) } catch { std.NotFound { .. } => Option.None }
             let rel = match found { .Some(v) => v, .None => break }
             let at = pos + rel
             let le = at
@@ -529,7 +529,7 @@ fn grep_emit_fast_fixed(opts: GrepOptions, path: str, data: str, pat_raw: str, m
     let _ = first
     while pos < len {
         let tail = hay[pos..len].clone()
-        let found: Option<u64> = try { Option.Some(std.text.find(tail, pat.clone())?) } catch { std.NotFound { .. } => Option.None }
+        let found: Option<u64> = try { Option.Some(std.text.find(tail, pat)?) } catch { std.NotFound { .. } => Option.None }
         let rel = match found { .Some(v) => v, .None => break }
         let at = pos + rel
         while scanned < at {
@@ -557,7 +557,7 @@ fn grep_emit_fast_fixed(opts: GrepOptions, path: str, data: str, pat_raw: str, m
 
 fn grep_emit(opts: GrepOptions, path: str, data: str, patterns: Vec<Vec<GAtom>>, fixed_pat: str, mut total: u64) -> u64 needs { std.sys.Stdio } {
     if opts.fixed {
-        let fast = grep_emit_fast_fixed(opts.clone(), path.clone(), data.clone(), fixed_pat.clone(), mut total)
+        let fast = grep_emit_fast_fixed(opts, path, data, fixed_pat, mut total)
         match fast {
             .Some(v) => { total = v; return total },
             .None => (),
@@ -569,7 +569,7 @@ fn grep_emit(opts: GrepOptions, path: str, data: str, patterns: Vec<Vec<GAtom>>,
     let lineno = 1u64
     for line in raw_lines.clone() {
         if lineno == raw_lines.len() && line.len() == 0u64 { break }
-        if grep_line_find(patterns.clone(), fixed_pat.clone(), opts.clone(), line.clone()) {
+        if grep_line_find(patterns, fixed_pat, opts, line) {
             count = count + 1u64
             lines_out.push((lineno, line.clone()))
         }
@@ -611,57 +611,57 @@ fn grep_plain_literal(pattern: str) -> bool {
 }
 
 pub fn run_grep(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
-    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
-    let parsed = try { grep_parse(opts.command_args.clone(), repo.work_tree.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let parsed = try { grep_parse(opts.command_args, repo.work_tree)? } catch { err => { report_error(err); return exit_code(err) } }
     let pats: Vec<str> = []
     if parsed.has_pattern { pats.push(parsed.pattern.clone()) }
     for p in parsed.patterns.clone() { pats.push(p.clone()) }
     if pats.len() == 0u64 { write_stderr("fatal: no pattern given\n"); return 128 }
     let compiled: Vec<Vec<GAtom>> = []
-    for p in pats.clone() { for c in grep_compile(p.clone(), parsed.extended, parsed.ignore_case) { compiled.push(c.clone()) } }
+    for p in pats.clone() { for c in grep_compile(p, parsed.extended, parsed.ignore_case) { compiled.push(c.clone()) } }
     if pats.len() == 1u64 && grep_plain_literal(pats[0].clone()) { parsed.fixed = true }
     let matched_files = 0u64
     let bytes_fast = parsed.fixed && !parsed.ignore_case && !parsed.word && !parsed.invert && !parsed.cached && pats.len() == 1u64 && pats[0].len() > 0u64 && parsed.rev.len() == 0u64
     if bytes_fast {
-        let idx = try { git_core.read_index(repo.git_dir.clone())? } catch { _ => { write_stderr("fatal: unable to read index\n"); return 128 } }
+        let idx = try { git_core.read_index(repo.git_dir)? } catch { _ => { write_stderr("fatal: unable to read index\n"); return 128 } }
         let pat = std.bytes.of_str(pats[0].clone())
         let out = std.bytes.Bytes.new()
         for e in idx.entries {
-            if git_core.entry_stage(e.clone()) != 0u8 { continue }
-            if !grep_path_selected(parsed.paths.clone(), e.name.clone()) { continue }
-            let full = std.path.join(repo.work_tree, e.name.clone())
+            if git_core.entry_stage(e) != 0u8 { continue }
+            if !grep_path_selected(parsed.paths, e.name) { continue }
+            let full = std.path.join(repo.work_tree, e.name)
             let raw = try { std.sys.Fs.read(full)? } catch { _ => continue }
-            matched_files = grep_emit_fast_bytes(parsed.clone(), e.name.clone(), raw, pat, mut out, mut matched_files)
+            matched_files = grep_emit_fast_bytes(parsed, e.name, raw, pat, mut out, mut matched_files)
             if parsed.quiet && matched_files > 0u64 { break }
         }
         if out.len() > 0u64 { write_stdout(out.into_str_lossy()) }
         if matched_files > 0u64 { return 0 } else { return 1 }
     }
     if parsed.rev.len() > 0u64 {
-        let base = match git_core.parse_revision(repo.git_dir.clone(), parsed.rev.clone()) { .Some(v) => v, .None => { write_stderr("fatal: unable to resolve revision ${parsed.rev}\n"); return 128 } }
-        let peeled = try { git_core.peel_object(repo.git_dir.clone(), base.clone())? } catch { _ => { write_stderr("fatal: bad revision\n"); return 128 } }
-        let tree_oid = if peeled.0 == "tree" { peeled.1.clone() } else { let c = try { git_core.read_commit(repo.git_dir.clone(), peeled.1.clone())? } catch { _ => { write_stderr("fatal: bad revision\n"); return 128 } }; c.tree.clone() }
-        let entries = try { git_core.flatten_tree(repo.git_dir.clone(), tree_oid)? } catch { _ => { write_stderr("fatal: unable to read tree\n"); return 128 } }
+        let base = match git_core.parse_revision(repo.git_dir, parsed.rev) { .Some(v) => v, .None => { write_stderr("fatal: unable to resolve revision ${parsed.rev}\n"); return 128 } }
+        let peeled = try { git_core.peel_object(repo.git_dir, base)? } catch { _ => { write_stderr("fatal: bad revision\n"); return 128 } }
+        let tree_oid = if peeled.0 == "tree" { peeled.1.clone() } else { let c = try { git_core.read_commit(repo.git_dir, peeled.1)? } catch { _ => { write_stderr("fatal: bad revision\n"); return 128 } }; c.tree.clone() }
+        let entries = try { git_core.flatten_tree(repo.git_dir, tree_oid)? } catch { _ => { write_stderr("fatal: unable to read tree\n"); return 128 } }
         for e in entries {
-            if grep_path_selected(parsed.paths.clone(), e.name.clone()) {
-                let obj = try { git_core.read(repo.git_dir.clone(), e.oid.clone())? } catch { _ => continue }
-                if obj.kind == "blob" { matched_files = grep_emit(parsed.clone(), "${parsed.rev}:${e.name.clone()}", std.text.from_utf8_slice(obj.data) ?? "", compiled.clone(), pats[0].clone(), mut matched_files) }
+            if grep_path_selected(parsed.paths, e.name) {
+                let obj = try { git_core.read(repo.git_dir, e.oid)? } catch { _ => continue }
+                if obj.kind == "blob" { matched_files = grep_emit(parsed, "${parsed.rev}:${e.name.clone()}", std.text.from_utf8_slice(obj.data) ?? "", compiled, pats[0].clone(), mut matched_files) }
             }
         }
     } else {
-        let idx = try { git_core.read_index(repo.git_dir.clone())? } catch { _ => { write_stderr("fatal: unable to read index\n"); return 128 } }
+        let idx = try { git_core.read_index(repo.git_dir)? } catch { _ => { write_stderr("fatal: unable to read index\n"); return 128 } }
         for e in idx.entries {
-            if git_core.entry_stage(e.clone()) != 0u8 { continue }
-            if !grep_path_selected(parsed.paths.clone(), e.name.clone()) { continue }
+            if git_core.entry_stage(e) != 0u8 { continue }
+            if !grep_path_selected(parsed.paths, e.name) { continue }
             if parsed.cached {
-                let obj = try { git_core.read(repo.git_dir.clone(), e.oid.clone())? } catch { _ => continue }
-                matched_files = grep_emit(parsed.clone(), e.name.clone(), std.text.from_utf8_slice(obj.data) ?? "", compiled.clone(), pats[0].clone(), mut matched_files)
+                let obj = try { git_core.read(repo.git_dir, e.oid)? } catch { _ => continue }
+                matched_files = grep_emit(parsed, e.name.clone(), std.text.from_utf8_slice(obj.data) ?? "", compiled, pats[0].clone(), mut matched_files)
             } else {
-                let full = std.path.join(repo.work_tree, e.name.clone())
-                let exists = try { std.sys.Fs.exists(full.clone())? } catch { _ => false }
+                let full = std.path.join(repo.work_tree, e.name)
+                let exists = try { std.sys.Fs.exists(full)? } catch { _ => false }
                 if !exists { continue }
                 let text = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
-                matched_files = grep_emit(parsed.clone(), e.name.clone(), text, compiled.clone(), pats[0].clone(), mut matched_files)
+                matched_files = grep_emit(parsed, e.name, text, compiled, pats[0].clone(), mut matched_files)
             }
         }
     }
@@ -695,22 +695,22 @@ fn grep_make_job(work_tree: str, files: Vec<str>, opts: GrepOptions, pat: str) -
 }
 
 fn grep_fast_worker(job: GrepJob) -> GrepResult needs { std.sys.Fs } {
-    let pat = std.bytes.of_str(job.pat.clone())
+    let pat = std.bytes.of_str(job.pat)
     let out = std.bytes.Bytes.new()
     let total = 0u64
     for name in job.files.clone() {
-        let full = std.path.join(job.work_tree.clone(), name.clone())
+        let full = std.path.join(job.work_tree, name)
         let raw = try { std.sys.Fs.read(full)? } catch { _ => continue }
-        total = grep_emit_fast_bytes(job.opts.clone(), name.clone(), raw, pat, mut out, mut total)
+        total = grep_emit_fast_bytes(job.opts, name, raw, pat, mut out, mut total)
     }
     GrepResult { out: out.into_str_lossy(), matched: total }
 }
 
 fn grep_fast_emit(r0: GrepResult, r1: GrepResult, r2: GrepResult, r3: GrepResult) -> u8 needs { std.sys.Stdio } {
-    if r0.out.len() > 0u64 { write_stdout(r0.out.clone()) }
-    if r1.out.len() > 0u64 { write_stdout(r1.out.clone()) }
-    if r2.out.len() > 0u64 { write_stdout(r2.out.clone()) }
-    if r3.out.len() > 0u64 { write_stdout(r3.out.clone()) }
+    if r0.out.len() > 0u64 { write_stdout(r0.out) }
+    if r1.out.len() > 0u64 { write_stdout(r1.out) }
+    if r2.out.len() > 0u64 { write_stdout(r2.out) }
+    if r3.out.len() > 0u64 { write_stdout(r3.out) }
     let total = r0.matched + r1.matched + r2.matched + r3.matched
     if total > 0u64 { 0u8 } else { 1u8 }
 }
@@ -754,8 +754,8 @@ fn grep_fast_parallel(move job0: GrepJob, move job1: GrepJob, move job2: GrepJob
 }
 
 pub fn grep_try_parallel(opts: GlobalOptions) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Threads } {
-    let repo = try { open_work_repo(opts.clone())? } catch { _ => return Option.None }
-    let parsed = try { grep_parse(opts.command_args.clone(), repo.work_tree.clone())? } catch { _ => return Option.None }
+    let repo = try { open_work_repo(opts)? } catch { _ => return Option.None }
+    let parsed = try { grep_parse(opts.command_args, repo.work_tree)? } catch { _ => return Option.None }
     let pats: Vec<str> = []
     if parsed.has_pattern { pats.push(parsed.pattern.clone()) }
     for p in parsed.patterns.clone() { pats.push(p.clone()) }
@@ -763,12 +763,11 @@ pub fn grep_try_parallel(opts: GlobalOptions) -> Option<u8> needs { std.sys.Fs, 
     if !grep_plain_literal(pats[0].clone()) { return Option.None }
     parsed.fixed = true
     if parsed.ignore_case || parsed.word || parsed.invert || parsed.cached || parsed.rev.len() > 0u64 { return Option.None }
-    let idx = try { git_core.read_index(repo.git_dir.clone())? } catch { _ => return Option.None }
-    let pat = std.bytes.of_str(pats[0].clone())
+    let idx = try { git_core.read_index(repo.git_dir)? } catch { _ => return Option.None }
     let names: Vec<str> = []
     for e in idx.entries.clone() {
-        if git_core.entry_stage(e.clone()) != 0u8 { continue }
-        if !grep_path_selected(parsed.paths.clone(), e.name.clone()) { continue }
+        if git_core.entry_stage(e) != 0u8 { continue }
+        if !grep_path_selected(parsed.paths, e.name) { continue }
         names.push(e.name.clone())
     }
     if parsed.quiet || names.len() < 16u64 { return Option.None }
@@ -777,9 +776,9 @@ pub fn grep_try_parallel(opts: GlobalOptions) -> Option<u8> needs { std.sys.Fs, 
     let a = per
     let b = if per * 2u64 < n { per * 2u64 } else { n }
     let c = if per * 3u64 < n { per * 3u64 } else { n }
-    let job0 = grep_make_job(repo.work_tree.clone(), grep_chunk_files(names.clone(), 0u64, a), parsed.clone(), pats[0].clone())
-    let job1 = grep_make_job(repo.work_tree.clone(), grep_chunk_files(names.clone(), a, b), parsed.clone(), pats[0].clone())
-    let job2 = grep_make_job(repo.work_tree.clone(), grep_chunk_files(names.clone(), b, c), parsed.clone(), pats[0].clone())
-    let job3 = grep_make_job(repo.work_tree.clone(), grep_chunk_files(names.clone(), c, n), parsed.clone(), pats[0].clone())
+    let job0 = grep_make_job(repo.work_tree, grep_chunk_files(names, 0u64, a), parsed, pats[0].clone())
+    let job1 = grep_make_job(repo.work_tree, grep_chunk_files(names, a, b), parsed, pats[0].clone())
+    let job2 = grep_make_job(repo.work_tree, grep_chunk_files(names, b, c), parsed, pats[0].clone())
+    let job3 = grep_make_job(repo.work_tree, grep_chunk_files(names, c, n), parsed, pats[0].clone())
     Option.Some(grep_fast_parallel(move job0, move job1, move job2, move job3))
 }

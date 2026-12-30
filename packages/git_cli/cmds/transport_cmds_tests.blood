@@ -8,12 +8,12 @@ priv fn transport_args(items: [str]) -> Vec<str> {
     out
 }
 
-priv fn transport_clear() needs { std.sys.Process, std.sys.Stdio.CaptureControl, std.sys.Net } {
+priv fn transport_clear() needs { std.sys.Stdio.CaptureControl } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
 }
 
-priv fn transport_env() needs { std.sys.Process, std.sys.Env.TestControl, std.sys.Net } {
+priv fn transport_env() needs { std.sys.Env.TestControl } {
     std.sys.Env.Test.set("HOME", "/home/tester")
     std.sys.Env.Test.set("USER", "tester")
     std.sys.Env.Test.set("GIT_CONFIG_NOSYSTEM", "1")

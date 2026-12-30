@@ -46,7 +46,7 @@ fn blame_parse(args: Vec<str>) -> BlameOptions fails { CliError } {
             i = i + 1u64
             if i >= args.len() { fail .CommandUsage("error: option `line-range' requires a value\n") }
             let spec = args[i].clone()
-            let comma = try { std.text.find(spec.clone(), ",")? } catch { std.NotFound { .. } => { fail .CommandUsage("fatal: invalid -L range\n") } }
+            let comma = try { std.text.find(spec, ",")? } catch { std.NotFound { .. } => { fail .CommandUsage("fatal: invalid -L range\n") } }
             let a = parse_u64_dec(spec[0..comma].clone()) ?? 1u64
             let tail = spec[comma + 1u64..spec.len()].clone()
             let b = if tail.starts_with("+") { a + (parse_u64_dec(tail[1..tail.len()].clone()) ?? 1u64) - 1u64 } else { parse_u64_dec(tail) ?? a }
@@ -74,7 +74,7 @@ fn blame_tree_blob(git_dir: str, tree_oid: str, path: str) -> Option<str> needs 
     let idx = 0u64
     while idx < parts.len() {
         let comp = parts[idx].clone()
-        let obj: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, current.clone())?) } catch { _ => Option.None }
+        let obj: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, current)?) } catch { _ => Option.None }
         let data = match obj { .Some(v) => if v.kind == "tree" { v.data } else { return Option.None }, .None => return Option.None }
         let len = data.len()
         let i = 0u64
@@ -136,8 +136,8 @@ fn blame_blob_lines(git_dir: str, commit: git_core.Commit, path: str) -> Option<
 }
 
 fn blame_blob_info(git_dir: str, commit: git_core.Commit, path: str) -> Option<(str, Vec<str>)> needs { std.sys.Fs } {
-    let blob_oid = match blame_tree_blob(git_dir, commit.tree.clone(), path.clone()) { .Some(v) => v, .None => return Option.None }
-    let obj: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, blob_oid.clone())?) } catch { _ => Option.None }
+    let blob_oid = match blame_tree_blob(git_dir, commit.tree, path) { .Some(v) => v, .None => return Option.None }
+    let obj: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, blob_oid)?) } catch { _ => Option.None }
     let data = match obj { .Some(v) => v.data, .None => return Option.None }
     let sp = git_core.split_text_bytes(data)
     Option.Some((blob_oid, sp.lines))
@@ -148,7 +148,7 @@ fn blame_first_parent_chain(git_dir: str, tip_oid: str) -> Vec<git_core.CommitNo
     let cur = tip_oid.clone()
     let guard = 0u64
     while guard < 100000u64 {
-        let c: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(git_dir, cur.clone())?) } catch { _ => Option.None }
+        let c: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(git_dir, cur)?) } catch { _ => Option.None }
         match c {
             .Some(commit) => {
                 chain.push(git_core.CommitNode { oid: cur.clone(), commit: commit.clone() })
@@ -171,9 +171,9 @@ fn blame_origins(git_dir: str, tip_oid: str, path: str) -> Vec<BlameLine> needs 
     while ci > 0u64 {
         ci = ci - 1u64
         let node = chain[ci].clone()
-        let blob_oid = match blame_tree_blob(git_dir, node.commit.tree.clone(), path.clone()) { .Some(v) => v, .None => continue }
+        let blob_oid = match blame_tree_blob(git_dir, node.commit.tree, path) { .Some(v) => v, .None => continue }
         if blob_oid == last_blob && origins.len() > 0u64 { continue }
-        let obj: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, blob_oid.clone())?) } catch { _ => Option.None }
+        let obj: Option<git_core.GitObject> = try { Option.Some(git_core.read(git_dir, blob_oid)?) } catch { _ => Option.None }
         let data = match obj { .Some(v) => v.data, .None => continue }
         let new_lines = git_core.split_text_bytes(data).lines
         last_blob = blob_oid.clone()
@@ -186,7 +186,7 @@ fn blame_origins(git_dir: str, tip_oid: str, path: str) -> Vec<BlameLine> needs 
         } else {
             let old_lines: Vec<str> = []
             for o in origins.clone() { old_lines.push(o.content.clone()) }
-            let ops = git_core.myers_diff(old_lines, new_lines.clone())
+            let ops = git_core.myers_diff(old_lines, new_lines)
             let next_origins: Vec<BlameLine> = []
             let old_idx = 0u64
             let new_idx = 0u64
@@ -213,7 +213,7 @@ fn blame_origins(git_dir: str, tip_oid: str, path: str) -> Vec<BlameLine> needs 
 }
 
 fn blame_date(sig: git_core.Signature) -> str {
-    let offset = log_zone_offset(sig.zone.clone())
+    let offset = log_zone_offset(sig.zone)
     let ts = std.time.Timestamp { ns: sig.timestamp * 1000000000i64 }
     let dt = std.time.at_offset(ts, offset)
     let base = std.time.format_civil(dt, "%Y-%m-%d %H:%M:%S")
@@ -221,18 +221,18 @@ fn blame_date(sig: git_core.Signature) -> str {
 }
 
 pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
-    let parsed = try { blame_parse(opts.command_args.clone())? } catch { err => { report_error(err); return exit_code(err) } }
-    let repo = try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
-    let mm_text = mm_default_text(repo.clone(), "")
+    let parsed = try { blame_parse(opts.command_args)? } catch { err => { report_error(err); return exit_code(err) } }
+    let repo = try { open_work_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let mm_text = mm_default_text(repo, "")
     let mm_entries = mm_load(mm_text)
-    let rev_text = if parsed.rev.len() == 0u64 { "HEAD".clone() } else { parsed.rev.clone() }
-    let base = match git_core.parse_revision(repo.git_dir.clone(), rev_text.clone()) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${rev_text}'\n"); return 128 } }
-    let tip = match git_core.peel_to_commit(repo.git_dir.clone(), base.clone()) { .Some(v) => v, .None => { write_stderr("fatal: no such path '${parsed.path}' in ${rev_text}\n"); return 128 } }
-    let path = normalize_spec(parsed.path.clone())
-    let tip_commit: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(repo.git_dir.clone(), tip.clone())?) } catch { _ => Option.None }
-    let exists: Option<str> = match tip_commit { .Some(c) => blame_tree_blob(repo.git_dir.clone(), c.tree.clone(), path.clone()), .None => Option.None }
+    let rev_text = if parsed.rev.len() == 0u64 { "HEAD" } else { parsed.rev.clone() }
+    let base = match git_core.parse_revision(repo.git_dir, rev_text) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${rev_text}'\n"); return 128 } }
+    let tip = match git_core.peel_to_commit(repo.git_dir, base) { .Some(v) => v, .None => { write_stderr("fatal: no such path '${parsed.path}' in ${rev_text}\n"); return 128 } }
+    let path = normalize_spec(parsed.path)
+    let tip_commit: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(repo.git_dir, tip)?) } catch { _ => Option.None }
+    let exists: Option<str> = match tip_commit { .Some(c) => blame_tree_blob(repo.git_dir, c.tree, path), .None => Option.None }
     match exists { .None => { write_stderr("fatal: no such path '${parsed.path}' in ${rev_text}\n"); return 128 }, .Some(_) => () }
-    let origins = blame_origins(repo.git_dir.clone(), tip.clone(), path.clone())
+    let origins = blame_origins(repo.git_dir, tip, path)
     let n = origins.len()
     let end = if parsed.has_range && parsed.end_line <= n { parsed.end_line } else { n }
     let start = if parsed.has_range && parsed.start_line >= 1u64 { parsed.start_line } else { 1u64 }
@@ -253,16 +253,16 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         let oid_now = origins[bi - 1u64].oid.clone()
         if oid_now != scan_oid {
             scan_oid = oid_now.clone()
-            let bc: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(repo.git_dir.clone(), oid_now)?.clone()) } catch { _ => Option.None }
+            let bc: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(repo.git_dir, oid_now)?.clone()) } catch { _ => Option.None }
             scan_commit = bc
             match scan_commit.clone() {
                 .Some(v) => {
                     scan_boundary = v.parents.len() == 0u64
                     if scan_boundary { any_boundary = true }
-                    let ma = mm_apply(mm_entries.clone(), MailContact { name: v.author.name.clone(), email: v.author.email.clone() })
+                    let ma = mm_apply(mm_entries, MailContact { name: v.author.name.clone(), email: v.author.email.clone() })
                     scan_name = ma.name.clone()
                     scan_email = ma.email.clone()
-                    scan_date = blame_date(v.author.clone())
+                    scan_date = blame_date(v.author)
                     if ma.name.len() > max_author { max_author = ma.name.len() }
                 },
                 .None => (),
@@ -283,7 +283,6 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     let cache_commit: Option<git_core.Commit> = Option.None
     let cache_id = ""
     let cache_boundary = false
-    let cache_author_name = ""
     let cache_author_email = ""
     let cache_date = ""
     let cache_author_padded = ""
@@ -297,10 +296,9 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             let bnd = line_boundary[slot]
             cache_boundary = bnd
             if parsed.porcelain {
-                let loaded: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(repo.git_dir.clone(), o.oid.clone())?) } catch { _ => Option.None }
+                let loaded: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(repo.git_dir, o.oid)?) } catch { _ => Option.None }
                 cache_commit = loaded
             } else {
-                cache_author_name = line_names[slot].clone()
                 cache_author_email = line_emails[slot].clone()
                 cache_date = line_dates[slot].clone()
                 cache_author_padded = blame_pad(line_names[slot].clone(), max_author)
@@ -308,11 +306,11 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             if parsed.full_hash {
                 cache_id = if bnd { "^${o.oid[0..39]}" } else { o.oid.clone() }
             } else if bnd {
-                cache_id = "^${git_core.abbreviate_oid(repo.git_dir.clone(), o.oid.clone(), parsed.abbrev)}"
+                cache_id = "^${git_core.abbreviate_oid(repo.git_dir, o.oid, parsed.abbrev)}"
             } else if any_boundary {
-                cache_id = git_core.abbreviate_oid(repo.git_dir.clone(), o.oid.clone(), parsed.abbrev + 1u64)
+                cache_id = git_core.abbreviate_oid(repo.git_dir, o.oid, parsed.abbrev + 1u64)
             } else {
-                cache_id = git_core.abbreviate_oid(repo.git_dir.clone(), o.oid.clone(), parsed.abbrev)
+                cache_id = git_core.abbreviate_oid(repo.git_dir, o.oid, parsed.abbrev)
             }
         }
         let is_boundary = cache_boundary
@@ -327,8 +325,8 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
                 out.push_str("${o.oid} ${o.orig_line} ${fin}\n")
             }
             if parsed.line_porcelain || (is_new && (fin == start || o.oid != prev_oid)) {
-                let ma = mm_apply(mm_entries.clone(), MailContact { name: c.author.name.clone(), email: c.author.email.clone() })
-                let mc = mm_apply(mm_entries.clone(), MailContact { name: c.committer.name.clone(), email: c.committer.email.clone() })
+                let ma = mm_apply(mm_entries, MailContact { name: c.author.name.clone(), email: c.author.email.clone() })
+                let mc = mm_apply(mm_entries, MailContact { name: c.committer.name.clone(), email: c.committer.email.clone() })
                 out.push_str("author ${ma.name}\n")
                 out.push_str("author-mail <${ma.email}>\n")
                 out.push_str("author-time ${c.author.timestamp}\n")
@@ -337,12 +335,12 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
                 out.push_str("committer-mail <${mc.email}>\n")
                 out.push_str("committer-time ${c.committer.timestamp}\n")
                 out.push_str("committer-tz ${c.committer.zone}\n")
-                out.push_str("summary ${git_core.commit_subject(c.message.clone())}\n")
+                out.push_str("summary ${git_core.commit_subject(c.message)}\n")
                 if c.parents.len() > 0u64 {
-                    let pcommit: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(repo.git_dir.clone(), c.parents[0].clone())?) } catch { _ => Option.None }
+                    let pcommit: Option<git_core.Commit> = try { Option.Some(git_core.read_commit(repo.git_dir, c.parents[0].clone())?) } catch { _ => Option.None }
                     match pcommit {
                         .Some(pc) => {
-                            let prev_exists = match blame_tree_blob(repo.git_dir.clone(), pc.tree.clone(), path.clone()) { .Some(_) => true, .None => false }
+                            let prev_exists = match blame_tree_blob(repo.git_dir, pc.tree, path) { .Some(_) => true, .None => false }
                             if prev_exists { out.push_str("previous ${c.parents[0]} ${path}\n") }
                         },
                         .None => (),
@@ -353,7 +351,7 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             }
             out.push_str("\t${o.content}\n")
         } else {
-            out.push_str(cache_id.clone())
+            out.push_str(cache_id)
             let num_s = "${fin}"
             let pad_spaces = if num_width > num_s.len() { num_width - num_s.len() } else { 0u64 }
             if parsed.suppress_author {
@@ -364,9 +362,9 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
                 out.push_str(") ")
             } else if parsed.show_email {
                 out.push_str(" (<")
-                out.push_str(cache_author_email.clone())
+                out.push_str(cache_author_email)
                 out.push_str("> ")
-                out.push_str(cache_date.clone())
+                out.push_str(cache_date)
                 out.push_byte(32u8)
                 let ps = 0u64
                 while ps < pad_spaces { out.push_byte(32u8); ps = ps + 1u64 }
@@ -374,20 +372,20 @@ pub fn run_blame(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
                 out.push_str(") ")
             } else {
                 out.push_str(" (")
-                out.push_str(cache_author_padded.clone())
+                out.push_str(cache_author_padded)
                 out.push_byte(32u8)
-                out.push_str(cache_date.clone())
+                out.push_str(cache_date)
                 out.push_byte(32u8)
                 let ps = 0u64
                 while ps < pad_spaces { out.push_byte(32u8); ps = ps + 1u64 }
                 out.push_str(num_s)
                 out.push_str(") ")
             }
-            out.push_str(o.content.clone())
+            out.push_str(o.content)
             out.push_byte(10u8)
         }
         prev_oid = o.oid.clone()
-        prev_orig = o.orig_line.clone()
+        prev_orig = o.orig_line
         fin = fin + 1u64
     }
     if out.len() > 0u64 { write_stdout(out.into_str_lossy()) }

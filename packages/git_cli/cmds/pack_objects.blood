@@ -7,8 +7,8 @@ fn pack_objects_usage() -> str {
 fn pack_objects_remove_set(oids: Vec<str>, excluded: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     for oid in oids.clone() {
-        let skip = for e in excluded.clone() {
-            if e == oid { break true }
+        let skip = for ei in 0..excluded.len() {
+            if excluded[ei] == oid { break true }
         } else { false }
         if !skip { out.push(oid.clone()) }
     }
@@ -56,24 +56,24 @@ pub fn run_pack_objects(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.S
         if positional.len() == 0u64 { write_stderr("fatal: base-name is required without --stdout\n"); return 128 }
         positional[0].clone()
     }
-    let git_dir = try { pack_require_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     let tips: Vec<str> = []
     let excludes: Vec<str> = []
     if all {
-        for tip in git_core.collect_ref_tips(git_dir.clone(), true) { tips.push(tip.clone()) }
+        for tip in git_core.collect_ref_tips(git_dir, true) { tips.push(tip.clone()) }
     }
     let r = 1u64
     while r < positional.len() {
         let spec = positional[r].clone()
         if spec.starts_with("^") {
-            match git_core.parse_revision(git_dir.clone(), spec[1..spec.len()].clone()) {
+            match git_core.parse_revision(git_dir, spec[1..spec.len()].clone()) {
                 .Some(oid) => excludes.push(oid.clone()),
                 .None => { write_stderr("fatal: bad revision '${spec}'\n"); return 128 }
             }
         } else if spec == "--not" {
             let _ = spec
         } else {
-            match git_core.parse_revision(git_dir.clone(), spec.clone()) {
+            match git_core.parse_revision(git_dir, spec) {
                 .Some(oid) => tips.push(oid.clone()),
                 .None => { write_stderr("fatal: bad revision '${spec}'\n"); return 128 }
             }
@@ -84,41 +84,41 @@ pub fn run_pack_objects(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.S
         let raw = try { read_stdin_bytes()? } catch { err => { report_error(err); return exit_code(err) } }
         let text = try { bytes_to_utf8(raw, "stdin")? } catch { err => { report_error(err); return exit_code(err) } }
         let not_mode = false
-        for line_raw in std.text.lines(text.clone()) {
+        for line_raw in std.text.lines(text) {
             let line = line_raw.trim()
             if line.len() == 0u64 { continue }
             if line == "--not" { not_mode = true; continue }
             if line == "--all" {
-                for tip in git_core.collect_ref_tips(git_dir.clone(), true) {
+                for tip in git_core.collect_ref_tips(git_dir, true) {
                     if not_mode { excludes.push(tip.clone()) } else { tips.push(tip.clone()) }
                 }
                 continue
             }
             let spec = if line.starts_with("^") { line[1..line.len()].clone() } else { line.clone() }
-            let target = match git_core.parse_revision(git_dir.clone(), spec.clone()) { .Some(oid) => oid, .None => match git_core.parse_revision(git_dir.clone(), line.clone()) { .Some(oid) => oid, .None => { write_stderr("fatal: bad revision '${line}'\n"); return 128 } } }
+            let target = match git_core.parse_revision(git_dir, spec) { .Some(oid) => oid, .None => match git_core.parse_revision(git_dir, line) { .Some(oid) => oid, .None => { write_stderr("fatal: bad revision '${line}'\n"); return 128 } } }
             if not_mode || line.starts_with("^") { excludes.push(target.clone()) } else { tips.push(target.clone()) }
         }
     }
-    let inc_all = try { git_core.collect_reachable_oids(git_dir.clone(), tips)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
-    let exc_all = if excludes.len() > 0u64 { try { git_core.collect_reachable_oids(git_dir.clone(), excludes)? } catch { git_core.GitError.Message(_) => [] } } else { Vec.new<str>() }
+    let inc_all = try { git_core.collect_reachable_oids(git_dir, tips)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let exc_all = if excludes.len() > 0u64 { try { git_core.collect_reachable_oids(git_dir, excludes)? } catch { git_core.GitError.Message(_) => [] } } else { Vec.new<str>() }
     let oids = pack_objects_remove_set(inc_all, exc_all)
-    let built = try { git_core.build_pack(git_dir.clone(), oids, ofs_delta, window, max_depth)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let built = try { git_core.build_pack(git_dir, oids, ofs_delta, window, max_depth)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     if to_stdout {
         write_stdout_bytes(built.raw)
         return 0u8
     }
-    let base = pack_resolve_path(opts.cwd.clone(), base_raw)
-    let parent = std.path.parent(base.clone()) ?? ""
+    let base = pack_resolve_path(opts.cwd, base_raw)
+    let parent = std.path.parent(base) ?? ""
     if parent.len() > 0u64 {
-        let parent_exists = try { std.sys.Fs.exists(parent.clone())? } catch { std.sys.IoError { .. } => false }
+        let parent_exists = try { std.sys.Fs.exists(parent)? } catch { std.sys.IoError { .. } => false }
         if !parent_exists { write_stderr("fatal: could not create '${parent}': No such file or directory\n"); return 128 }
     }
     let pack_path = "${base}-${built.checksum}.pack"
     let idx_path = "${base}-${built.checksum}.idx"
-    let idx_raw = try { git_core.encode_pack_index(built.checksum.clone(), built.entries)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let idx_raw = try { git_core.encode_pack_index(built.checksum, built.entries)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     try {
-        pack_fs_write_atomic(pack_path.clone(), built.raw)?
-        pack_fs_write_atomic(idx_path.clone(), idx_raw)?
+        pack_fs_write_atomic(pack_path, built.raw)?
+        pack_fs_write_atomic(idx_path, idx_raw)?
     } catch { err => { report_error(err); return exit_code(err) } }
     let _ = quiet
     write_stdout("${built.checksum}\n")

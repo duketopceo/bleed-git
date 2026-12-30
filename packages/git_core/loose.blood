@@ -198,7 +198,7 @@ pub fn replacement_oid(git_dir: str, oid: str) -> Option<str> needs { std.sys.Fs
 }
 
 pub fn read(git_dir: str, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
-    match replacement_oid(git_dir, oid.clone()) {
+    match replacement_oid(git_dir, oid) {
         .Some(target) => read_depth(git_dir, target, 0u64)?,
         .None => read_depth(git_dir, oid, 0u64)?
     }

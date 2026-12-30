@@ -19,17 +19,17 @@ pub struct PktIo {
 
 pub fn pktio_connected(move fd: std.os.Fd) -> PktIo {
     let raw = std.os.into_raw(move fd)
-    PktIo { fd: raw, is_stdio: false, buf: std.bytes.Bytes.with_capacity(65536u64), is_memory: false, mem_out: [], is_http: false, http_url: http_url_empty(), http_service: "".clone() }
+    PktIo { fd: raw, is_stdio: false, buf: std.bytes.Bytes.with_capacity(65536u64), is_memory: false, mem_out: [], is_http: false, http_url: http_url_empty(), http_service: "" }
 }
 
 pub fn pktio_stdio() -> PktIo {
-    PktIo { fd: -1i32, is_stdio: true, buf: std.bytes.Bytes.with_capacity(65536u64), is_memory: false, mem_out: [], is_http: false, http_url: http_url_empty(), http_service: "".clone() }
+    PktIo { fd: -1i32, is_stdio: true, buf: std.bytes.Bytes.with_capacity(65536u64), is_memory: false, mem_out: [], is_http: false, http_url: http_url_empty(), http_service: "" }
 }
 
 pub fn pktio_memory(input: [u8]) -> PktIo {
     let buf = std.bytes.Bytes.with_capacity(65536u64)
     buf.push_bytes(input)
-    PktIo { fd: -1i32, is_stdio: false, buf: buf, is_memory: true, mem_out: [], is_http: false, http_url: http_url_empty(), http_service: "".clone() }
+    PktIo { fd: -1i32, is_stdio: false, buf: buf, is_memory: true, mem_out: [], is_http: false, http_url: http_url_empty(), http_service: "" }
 }
 
 pub fn pktio_memory_output(mut io: PktIo) -> Vec<u8> {
@@ -37,11 +37,11 @@ pub fn pktio_memory_output(mut io: PktIo) -> Vec<u8> {
 }
 
 pub fn pktio_http_open(raw_url: str) -> PktIo needs { std.sys.Net, std.sys.Fs } fails { NetError } {
-    let url = try { parse_http_url(raw_url.clone())? } catch { HttpError.Message(text) => fail .Message(text.clone()) }
+    let url = try { parse_http_url(raw_url)? } catch { HttpError.Message(text) => fail .Message(text.clone()) }
     if url.scheme == "https" {
         fail .Message("HTTPS is not supported in this build (TLS certificate verification is unavailable); refusing to connect without verification")
     }
-    let resp = try { http_request("GET".clone(), url.clone(), "/info/refs?service=git-upload-pack".clone(), "".clone(), Option.Some("version=2".clone()), std.bytes.of_str(""))? } catch { HttpError.Message(text) => fail .Message(text.clone()) }
+    let resp = try { http_request("GET", url, "/info/refs?service=git-upload-pack", "", Option.Some("version=2"), std.bytes.of_str(""))? } catch { HttpError.Message(text) => fail .Message(text.clone()) }
     if resp.status != 200u64 {
         fail .Message("remote HTTP server returned status ${resp.status} for /info/refs")
     }
@@ -61,7 +61,7 @@ pub fn pktio_http_open(raw_url: str) -> PktIo needs { std.sys.Net, std.sys.Fs } 
         buf.push_byte(body.byte(idx))
         idx = idx + 1u64
     }
-    PktIo { fd: -1i32, is_stdio: false, buf: buf, is_memory: false, mem_out: [], is_http: true, http_url: url.clone(), http_service: "git-upload-pack".clone() }
+    PktIo { fd: -1i32, is_stdio: false, buf: buf, is_memory: false, mem_out: [], is_http: true, http_url: url.clone(), http_service: "git-upload-pack" }
 }
 
 pub fn pktio_close_conn(mut io: PktIo) needs { std.sys.Net } {
@@ -135,16 +135,16 @@ fn pktio_write_raw(mut io: PktIo, bytes: [u8]) -> () needs { std.sys.Net, std.sy
             idx = idx + 1u64
         }
         let resp = try {
-            http_request("POST".clone(), io.http_url.clone(), "/${io.http_service}".clone(), "application/x-${io.http_service}-request".clone(), Option.Some("version=2".clone()), body.clone())?
+            http_request("POST", io.http_url, "/${io.http_service}".clone(), "application/x-${io.http_service}-request".clone(), Option.Some("version=2"), body)?
         } catch { HttpError.Message(text) => fail .Message(text.clone()) }
         if resp.status != 200u64 {
             fail .Message("remote HTTP server returned status ${resp.status} for /${io.http_service}")
         }
         if resp.temp_path.len() > 0u64 {
-            let opened = try { std.sys.Fs.open(resp.temp_path.clone(), .Read)? } catch { std.sys.IoError { .. } => fail .Message("could not open HTTP response temp file") }
+            let opened = try { std.sys.Fs.open(resp.temp_path, .Read)? } catch { std.sys.IoError { .. } => fail .Message("could not open HTTP response temp file") }
             io.fd = std.os.into_raw(move opened)
             io.buf.clear()
-            let _ = try { std.sys.Fs.remove(resp.temp_path.clone())?; true } catch { std.sys.IoError { .. } => false }
+            let _ = try { std.sys.Fs.remove(resp.temp_path)?; true } catch { std.sys.IoError { .. } => false }
         } else {
             io.buf = resp.body
         }
@@ -283,7 +283,7 @@ pub fn v2_service_request_payload(path: str, url: GitUrl) -> Vec<u8> {
 
 pub fn v2_handshake(mut io: PktIo, url: GitUrl) -> git_core.ProtocolCaps needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
     if !io.is_http {
-        let request = v2_service_request_payload(url.path.clone(), url)
+        let request = v2_service_request_payload(url.path, url)
         pktio_write_bytes(mut io, request)?
     }
     v2_read_handshake(mut io)?
@@ -417,7 +417,7 @@ pub fn v2_read_pack_response(mut io: PktIo, quiet: bool) -> Vec<u8> needs { std.
     }
 }
 
-pub fn v2_receive_pack_compact(mut io: PktIo, quiet: bool) -> u64 needs { std.sys.Net, std.sys.Stdio, std.sys.Fs } fails { NetError } {
+pub fn v2_receive_pack_compact(mut io: PktIo, quiet: bool) -> u64 needs { std.sys.Stdio } fails { NetError } {
     let pos = 0u64
     let write_pos = 0u64
     let in_pack = false

@@ -144,9 +144,9 @@ fn push_git_dir_at(path: str) -> Option<str> needs { std.sys.Fs } {
     git_dir_for_upload_path(path)
 }
 
-fn push_remote_name_resolve(opts: GlobalOptions, cfg: git_core.Config, raw: str) -> (str, str, bool) needs { std.sys.Fs, std.sys.Env } {
-    let push_url = git_core.config_get(cfg.clone(), "remote.${raw}.pushurl")
-    let fetch_url = git_core.config_get(cfg.clone(), "remote.${raw}.url")
+fn push_remote_name_resolve(opts: GlobalOptions, cfg: git_core.Config, raw: str) -> (str, str, bool) {
+    let push_url = git_core.config_get(cfg, "remote.${raw}.pushurl")
+    let fetch_url = git_core.config_get(cfg, "remote.${raw}.url")
     let matched = match push_url { .Some(v) => if v.len() > 0u64 { true } else { false }, .None => false }
     if matched || (fetch_url is .Some(_)) {
         let url = match push_url {
@@ -174,36 +174,36 @@ fn push_resolve_source(git_dir: str, raw: str) -> Option<(str, str)> needs { std
     if raw == "HEAD" {
         let oid: Option<str> = try { git_core.resolve_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
         return match oid {
-            .Some(value) => .Some((value.clone(), "HEAD".clone())),
+            .Some(value) => .Some((value.clone(), "HEAD")),
             .None => Option.None,
         }
     }
     if raw.starts_with("refs/") {
-        let oid: Option<str> = try { git_core.resolve_ref(git_dir, raw.clone())? } catch { git_core.GitError.Message(_) => Option.None }
+        let oid: Option<str> = try { git_core.resolve_ref(git_dir, raw)? } catch { git_core.GitError.Message(_) => Option.None }
         return match oid {
             .Some(value) => .Some((value.clone(), raw.clone())),
             .None => Option.None,
         }
     }
-    if raw.len() == 40u64 && git_core.is_hex_oid(raw.clone()) {
-        if git_core.object_exists(git_dir, raw.clone()) {
-            return .Some((raw.clone(), "".clone()))
+    if raw.len() == 40u64 && git_core.is_hex_oid(raw) {
+        if git_core.object_exists(git_dir, raw) {
+            return .Some((raw.clone(), ""))
         }
         return .None
     }
     let branch = "refs/heads/${raw}"
-    let branch_oid: Option<str> = try { git_core.resolve_ref(git_dir, branch.clone())? } catch { git_core.GitError.Message(_) => Option.None }
+    let branch_oid: Option<str> = try { git_core.resolve_ref(git_dir, branch)? } catch { git_core.GitError.Message(_) => Option.None }
     match branch_oid {
         .Some(value) => return .Some((value.clone(), branch.clone())),
         .None => (),
     }
     let tag = "refs/tags/${raw}"
-    let tag_oid: Option<str> = try { git_core.resolve_ref(git_dir, tag.clone())? } catch { git_core.GitError.Message(_) => Option.None }
+    let tag_oid: Option<str> = try { git_core.resolve_ref(git_dir, tag)? } catch { git_core.GitError.Message(_) => Option.None }
     match tag_oid {
         .Some(value) => return .Some((value.clone(), tag.clone())),
         .None => (),
     }
-    let generic: Option<str> = try { git_core.resolve_ref(git_dir, raw.clone())? } catch { git_core.GitError.Message(_) => Option.None }
+    let generic: Option<str> = try { git_core.resolve_ref(git_dir, raw)? } catch { git_core.GitError.Message(_) => Option.None }
     match generic {
         .Some(value) => .Some((value.clone(), raw.clone())),
         .None => Option.None,
@@ -236,11 +236,11 @@ fn push_collect_trees(git_dir: str, tree_oid: str, mut set: Set<str>) needs { st
     if set.contains(tree_oid.clone()) {
         return ()
     }
-    let entries = try { git_core.read_tree(git_dir, tree_oid.clone())? } catch { git_core.GitError.Message(_) => return () }
+    let entries = try { git_core.read_tree(git_dir, tree_oid)? } catch { git_core.GitError.Message(_) => return () }
     let _ = set.insert(tree_oid.clone())
     for entry in entries {
         if git_core.mode_is_tree(entry.mode) {
-            push_collect_trees(git_dir, entry.oid.clone(), mut set)
+            push_collect_trees(git_dir, entry.oid, mut set)
         }
     }
 }
@@ -252,13 +252,13 @@ fn push_add_candidate(mut set: Set<str>, oid: str) {
 }
 
 fn push_collect_missing_for_commit(git_dir: str, new_oid: str, excluded: Vec<str>, mut set: Set<str>) needs { std.sys.Fs } {
-    let nodes = try { git_core.walk_tips(git_dir, [new_oid.clone()], excluded.clone())? } catch { git_core.GitError.Message(_) => [] }
+    let nodes = try { git_core.walk_tips(git_dir, [new_oid.clone()], excluded)? } catch { git_core.GitError.Message(_) => [] }
     if nodes.len() == 0u64 {
         return ()
     }
     for node in nodes.clone() {
-        push_add_candidate(mut set, node.oid.clone())
-        push_collect_trees(git_dir, node.commit.tree.clone(), mut set)
+        push_add_candidate(mut set, node.oid)
+        push_collect_trees(git_dir, node.commit.tree, mut set)
         if node.commit.parents.len() == 0u64 {
             let all = try { git_core.collect_reachable_oids(git_dir, [node.oid.clone()])? } catch { git_core.GitError.Message(_) => [] }
             for oid in all {
@@ -266,10 +266,10 @@ fn push_collect_missing_for_commit(git_dir: str, new_oid: str, excluded: Vec<str
             }
         } else {
             for parent in node.commit.parents.clone() {
-                let entries = try { git_core.diff_commit_trees(git_dir, Option.Some(parent.clone()), node.oid.clone(), git_core.default_diff_options())? } catch { git_core.GitError.Message(_) => [] }
+                let entries = try { git_core.diff_commit_trees(git_dir, Option.Some(parent.clone()), node.oid, git_core.default_diff_options())? } catch { git_core.GitError.Message(_) => [] }
                 for entry in entries {
                     if entry.status != "D" {
-                        push_add_candidate(mut set, entry.new_oid.clone())
+                        push_add_candidate(mut set, entry.new_oid)
                     }
                 }
             }
@@ -280,15 +280,15 @@ fn push_collect_missing_for_commit(git_dir: str, new_oid: str, excluded: Vec<str
 fn push_collect_missing_objects(local_git: str, remote_git: str, tips: Vec<str>, excluded: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
     let candidates: Set<str> = Set.new<str>()
     for tip in tips.clone() {
-        let peeled = try { git_core.peel_object(local_git, tip.clone())? } catch { git_core.GitError.Message(_) => ("".clone(), "".clone()) }
+        let peeled = try { git_core.peel_object(local_git, tip)? } catch { git_core.GitError.Message(_) => ("", "") }
         if peeled.0 == "commit" {
             if peeled.1 == tip {
-                push_collect_missing_for_commit(local_git, tip.clone(), excluded.clone(), mut candidates)
+                push_collect_missing_for_commit(local_git, tip, excluded, mut candidates)
             } else {
-                push_add_candidate(mut candidates, tip.clone())
-                let nodes = try { git_core.walk_tips(local_git, [peeled.1.clone()], excluded.clone())? } catch { git_core.GitError.Message(_) => [] }
+                push_add_candidate(mut candidates, tip)
+                let nodes = try { git_core.walk_tips(local_git, [peeled.1.clone()], excluded)? } catch { git_core.GitError.Message(_) => [] }
                 if nodes.len() > 0u64 {
-                    push_collect_missing_for_commit(local_git, peeled.1.clone(), excluded.clone(), mut candidates)
+                    push_collect_missing_for_commit(local_git, peeled.1, excluded, mut candidates)
                 }
             }
         } else {
@@ -302,7 +302,7 @@ fn push_collect_missing_objects(local_git: str, remote_git: str, tips: Vec<str>,
     }
     let missing: Vec<str> = []
     for oid in candidates.items_view() {
-        if !git_core.object_exists(remote_git, oid.clone()) {
+        if !git_core.object_exists(remote_git, oid) {
             missing.push(oid.clone())
         }
     }
@@ -343,7 +343,7 @@ fn push_status_text(plan: PushPlan) -> str {
 }
 
 fn push_porcelain_line(plan: PushPlan) -> str {
-    let src = if plan.src_disp == "HEAD" { "HEAD".clone() } else if plan.src_full.len() > 0u64 { plan.src_full.clone() } else { plan.src_disp.clone() }
+    let src = if plan.src_disp == "HEAD" { "HEAD" } else if plan.src_full.len() > 0u64 { plan.src_full.clone() } else { plan.src_disp.clone() }
     let dst = plan.dst_full.clone()
     if plan.status == "new" {
         let kind = if plan.dst_full.starts_with("refs/tags/") { "[new tag]" } else { "[new branch]" }
@@ -380,11 +380,11 @@ fn push_configure_upstream(git_dir: str, branch: str, remote_name: str, dst_full
     let _ = try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?; true } catch { std.sys.IoError { .. } => false }
 }
 
-pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, opts: GlobalOptions, p: PushOptions, branch: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, opts: GlobalOptions, p: PushOptions, branch: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let local_git = git_dir
     let remote_path = if remote_path_raw.starts_with("file://") { push_local_from_file_url(remote_path_raw) } else { remote_path_raw }
-    let resolved_remote = if std.path.is_abs(remote_path.clone()) { std.path.normalize(remote_path.clone()) } else { std.path.normalize(std.path.join(opts.cwd.clone(), remote_path.clone())) }
-    let remote_git = match push_git_dir_at(resolved_remote.clone()) {
+    let resolved_remote = if std.path.is_abs(remote_path) { std.path.normalize(remote_path) } else { std.path.normalize(std.path.join(opts.cwd, remote_path)) }
+    let remote_git = match push_git_dir_at(resolved_remote) {
         .Some(value) => value,
         .None => {
             let err = CliError.Fatal("fatal: '${display}' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n")
@@ -395,7 +395,6 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
 
     let cfg = try { load_local_config(local_git)? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
     let head_target_local: Option<str> = try { git_core.read_symbolic_ref(local_git, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
-    let head_oid_local: Option<str> = try { git_core.resolve_ref(local_git, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
     let head_target_remote: Option<str> = try { git_core.read_symbolic_ref(remote_git, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
     let remote_cfg = try { load_local_config(remote_git)? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
     let remote_bare = match git_core.config_get(remote_cfg, "core.bare") {
@@ -406,7 +405,7 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
     let specs: Vec<git_core.PushRefspec> = []
     if p.mirror {
         for raw in p.spec_args.clone() {
-            match git_core.parse_push_refspec(raw.clone(), p.delete) {
+            match git_core.parse_push_refspec(raw, p.delete) {
                 .Some(spec) => specs.push(spec),
                 .None => (),
             }
@@ -419,7 +418,7 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
         }
     } else {
         for raw in p.spec_args.clone() {
-            match git_core.parse_push_refspec(raw.clone(), p.delete) {
+            match git_core.parse_push_refspec(raw, p.delete) {
                 .Some(spec) => specs.push(spec),
                 .None => {
                     write_stderr("error: invalid refspec '${raw}'\n")
@@ -447,14 +446,14 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
     if specs.len() == 0u64 && !p.delete && !p.tags && !p.all && !p.mirror {
         match head_target_local.clone() {
             .Some(target) => {
-                let short = push_strip_ref(target.clone())
-                let configured_remote = git_core.config_get(cfg.clone(), "branch.${short}.remote")
-                let configured_merge = git_core.config_get(cfg.clone(), "branch.${short}.merge")
+                let short = push_strip_ref(target)
+                let configured_remote = git_core.config_get(cfg, "branch.${short}.remote")
+                let configured_merge = git_core.config_get(cfg, "branch.${short}.merge")
                 let dst = match configured_merge {
                     .Some(merge) => if configured_remote is .Some(_) || p.has_repo_arg { merge.clone() } else { target.clone() },
                     .None => target.clone(),
                 }
-                specs.push(git_core.PushRefspec { force: p.force, src: "HEAD".clone(), dst: dst.clone(), delete: false })
+                specs.push(git_core.PushRefspec { force: p.force, src: "HEAD", dst: dst.clone(), delete: false })
             }
             .None => {
                 write_stderr("fatal: You are not currently on a branch.\nTo push the history leading to the current (detached HEAD)\nstate now, use\n\n    git push ${display} HEAD:<name-of-remote-branch>\n")
@@ -472,7 +471,7 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
     let remote_missing_local = false
     for entry in remote_refs.clone() {
         remote_all_oids.push(entry.oid.clone())
-        if !git_core.object_exists(local_git, entry.oid.clone()) {
+        if !git_core.object_exists(local_git, entry.oid) {
             remote_missing_local = true
         }
     }
@@ -487,19 +486,19 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
         let delete_spec = spec.delete || src_raw.len() == 0u64
         if delete_spec {
             let dst_full = if dst_raw.starts_with("refs/") { dst_raw.clone() } else { "refs/heads/${dst_raw}" }
-            let old_opt: Option<str> = try { git_core.resolve_ref(remote_git, dst_full.clone())? } catch { git_core.GitError.Message(_) => Option.None }
+            let old_opt: Option<str> = try { git_core.resolve_ref(remote_git, dst_full)? } catch { git_core.GitError.Message(_) => Option.None }
             let old_oid = match old_opt {
                 .Some(v) => v.clone(),
                 .None => git_core.ZERO_OID.clone(),
             }
-            let dst_disp = push_strip_ref(dst_full.clone())
-            let plan = PushPlan { src_disp: "".clone(), src_full: "".clone(), dst_full: dst_full.clone(), dst_disp: dst_disp, old_oid: old_oid.clone(), new_oid: git_core.ZERO_OID.clone(), delete: true, force: force, status: "delete".clone(), reason: "".clone(), sent_index: sent_indices.len() }
+            let dst_disp = push_strip_ref(dst_full)
+            let plan = PushPlan { src_disp: "", src_full: "", dst_full: dst_full.clone(), dst_disp: dst_disp, old_oid: old_oid.clone(), new_oid: git_core.ZERO_OID.clone(), delete: true, force: force, status: "delete", reason: "", sent_index: sent_indices.len() }
             sent_indices.push(plans.len())
             sent_commands.push(git_core.ReceiveCommand { old_oid: old_oid.clone(), new_oid: git_core.ZERO_OID.clone(), refname: dst_full.clone() })
             plans.push(plan)
             continue
         }
-        let resolved = push_resolve_source(local_git, src_raw.clone())
+        let resolved = push_resolve_source(local_git, src_raw)
         let (src_oid, src_full) = match resolved {
             .Some(pair) => (pair.0.clone(), pair.1.clone()),
             .None => {
@@ -508,35 +507,35 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
             }
         }
         let src_was_head = src_raw == "HEAD"
-        let dst_full = match push_expand_dst(dst_raw.clone(), src_full.clone(), head_target_local.clone(), src_was_head) {
+        let dst_full = match push_expand_dst(dst_raw, src_full, head_target_local, src_was_head) {
             .Some(value) => value,
             .None => {
                 write_stderr("fatal: You are not currently on a branch.\n")
                 return 128
             }
         }
-        if !git_core.is_valid_refname(dst_full.clone()) || !dst_full.starts_with("refs/") {
+        if !git_core.is_valid_refname(dst_full) || !dst_full.starts_with("refs/") {
             write_stderr("error: unable to push to unqualified destination: ${dst_full}\n")
             return 1
         }
-        let old_opt: Option<str> = try { git_core.resolve_ref(remote_git, dst_full.clone())? } catch { git_core.GitError.Message(_) => Option.None }
+        let old_opt: Option<str> = try { git_core.resolve_ref(remote_git, dst_full)? } catch { git_core.GitError.Message(_) => Option.None }
         let old_oid = match old_opt {
             .Some(v) => v.clone(),
             .None => git_core.ZERO_OID.clone(),
         }
-        let src_disp = if src_raw == "HEAD" { "HEAD".clone() } else { push_strip_ref(src_full.clone()) }
-        let dst_disp = push_strip_ref(dst_full.clone())
-        let mut_plan = PushPlan { src_disp: src_disp, src_full: src_full.clone(), dst_full: dst_full.clone(), dst_disp: dst_disp, old_oid: old_oid.clone(), new_oid: src_oid.clone(), delete: false, force: force, status: "new".clone(), reason: "".clone(), sent_index: 0u64 }
+        let src_disp = if src_raw == "HEAD" { "HEAD" } else { push_strip_ref(src_full) }
+        let dst_disp = push_strip_ref(dst_full)
+        let mut_plan = PushPlan { src_disp: src_disp, src_full: src_full.clone(), dst_full: dst_full.clone(), dst_disp: dst_disp, old_oid: old_oid.clone(), new_oid: src_oid.clone(), delete: false, force: force, status: "new", reason: "", sent_index: 0u64 }
         if old_oid == src_oid {
-            mut_plan.status = "up_to_date".clone()
+            mut_plan.status = "up_to_date"
             plans.push(mut_plan)
             continue
         }
         if !remote_bare {
-            match head_target_remote.clone() {
+            match head_target_remote {
                 .Some(target) => if target == dst_full {
-                    mut_plan.status = "remote_rejected".clone()
-                    mut_plan.reason = "branch is currently checked out".clone()
+                    mut_plan.status = "remote_rejected"
+                    mut_plan.reason = "branch is currently checked out"
                     plans.push(mut_plan)
                     continue
                 },
@@ -544,31 +543,31 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
             }
         }
         if remote_missing_local && old_oid != git_core.ZERO_OID {
-            mut_plan.status = "rejected".clone()
-            mut_plan.reason = "fetch first".clone()
+            mut_plan.status = "rejected"
+            mut_plan.reason = "fetch first"
             plans.push(mut_plan)
             continue
         }
         if old_oid != git_core.ZERO_OID && !force {
-            if !git_core.object_exists(local_git, old_oid.clone()) {
-                mut_plan.status = "rejected".clone()
-                mut_plan.reason = "fetch first".clone()
+            if !git_core.object_exists(local_git, old_oid) {
+                mut_plan.status = "rejected"
+                mut_plan.reason = "fetch first"
                 plans.push(mut_plan)
                 continue
             }
-            let is_ff = git_core.is_ancestor(local_git, old_oid.clone(), src_oid.clone())
+            let is_ff = git_core.is_ancestor(local_git, old_oid, src_oid)
             if !is_ff {
-                mut_plan.status = "rejected".clone()
-                mut_plan.reason = "non-fast-forward".clone()
+                mut_plan.status = "rejected"
+                mut_plan.reason = "non-fast-forward"
                 plans.push(mut_plan)
                 continue
             }
         }
         if old_oid == git_core.ZERO_OID {
-            mut_plan.status = "new".clone()
+            mut_plan.status = "new"
         } else {
-            let is_ff = git_core.object_exists(local_git, old_oid.clone()) && git_core.is_ancestor(local_git, old_oid.clone(), src_oid.clone())
-            mut_plan.status = if is_ff { "ff".clone() } else { "forced".clone() }
+            let is_ff = git_core.object_exists(local_git, old_oid) && git_core.is_ancestor(local_git, old_oid, src_oid)
+            mut_plan.status = if is_ff { "ff" } else { "forced" }
         }
         mut_plan.sent_index = sent_indices.len()
         sent_indices.push(plans.len())
@@ -584,7 +583,7 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
             }
         }
         if tips.len() > 0u64 {
-            let missing = push_collect_missing_objects(local_git, remote_git, tips.clone(), remote_all_oids.clone())
+            let missing = push_collect_missing_objects(local_git, remote_git, tips, remote_all_oids)
             if missing.len() > 0u64 {
                 let built = try { git_core.build_pack(local_git, missing, true, 10u64, 50u64)? } catch { git_core.GitError.Message(text) => {
                     write_stderr("fatal: could not build pack: ${text}\n")
@@ -600,11 +599,11 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
         }
         let request = git_core.ReceiveRequest {
             commands: sent_commands.clone(),
-            caps: ["report-status".clone()],
+            caps: ["report-status"],
             pack_offset: 0u64,
         }
-        let ident = committer_ident(opts.clone(), Option.Some(git_core.Repo { git_dir: local_git.clone(), work_tree: Option.None, is_bare: false }))
-        let outcome = receive_apply_request(remote_git, request, Option.None, ident, "push".clone())
+        let ident = committer_ident(opts, Option.Some(git_core.Repo { git_dir: local_git.clone(), work_tree: Option.None, is_bare: false }))
+        let outcome = receive_apply_request(remote_git, request, Option.None, ident, "push")
         let mut_result_index = 0u64
         while mut_result_index < outcome.results.len() && mut_result_index < sent_indices.len() {
             let result = outcome.results[mut_result_index].clone()
@@ -612,7 +611,7 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
             if plan_index < plans.len() {
                 let plan = plans[plan_index]
                 if !result.ok {
-                    plan.status = "remote_rejected".clone()
+                    plan.status = "remote_rejected"
                     plan.reason = result.reason.clone()
                 }
                 plans[plan_index] = plan
@@ -624,7 +623,7 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
     let failed = false
     let printed = false
     for plan in plans.clone() {
-        if push_plan_failed(plan.clone()) {
+        if push_plan_failed(plan) {
             failed = true
         }
         if plan.status != "up_to_date" {
@@ -646,7 +645,7 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
                 if plan.status == "delete" && plan.old_oid == git_core.ZERO_OID {
                     write_stderr("remote: warning: deleting a non-existent ref\n")
                 }
-                let line = push_status_text(plan.clone())
+                let line = push_status_text(plan)
                 if line.len() > 0u64 {
                     write_stderr(line)
                 }
@@ -668,7 +667,7 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
     if p.set_upstream {
         match branch {
             .Some(branch_name) => {
-                let branch_short = push_strip_ref(branch_name.clone())
+                let branch_short = push_strip_ref(branch_name)
                 let upstream_dst = ""
                 for plan in plans.clone() {
                     if plan.status == "new" || plan.status == "ff" || plan.status == "forced" {
@@ -678,7 +677,7 @@ pub fn push_local_transport(git_dir: str, remote_path_raw: str, display: str, op
                     }
                 }
                 if upstream_dst.len() > 0u64 {
-                    let remote_name = if p.has_repo_arg { p.repo_arg.clone() } else { "origin".clone() }
+                    let remote_name = if p.has_repo_arg { p.repo_arg.clone() } else { "origin" }
                     push_configure_upstream(local_git, branch_short, remote_name, upstream_dst)
                 }
             }
@@ -742,7 +741,7 @@ fn push_parse_advertisement(raw: [u8]) -> Vec<git_core.RefEntry> {
 }
 
 fn push_parse_report(raw: [u8]) -> (str, Vec<(str, bool, str)>) {
-    let unpack = "ok".clone()
+    let unpack = "ok"
     let results: Vec<(str, bool, str)> = []
     let pos = 0u64
     while pos < raw.len() {
@@ -762,12 +761,12 @@ fn push_parse_report(raw: [u8]) -> (str, Vec<(str, bool, str)>) {
                 if text.starts_with("unpack ") {
                     unpack = text[7..text.len()].clone()
                 } else if text.starts_with("ok ") {
-                    results.push((text[3..text.len()].clone(), true, "".clone()))
+                    results.push((text[3..text.len()].clone(), true, ""))
                 } else if text.starts_with("ng ") {
                     let rest = text[3..text.len()].clone()
                     match std.text.find_sub_in(rest.clone(), 0u64, rest.len(), " ") {
                         .Some(pos) => results.push((rest[0..pos].clone(), false, rest[pos + 1u64..rest.len()].clone())),
-                        .None => results.push((rest.clone(), false, "rejected".clone())),
+                        .None => results.push((rest.clone(), false, "rejected")),
                     }
                 }
             }
@@ -781,15 +780,15 @@ fn push_parse_report(raw: [u8]) -> (str, Vec<(str, bool, str)>) {
 fn push_collect_http_objects(local_git: str, tips: Vec<str>, excluded: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
     let candidates: Set<str> = Set.new<str>()
     for tip in tips.clone() {
-        let peeled = try { git_core.peel_object(local_git, tip.clone())? } catch { git_core.GitError.Message(_) => ("".clone(), "".clone()) }
+        let peeled = try { git_core.peel_object(local_git, tip)? } catch { git_core.GitError.Message(_) => ("", "") }
         if peeled.0 == "commit" {
             if peeled.1 == tip {
-                push_collect_missing_for_commit(local_git, tip.clone(), excluded.clone(), mut candidates)
+                push_collect_missing_for_commit(local_git, tip, excluded, mut candidates)
             } else {
-                push_add_candidate(mut candidates, tip.clone())
-                let nodes = try { git_core.walk_tips(local_git, [peeled.1.clone()], excluded.clone())? } catch { git_core.GitError.Message(_) => [] }
+                push_add_candidate(mut candidates, tip)
+                let nodes = try { git_core.walk_tips(local_git, [peeled.1.clone()], excluded)? } catch { git_core.GitError.Message(_) => [] }
                 if nodes.len() > 0u64 {
-                    push_collect_missing_for_commit(local_git, peeled.1.clone(), excluded.clone(), mut candidates)
+                    push_collect_missing_for_commit(local_git, peeled.1, excluded, mut candidates)
                 }
             }
         } else {
@@ -806,9 +805,9 @@ fn push_collect_http_objects(local_git: str, tips: Vec<str>, excluded: Vec<str>)
     out
 }
 
-pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: GlobalOptions, p: PushOptions, branch: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: GlobalOptions, p: PushOptions, branch: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Net } {
     let local_git = git_dir
-    let url = try { parse_http_url(url_raw.clone())? } catch { HttpError.Message(text) => {
+    let url = try { parse_http_url(url_raw)? } catch { HttpError.Message(text) => {
         write_stderr("fatal: ${text}\n")
         return 128
     } }
@@ -816,7 +815,7 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
         write_stderr("fatal: HTTPS is not supported in this build; use HTTP or a local path\n")
         return 128
     }
-    let ad = try { http_request("GET".clone(), url.clone(), "/info/refs?service=git-receive-pack".clone(), "".clone(), Option.None, [])? } catch { HttpError.Message(text) => {
+    let ad = try { http_request("GET", url, "/info/refs?service=git-receive-pack", "", Option.None, [])? } catch { HttpError.Message(text) => {
         write_stderr("fatal: unable to access '${display}': ${text}\n")
         return 128
     } }
@@ -832,7 +831,7 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
     let specs: Vec<git_core.PushRefspec> = []
     if p.mirror {
         for raw in p.spec_args.clone() {
-            match git_core.parse_push_refspec(raw.clone(), p.delete) {
+            match git_core.parse_push_refspec(raw, p.delete) {
                 .Some(spec) => specs.push(spec),
                 .None => (),
             }
@@ -845,7 +844,7 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
         }
     } else {
         for raw in p.spec_args.clone() {
-            match git_core.parse_push_refspec(raw.clone(), p.delete) {
+            match git_core.parse_push_refspec(raw, p.delete) {
                 .Some(spec) => specs.push(spec),
                 .None => {
                     write_stderr("error: invalid refspec '${raw}'\n")
@@ -873,14 +872,14 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
     if specs.len() == 0u64 && !p.delete && !p.tags && !p.all && !p.mirror {
         match head_target_local.clone() {
             .Some(target) => {
-                let short = push_strip_ref(target.clone())
-                let configured_remote = git_core.config_get(cfg.clone(), "branch.${short}.remote")
-                let configured_merge = git_core.config_get(cfg.clone(), "branch.${short}.merge")
+                let short = push_strip_ref(target)
+                let configured_remote = git_core.config_get(cfg, "branch.${short}.remote")
+                let configured_merge = git_core.config_get(cfg, "branch.${short}.merge")
                 let dst = match configured_merge {
                     .Some(merge) => if configured_remote is .Some(_) || p.has_repo_arg { merge.clone() } else { target.clone() },
                     .None => target.clone(),
                 }
-                specs.push(git_core.PushRefspec { force: p.force, src: "HEAD".clone(), dst: dst.clone(), delete: false })
+                specs.push(git_core.PushRefspec { force: p.force, src: "HEAD", dst: dst.clone(), delete: false })
             }
             .None => {
                 write_stderr("fatal: You are not currently on a branch.\nTo push the history leading to the current (detached HEAD)\nstate now, use\n\n    git push ${display} HEAD:<name-of-remote-branch>\n")
@@ -897,7 +896,7 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
     let remote_missing_local = false
     for entry in remote_refs.clone() {
         remote_all_oids.push(entry.oid.clone())
-        if !git_core.object_exists(local_git, entry.oid.clone()) {
+        if !git_core.object_exists(local_git, entry.oid) {
             remote_missing_local = true
         }
     }
@@ -912,15 +911,15 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
         let delete_spec = spec.delete || src_raw.len() == 0u64
         if delete_spec {
             let dst_full = if dst_raw.starts_with("refs/") { dst_raw.clone() } else { "refs/heads/${dst_raw}" }
-            let old_oid = push_remote_oid(remote_refs.clone(), dst_full.clone())
-            let dst_disp = push_strip_ref(dst_full.clone())
-            let plan = PushPlan { src_disp: "".clone(), src_full: "".clone(), dst_full: dst_full.clone(), dst_disp: dst_disp, old_oid: old_oid.clone(), new_oid: git_core.ZERO_OID.clone(), delete: true, force: force, status: "delete".clone(), reason: "".clone(), sent_index: sent_indices.len() }
+            let old_oid = push_remote_oid(remote_refs, dst_full)
+            let dst_disp = push_strip_ref(dst_full)
+            let plan = PushPlan { src_disp: "", src_full: "", dst_full: dst_full.clone(), dst_disp: dst_disp, old_oid: old_oid.clone(), new_oid: git_core.ZERO_OID.clone(), delete: true, force: force, status: "delete", reason: "", sent_index: sent_indices.len() }
             sent_indices.push(plans.len())
             sent_commands.push(git_core.ReceiveCommand { old_oid: old_oid.clone(), new_oid: git_core.ZERO_OID.clone(), refname: dst_full.clone() })
             plans.push(plan)
             continue
         }
-        let resolved = push_resolve_source(local_git, src_raw.clone())
+        let resolved = push_resolve_source(local_git, src_raw)
         let (src_oid, src_full) = match resolved {
             .Some(pair) => (pair.0.clone(), pair.1.clone()),
             .None => {
@@ -929,52 +928,52 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
             }
         }
         let src_was_head = src_raw == "HEAD"
-        let dst_full = match push_expand_dst(dst_raw.clone(), src_full.clone(), head_target_local.clone(), src_was_head) {
+        let dst_full = match push_expand_dst(dst_raw, src_full, head_target_local, src_was_head) {
             .Some(value) => value,
             .None => {
                 write_stderr("fatal: You are not currently on a branch.\n")
                 return 128
             }
         }
-        if !git_core.is_valid_refname(dst_full.clone()) || !dst_full.starts_with("refs/") {
+        if !git_core.is_valid_refname(dst_full) || !dst_full.starts_with("refs/") {
             write_stderr("error: unable to push to unqualified destination: ${dst_full}\n")
             return 1
         }
-        let old_oid = push_remote_oid(remote_refs.clone(), dst_full.clone())
-        let src_disp = if src_raw == "HEAD" { "HEAD".clone() } else { push_strip_ref(src_full.clone()) }
-        let dst_disp = push_strip_ref(dst_full.clone())
-        let mut_plan = PushPlan { src_disp: src_disp, src_full: src_full.clone(), dst_full: dst_full.clone(), dst_disp: dst_disp, old_oid: old_oid.clone(), new_oid: src_oid.clone(), delete: false, force: force, status: "new".clone(), reason: "".clone(), sent_index: 0u64 }
+        let old_oid = push_remote_oid(remote_refs, dst_full)
+        let src_disp = if src_raw == "HEAD" { "HEAD" } else { push_strip_ref(src_full) }
+        let dst_disp = push_strip_ref(dst_full)
+        let mut_plan = PushPlan { src_disp: src_disp, src_full: src_full.clone(), dst_full: dst_full.clone(), dst_disp: dst_disp, old_oid: old_oid.clone(), new_oid: src_oid.clone(), delete: false, force: force, status: "new", reason: "", sent_index: 0u64 }
         if old_oid == src_oid {
-            mut_plan.status = "up_to_date".clone()
+            mut_plan.status = "up_to_date"
             plans.push(mut_plan)
             continue
         }
         if remote_missing_local && old_oid != git_core.ZERO_OID {
-            mut_plan.status = "rejected".clone()
-            mut_plan.reason = "fetch first".clone()
+            mut_plan.status = "rejected"
+            mut_plan.reason = "fetch first"
             plans.push(mut_plan)
             continue
         }
         if old_oid != git_core.ZERO_OID && !force {
-            if !git_core.object_exists(local_git, old_oid.clone()) {
-                mut_plan.status = "rejected".clone()
-                mut_plan.reason = "fetch first".clone()
+            if !git_core.object_exists(local_git, old_oid) {
+                mut_plan.status = "rejected"
+                mut_plan.reason = "fetch first"
                 plans.push(mut_plan)
                 continue
             }
-            let is_ff = git_core.is_ancestor(local_git, old_oid.clone(), src_oid.clone())
+            let is_ff = git_core.is_ancestor(local_git, old_oid, src_oid)
             if !is_ff {
-                mut_plan.status = "rejected".clone()
-                mut_plan.reason = "non-fast-forward".clone()
+                mut_plan.status = "rejected"
+                mut_plan.reason = "non-fast-forward"
                 plans.push(mut_plan)
                 continue
             }
         }
         if old_oid == git_core.ZERO_OID {
-            mut_plan.status = "new".clone()
+            mut_plan.status = "new"
         } else {
-            let is_ff = git_core.object_exists(local_git, old_oid.clone()) && git_core.is_ancestor(local_git, old_oid.clone(), src_oid.clone())
-            mut_plan.status = if is_ff { "ff".clone() } else { "forced".clone() }
+            let is_ff = git_core.object_exists(local_git, old_oid) && git_core.is_ancestor(local_git, old_oid, src_oid)
+            mut_plan.status = if is_ff { "ff" } else { "forced" }
         }
         mut_plan.sent_index = sent_indices.len()
         sent_indices.push(plans.len())
@@ -993,11 +992,11 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
         if tips.len() > 0u64 {
             let excluded: Vec<str> = []
             for oid in remote_all_oids.clone() {
-                if git_core.object_exists(local_git, oid.clone()) {
+                if git_core.object_exists(local_git, oid) {
                     excluded.push(oid.clone())
                 }
             }
-            let missing = push_collect_http_objects(local_git, tips.clone(), excluded)
+            let missing = push_collect_http_objects(local_git, tips, excluded)
             if missing.len() > 0u64 {
                 let built = try { git_core.build_pack(local_git, missing, true, 10u64, 50u64)? } catch { git_core.GitError.Message(text) => {
                     write_stderr("fatal: could not build pack: ${text}\n")
@@ -1018,7 +1017,7 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
         }
         git_core.pkt_flush_into(mut out)
         out.push_bytes(pack_raw.clone())
-        let post = try { http_request("POST".clone(), url.clone(), "/git-receive-pack".clone(), "application/x-git-receive-pack-request".clone(), Option.None, out.into_vec())? } catch { HttpError.Message(text) => {
+        let post = try { http_request("POST", url, "/git-receive-pack", "application/x-git-receive-pack-request", Option.None, out.into_vec())? } catch { HttpError.Message(text) => {
             write_stderr("fatal: unable to access '${display}': ${text}\n")
             return 128
         } }
@@ -1035,17 +1034,17 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
             if plan_index < plans.len() {
                 let plan = plans[plan_index].clone()
                 if unpack_msg != "ok" {
-                    plan.status = "remote_rejected".clone()
+                    plan.status = "remote_rejected"
                     plan.reason = "unpacker error: ${unpack_msg}".clone()
                 } else if mut_result_index < report_results.len() {
                     let result = report_results[mut_result_index].clone()
                     if !result.1 {
-                        plan.status = "remote_rejected".clone()
-                        plan.reason = if result.2.len() > 0u64 { result.2.clone() } else { "rejected".clone() }
+                        plan.status = "remote_rejected"
+                        plan.reason = if result.2.len() > 0u64 { result.2.clone() } else { "rejected" }
                     }
                 } else {
-                    plan.status = "remote_rejected".clone()
-                    plan.reason = "no status reported".clone()
+                    plan.status = "remote_rejected"
+                    plan.reason = "no status reported"
                 }
                 plans[plan_index] = plan
             }
@@ -1056,7 +1055,7 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
     let failed = false
     let printed = false
     for plan in plans.clone() {
-        if push_plan_failed(plan.clone()) {
+        if push_plan_failed(plan) {
             failed = true
         }
         if plan.status != "up_to_date" {
@@ -1075,7 +1074,7 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
         } else {
             write_stderr("To ${display}\n")
             for plan in plans.clone() {
-                let line = push_status_text(plan.clone())
+                let line = push_status_text(plan)
                 if line.len() > 0u64 {
                     write_stderr(line)
                 }
@@ -1091,7 +1090,7 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
     if p.set_upstream {
         match branch {
             .Some(branch_name) => {
-                let branch_short = push_strip_ref(branch_name.clone())
+                let branch_short = push_strip_ref(branch_name)
                 let upstream_dst = ""
                 for plan in plans.clone() {
                     if plan.status == "new" || plan.status == "ff" || plan.status == "forced" {
@@ -1101,7 +1100,7 @@ pub fn push_http_transport(git_dir: str, url_raw: str, display: str, opts: Globa
                     }
                 }
                 if upstream_dst.len() > 0u64 {
-                    let remote_name = if p.has_repo_arg { p.repo_arg.clone() } else { "origin".clone() }
+                    let remote_name = if p.has_repo_arg { p.repo_arg.clone() } else { "origin" }
                     push_configure_upstream(local_git, branch_short, remote_name, upstream_dst)
                 }
             }
@@ -1121,10 +1120,10 @@ fn push_remote_oid(refs: Vec<git_core.RefEntry>, name: str) -> str {
 }
 
 pub fn run_push(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
-    let p = try { parse_push_options(opts.command_args.clone())? } catch { err => { report_error(err); return 129 } }
-    let git_dir = try { pack_require_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
-    let cfg = try { load_local_config(git_dir.clone())? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
-    let branch: Option<str> = try { git_core.read_symbolic_ref(git_dir.clone(), "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+    let p = try { parse_push_options(opts.command_args)? } catch { err => { report_error(err); return 129 } }
+    let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
+    let cfg = try { load_local_config(git_dir)? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
+    let branch: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
     let mut_repo_arg = p.repo_arg.clone()
     let mut_has_repo_arg = p.has_repo_arg
     let _ = mut_has_repo_arg
@@ -1137,15 +1136,15 @@ pub fn run_push(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
                 return 128
             }
         }
-        let remote_name = match git_core.config_get(cfg.clone(), "branch.${branch_short}.remote") {
+        let remote_name = match git_core.config_get(cfg, "branch.${branch_short}.remote") {
             .Some(value) => value.clone(),
-            .None => "origin".clone(),
+            .None => "origin",
         }
-        let resolved = push_remote_name_resolve(opts.clone(), cfg.clone(), remote_name.clone())
+        let resolved = push_remote_name_resolve(opts, cfg, remote_name)
         mut_repo_arg = remote_name.clone()
         mut_display = resolved.1.clone()
     } else {
-        let resolved = push_remote_name_resolve(opts.clone(), cfg.clone(), p.repo_arg.clone())
+        let resolved = push_remote_name_resolve(opts, cfg, p.repo_arg)
         if resolved.2 {
             mut_repo_arg = resolved.0.clone()
             mut_display = resolved.1.clone()
@@ -1154,8 +1153,8 @@ pub fn run_push(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
             mut_display = p.repo_arg.clone()
         }
     }
-    let url = if p.has_repo_arg && !push_is_http_url(mut_repo_arg.clone()) && !push_is_http_url(mut_display.clone()) {
-        let resolved = push_remote_name_resolve(opts.clone(), cfg.clone(), p.repo_arg.clone())
+    let url = if p.has_repo_arg && !push_is_http_url(mut_repo_arg) && !push_is_http_url(mut_display) {
+        let resolved = push_remote_name_resolve(opts, cfg, p.repo_arg)
         if resolved.2 { resolved.1.clone() } else { mut_repo_arg.clone() }
     } else {
         mut_display.clone()
@@ -1168,15 +1167,15 @@ pub fn run_push(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
         write_stderr("fatal: git:// transport does not support push\n")
         return 128
     }
-    let display = if push_is_http_url(url.clone()) { push_sanitize_url(url.clone()) } else { mut_display.clone() }
+    let display = if push_is_http_url(url) { push_sanitize_url(url) } else { mut_display.clone() }
     let mut_p = p.clone()
     if p.has_repo_arg && url != mut_display {
         mut_p.repo_arg = p.repo_arg.clone()
     }
     if url.starts_with("http://") {
-        return push_http_transport(git_dir, url.clone(), display, opts.clone(), mut_p, branch)
+        return push_http_transport(git_dir, url, display, opts, mut_p, branch)
     }
-    push_local_transport(git_dir, url.clone(), display, opts.clone(), mut_p, branch)
+    push_local_transport(git_dir, url, display, opts, mut_p, branch)
 }
 
 fn push_sanitize_url(url: str) -> str {

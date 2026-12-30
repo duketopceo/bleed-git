@@ -15,7 +15,7 @@ fn u13_global_with(opts: GlobalOptions, args: Vec<str>) -> GlobalOptions {
     }
 }
 
-pub fn run_maintenance(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net } {
+pub fn run_maintenance(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = opts.command_args.clone()
     if args.len() == 0u64 {
         write_stderr("usage: git maintenance <subcommand> [<options>]\n")
@@ -45,28 +45,28 @@ pub fn run_maintenance(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.St
             }
             i = i + 1u64
         }
-        let git_dir = match try { pack_require_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } } { d => d }
-        let cfg = try { load_local_config(git_dir.clone())? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
-        let schedule = git_core.config_get(cfg.clone(), "maintenance.strategy") ?? "gc".clone()
+        let git_dir = match try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } } { d => d }
+        let cfg = try { load_local_config(git_dir)? } catch { git_core.ConfigError.Message(_) => git_core.empty_config() }
+        let schedule = git_core.config_get(cfg, "maintenance.strategy") ?? "gc"
         let all_default = tasks.len() == 0u64
-        let want_gc = all_default || maintenance_has_task(tasks.clone(), "gc") || maintenance_has_task(tasks.clone(), "loose-objects")
-        let want_packrefs = all_default || maintenance_has_task(tasks.clone(), "pack-refs")
-        let want_graph = all_default || maintenance_has_task(tasks.clone(), "commit-graph")
-        let want_midx = all_default || maintenance_has_task(tasks.clone(), "incremental-repack") || schedule == "incremental"
+        let want_gc = all_default || maintenance_has_task(tasks, "gc") || maintenance_has_task(tasks, "loose-objects")
+        let want_packrefs = all_default || maintenance_has_task(tasks, "pack-refs")
+        let want_graph = all_default || maintenance_has_task(tasks, "commit-graph")
+        let want_midx = all_default || maintenance_has_task(tasks, "incremental-repack") || schedule == "incremental"
         let _ = quiet
         if want_gc || want_packrefs {
-            let gc_args: Vec<str> = ["-q".clone()]
-            let rc = run_gc(u13_global_with(opts.clone(), gc_args))
+            let gc_args: Vec<str> = ["-q"]
+            let rc = run_gc(u13_global_with(opts, gc_args))
             if rc != 0u8 { return rc }
         }
         if want_graph {
-            let graph_args: Vec<str> = ["write".clone(), "--reachable".clone(), "--no-progress".clone()]
-            let rc = run_commit_graph(u13_global_with(opts.clone(), graph_args))
+            let graph_args: Vec<str> = ["write", "--reachable", "--no-progress"]
+            let rc = run_commit_graph(u13_global_with(opts, graph_args))
             if rc != 0u8 { return rc }
         }
         if want_midx {
-            let midx_args: Vec<str> = ["write".clone(), "--no-progress".clone()]
-            let rc = run_multi_pack_index(u13_global_with(opts.clone(), midx_args))
+            let midx_args: Vec<str> = ["write", "--no-progress"]
+            let rc = run_multi_pack_index(u13_global_with(opts, midx_args))
             if rc != 0u8 { return rc }
         }
         return 0u8
@@ -86,7 +86,7 @@ fn maintenance_has_task(tasks: Vec<str>, name: str) -> bool {
     false
 }
 
-pub fn run_backfill(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Env, std.sys.Clock } {
+pub fn run_backfill(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Net } {
     let min_batch = 1000u64
     let args = opts.command_args.clone()
     let i = 0u64
@@ -108,18 +108,18 @@ pub fn run_backfill(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio
         i = i + 1u64
     }
     let _ = min_batch
-    let git_dir = match try { pack_require_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } } { d => d }
-    if !promisor_active(git_dir.clone()) {
+    let git_dir = match try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } } { d => d }
+    if !promisor_active(git_dir) {
         write_stderr("fatal: this repository is not a partial clone\n")
         return 128
     }
-    let tips = git_core.collect_ref_tips(git_dir.clone(), true)
-    let objs = try { git_core.collect_reachable_objects(git_dir.clone(), tips)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+    let tips = git_core.collect_ref_tips(git_dir, true)
+    let objs = try { git_core.collect_reachable_objects(git_dir, tips)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     let fetched = false
     for obj in objs {
         if obj.kind == "tree" || obj.kind == "commit" {
             if obj.kind == "tree" {
-                let _ = promisor_ensure_tree(git_dir.clone(), obj.oid.clone())
+                let _ = promisor_ensure_tree(git_dir, obj.oid)
                 fetched = true
             }
         }
@@ -128,31 +128,31 @@ pub fn run_backfill(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio
     0u8
 }
 
-pub fn u13_refs_migrate(git_dir: str, format: str, opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+pub fn u13_refs_migrate(git_dir: str, format: str, opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if format != "files" && format != "reftable" {
         write_stderr("fatal: unknown ref format '${format}'\n")
         return 128
     }
-    let current = git_core.repo_ref_storage(git_dir.clone())
+    let current = git_core.repo_ref_storage(git_dir)
     if current == format {
         write_stderr("fatal: repository is already using '${format}' refs\n")
         return 128
     }
     if format == "reftable" {
-        let refs = try { git_core.list_refs(git_dir.clone())? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
-        let head_target: Option<str> = try { git_core.read_symbolic_ref(git_dir.clone(), "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
-        try { git_core.reftable_init(git_dir.clone(), ".invalid")? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        let refs = try { git_core.list_refs(git_dir)? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        let head_target: Option<str> = try { git_core.read_symbolic_ref(git_dir, "HEAD")? } catch { git_core.GitError.Message(_) => Option.None }
+        try { git_core.reftable_init(git_dir, ".invalid")? } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
         for entry in refs {
-            let _ = try { git_core.reftable_update_direct(git_dir.clone(), entry.name.clone(), entry.oid.clone())?; true } catch { git_core.GitError.Message(_) => false }
+            let _ = try { git_core.reftable_update_direct(git_dir, entry.name, entry.oid)?; true } catch { git_core.GitError.Message(_) => false }
         }
         match head_target {
-            .Some(target) => { let _ = try { git_core.reftable_set_symbolic(git_dir.clone(), "HEAD", target)?; true } catch { git_core.GitError.Message(_) => false } }
+            .Some(target) => { let _ = try { git_core.reftable_set_symbolic(git_dir, "HEAD", target)?; true } catch { git_core.GitError.Message(_) => false } }
             .None => (),
         }
-        let cfg = try { load_local_config(git_dir.clone())? } catch { git_core.ConfigError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
+        let cfg = try { load_local_config(git_dir)? } catch { git_core.ConfigError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
         let _ = git_core.config_set(mut cfg, "extensions.refstorage", "reftable")
         let _ = git_core.config_set(mut cfg, "core.repositoryformatversion", "1")
-        try { pack_fs_write_atomic(std.path.join(git_dir.clone(), "config"), std.bytes.of_str(git_core.format_config(cfg)))? } catch { err => { report_error(err); return 128 } }
+        try { pack_fs_write_atomic(std.path.join(git_dir, "config"), std.bytes.of_str(git_core.format_config(cfg)))? } catch { err => { report_error(err); return 128 } }
         return 0u8
     }
     write_stderr("fatal: migrating from reftable to files is not supported in this build\n")

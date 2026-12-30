@@ -116,10 +116,10 @@ fn ls_remote_pattern_matches(name: str, patterns: Vec<str>) -> bool {
 
 fn ls_remote_execute(parsed: LsRemoteOptions) -> () needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { CliError } {
     let is_http = parsed.repository.starts_with("http://") || parsed.repository.starts_with("https://")
-    let git_url: GitUrl = GitUrl { raw: "".clone(), host: "".clone(), port: 0u16, path: "".clone(), ip_bits: 0u32 }
+    let git_url: GitUrl = GitUrl { raw: "", host: "", port: 0u16, path: "", ip_bits: 0u32 }
     if !is_http {
         let parsed_git = try {
-            parse_git_url(parsed.repository.clone())?
+            parse_git_url(parsed.repository)?
         } catch {
             UrlError.Message(text) => fail .Fatal("fatal: ${text}\n")
         }
@@ -127,7 +127,7 @@ fn ls_remote_execute(parsed: LsRemoteOptions) -> () needs { std.sys.Fs, std.sys.
     }
     let io_opt: Option<PktIo> = if is_http {
         try {
-            let io = pktio_http_open(parsed.repository.clone())?
+            let io = pktio_http_open(parsed.repository)?
             Option.Some(io)
         } catch {
             NetError.Message(text) => fail .Fatal("fatal: ${text}\n")
@@ -136,7 +136,7 @@ fn ls_remote_execute(parsed: LsRemoteOptions) -> () needs { std.sys.Fs, std.sys.
         }
     } else {
         try {
-            let io = net_connect(git_url.clone())?
+            let io = net_connect(git_url)?
             Option.Some(io)
         } catch {
             NetError.Message(text) => fail .Fatal("fatal: ${text}\n")
@@ -151,14 +151,14 @@ fn ls_remote_execute(parsed: LsRemoteOptions) -> () needs { std.sys.Fs, std.sys.
     let prefixes: Vec<str> = []
     if parsed.heads || parsed.tags {
         if parsed.heads {
-            prefixes.push("refs/heads/".clone())
+            prefixes.push("refs/heads/")
         }
         if parsed.tags {
-            prefixes.push("refs/tags/".clone())
+            prefixes.push("refs/tags/")
         }
     } else {
-        prefixes.push("HEAD".clone())
-        prefixes.push("refs/".clone())
+        prefixes.push("HEAD")
+        prefixes.push("refs/")
     }
     let caps: git_core.ProtocolCaps = if is_http {
         try {
@@ -179,7 +179,7 @@ fn ls_remote_execute(parsed: LsRemoteOptions) -> () needs { std.sys.Fs, std.sys.
         }
     } else {
         try {
-            v2_handshake(mut io, git_url.clone())?
+            v2_handshake(mut io, git_url)?
         } catch {
             NetError.Message(text) => {
                 pktio_close_conn(mut io)
@@ -222,7 +222,7 @@ fn ls_remote_execute(parsed: LsRemoteOptions) -> () needs { std.sys.Fs, std.sys.
             if item.oid == git_core.ZERO_OID {
                 continue
             }
-            if !ls_remote_pattern_matches(item.name.clone(), parsed.patterns.clone()) {
+            if !ls_remote_pattern_matches(item.name, parsed.patterns) {
                 continue
             }
             if parsed.symref {
@@ -234,7 +234,7 @@ fn ls_remote_execute(parsed: LsRemoteOptions) -> () needs { std.sys.Fs, std.sys.
             lines.push("${item.oid}\t${item.name}\n")
             continue
         }
-        if !ls_remote_pattern_matches(item.name.clone(), parsed.patterns.clone()) {
+        if !ls_remote_pattern_matches(item.name, parsed.patterns) {
             continue
         }
         lines.push("${item.oid}\t${item.name}\n")
@@ -251,7 +251,7 @@ fn ls_remote_execute(parsed: LsRemoteOptions) -> () needs { std.sys.Fs, std.sys.
     let _ = parsed.quiet
     let out = ""
     for line in lines {
-        out.push(line.clone())
+        out.push(line)
     }
     write_stdout(out)
 }

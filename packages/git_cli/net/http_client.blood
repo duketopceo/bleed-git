@@ -23,9 +23,9 @@ pub struct HttpResponse {
 }
 
 fn http_find_ci(hay: str, needle: str) -> Option<u64> {
-    let needle_low = std.text.lower(needle.clone())
-    let hay_low = std.text.lower(hay.clone())
-    match std.text.find_sub_in(hay_low, 0u64, hay_low.len(), needle_low.clone()) {
+    let needle_low = std.text.lower(needle)
+    let hay_low = std.text.lower(hay)
+    match std.text.find_sub_in(hay_low, 0u64, hay_low.len(), needle_low) {
         .Some(pos) => .Some(pos),
         .None => Option.None,
     }
@@ -35,7 +35,7 @@ fn http_parse_u16_strict(text: str) -> Option<u16> {
     if text.len() == 0u64 || text.len() > 5u64 {
         return Option.None
     }
-    let parsed = try { std.num.parse_u16(text.clone())? } catch {
+    let parsed = try { std.num.parse_u16(text)? } catch {
         std.Malformed { .. } => return Option.None
         std.Overflow { .. } => return Option.None
     }
@@ -46,7 +46,7 @@ fn http_parse_u16_strict(text: str) -> Option<u16> {
 }
 
 fn http_parse_ipv4(host: str) -> Option<u32> {
-    let parsed = try { std.sys.Ipv4Addr.parse(host.clone())? } catch { std.Malformed { .. } => return Option.None }
+    let parsed = try { std.sys.Ipv4Addr.parse(host)? } catch { std.Malformed { .. } => return Option.None }
     .Some(parsed.bits())
 }
 
@@ -55,10 +55,10 @@ pub fn parse_http_url(raw: str) -> HttpUrl fails { HttpError } {
     let scheme = ""
     let rest = ""
     if trimmed.starts_with("http://") {
-        scheme = "http".clone()
+        scheme = "http"
         rest = trimmed[7..trimmed.len()].clone()
     } else if trimmed.starts_with("https://") {
-        scheme = "https".clone()
+        scheme = "https"
         rest = trimmed[8..trimmed.len()].clone()
     } else {
         fail .Message("not an HTTP URL")
@@ -66,7 +66,7 @@ pub fn parse_http_url(raw: str) -> HttpUrl fails { HttpError } {
     let slash = std.text.find_sub_in(rest, 0u64, rest.len(), "/")
     let (authority_raw, path_raw) = match slash {
         .Some(pos) => (rest[0..pos].clone(), rest[pos..rest.len()].clone()),
-        .None => (rest.clone(), "/".clone()),
+        .None => (rest.clone(), "/"),
     }
     let authority = authority_raw
     let user = ""
@@ -109,14 +109,14 @@ pub fn parse_http_url(raw: str) -> HttpUrl fails { HttpError } {
     }
     let default_port: u16 = if scheme == "https" { 443u16 } else { 80u16 }
     let port = if port_raw.len() == 0u64 { default_port } else {
-        match http_parse_u16_strict(port_raw.clone()) {
+        match http_parse_u16_strict(port_raw) {
             .Some(value) => value,
             .None => fail .Message("invalid HTTP URL port '${port_raw}'"),
         }
     }
     let decoded_path = path_raw.trim()
-    let path = if decoded_path.len() == 0u64 { "/".clone() } else { decoded_path.clone() }
-    let bits = http_parse_ipv4(host.clone())
+    let path = if decoded_path.len() == 0u64 { "/" } else { decoded_path.clone() }
+    let bits = http_parse_ipv4(host)
     let ip_bits = match bits { .Some(v) => v, .None => 0u32 }
     HttpUrl {
         raw: trimmed.clone(), scheme: scheme, host: host.clone(), port: port,
@@ -145,7 +145,7 @@ fn http_hosts_lookup(host: str) -> Option<u32> needs { std.sys.Fs } {
             }
             let bits: Option<u32> = Option.None
             for ip in ips {
-                bits = http_parse_ipv4(ip.clone())
+                bits = http_parse_ipv4(ip)
                 break
             }
             match bits {
@@ -171,7 +171,7 @@ fn http_put_u16(mut out: Vec<u8>, value: u16) {
 }
 
 fn http_dns_name(host: str) -> Option<Vec<u8>> {
-    let labels = std.text.split(host.clone(), ".")
+    let labels = std.text.split(host, ".")
     let out: Vec<u8> = []
     let count = 0u64
     for label in labels {
@@ -179,7 +179,7 @@ fn http_dns_name(host: str) -> Option<Vec<u8>> {
         if trimmed.len() == 0u64 { continue }
         if trimmed.len() > 63u64 { return Option.None }
         out.push(trimmed.len().to_u8())
-        let raw = std.bytes.of_str(trimmed.clone())
+        let raw = std.bytes.of_str(trimmed)
         for byte in raw { out.push(byte) }
         count = count + 1u64
     }
@@ -206,7 +206,7 @@ fn http_dns_skip_name(data: Vec<u8>, mut at: u64) -> Option<u64> {
 }
 
 fn http_dns_query(host: str, server_bits: u32) -> Option<u32> needs { std.sys.Net } {
-    let name = match http_dns_name(host.clone()) { .Some(v) => v.clone(), .None => return Option.None }
+    let name = match http_dns_name(host) { .Some(v) => v.clone(), .None => return Option.None }
     let msg: Vec<u8> = [0x12u8, 0x34u8, 0x01u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8]
     for b in name { msg.push(b) }
     msg.push(0x00u8)
@@ -250,12 +250,12 @@ fn http_dns_query(host: str, server_bits: u32) -> Option<u32> needs { std.sys.Ne
     let at = dns_start + 12u64
     let qi = 0u64
     while qi < qd {
-        at = match http_dns_skip_name(data.clone(), mut at) { .Some(p) => p + 4u64, .None => return Option.None }
+        at = match http_dns_skip_name(data, mut at) { .Some(p) => p + 4u64, .None => return Option.None }
         qi = qi + 1u64
     }
     let ai = 0u64
     while ai < an && at < data.len() {
-        at = match http_dns_skip_name(data.clone(), mut at) { .Some(p) => p, .None => return Option.None }
+        at = match http_dns_skip_name(data, mut at) { .Some(p) => p, .None => return Option.None }
         if at + 10u64 > data.len() { return Option.None }
         let rtype = ((data[at].to_u64()) << 8u64) | (data[at + 1u64].to_u64())
         let rdlen = ((data[at + 8u64].to_u64()) << 8u64) | (data[at + 9u64].to_u64())
@@ -275,11 +275,11 @@ fn http_resolve_host(host: str) -> Option<u32> needs { std.sys.Net, std.sys.Fs }
     if host == "localhost" {
         return Option.Some(2130706433u32)
     }
-    match http_parse_ipv4(host.clone()) {
+    match http_parse_ipv4(host) {
         .Some(bits) => return Option.Some(bits),
         .None => (),
     }
-    match http_hosts_lookup(host.clone()) {
+    match http_hosts_lookup(host) {
         .Some(bits) => return Option.Some(bits),
         .None => (),
     }
@@ -288,9 +288,9 @@ fn http_resolve_host(host: str) -> Option<u32> needs { std.sys.Net, std.sys.Fs }
         let trimmed = line.trim()
         if trimmed.starts_with("nameserver") {
             let rest = trimmed[10..trimmed.len()].trim()
-            match http_parse_ipv4(rest.clone()) {
+            match http_parse_ipv4(rest) {
                 .Some(server) => {
-                    match http_dns_query(host.clone(), server) {
+                    match http_dns_query(host, server) {
                         .Some(bits) => return Option.Some(bits),
                         .None => (),
                     }
@@ -304,7 +304,7 @@ fn http_resolve_host(host: str) -> Option<u32> needs { std.sys.Net, std.sys.Fs }
 
 fn http_b64(input: str) -> str {
     let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    let raw = std.bytes.of_str(input.clone())
+    let raw = std.bytes.of_str(input)
     let out = ""
     let i = 0u64
     while i < raw.len() {
@@ -327,12 +327,12 @@ fn http_b64(input: str) -> str {
 }
 
 fn http_header_value(headers: str, name: str) -> Option<str> {
-    for line in std.text.lines(headers.clone()) {
+    for line in std.text.lines(headers) {
         let colon = std.text.find_sub_in(line, 0u64, line.len(), ":")
         match colon {
             .Some(pos) => {
                 let key = line[0..pos].trim()
-                if std.text.lower(key.clone()) == std.text.lower(name.clone()) {
+                if std.text.lower(key) == std.text.lower(name) {
                     return Option.Some(line[pos + 1u64..line.len()].trim().clone())
                 }
             }
@@ -372,7 +372,7 @@ fn http_decode_chunked(raw: [u8]) -> Option<Vec<u8>> {
         let size_text = try { std.text.from_utf8_slice(raw[at..line_end].clone())? } catch { std.Malformed { .. } => return Option.None }
         let semi = std.text.find_sub_in(size_text, 0u64, size_text.len(), ";")
         let clean = match semi { .Some(p) => size_text[0..p].clone(), .None => size_text.clone() }.trim()
-        let size = try { std.num.parse_u64(clean.clone())? } catch { std.Malformed { .. } => return Option.None, std.Overflow { .. } => return Option.None }
+        let size = try { std.num.parse_u64(clean)? } catch { std.Malformed { .. } => return Option.None, std.Overflow { .. } => return Option.None }
         at = line_end + 2u64
         if size == 0u64 {
             return Option.Some(out)
@@ -407,7 +407,7 @@ pub fn http_request(method: str, url: HttpUrl, suffix: str, content_type: str, p
     if url.scheme == "https" {
         fail .Message("HTTPS is not supported in this build (TLS certificate verification is unavailable); refusing to connect without verification")
     }
-    let bits = match http_resolve_host(url.host.clone()) {
+    let bits = match http_resolve_host(url.host) {
         .Some(value) => value,
         .None => fail .Message("could not resolve host '${url.host}'"),
     }
@@ -481,14 +481,14 @@ pub fn http_request(method: str, url: HttpUrl, suffix: str, content_type: str, p
             match http_find_bytes(early, 0u64, early.len(), std.bytes.of_str("\r\n\r\n")) {
                 .Some(pos) => {
                     let early_text = try { std.text.from_utf8_slice(raw.view_of()[0..pos].clone())? } catch { std.Malformed { .. } => fail .Message("invalid HTTP response headers") }
-                    match http_header_value(early_text.clone(), "Content-Length") {
+                    match http_header_value(early_text, "Content-Length") {
                         .Some(value) => {
-                            expected_len = try { std.num.parse_u64(value.clone())? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+                            expected_len = try { std.num.parse_u64(value)? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
                         }
                         .None => (),
                     }
-                    let early_chunked = match http_header_value(early_text.clone(), "Transfer-Encoding") { .Some(v) => v.lower().contains("chunked"), .None => false }
-                    let early_gzip = match http_header_value(early_text.clone(), "Content-Encoding") { .Some(v) => v.lower().contains("gzip"), .None => false }
+                    let early_chunked = match http_header_value(early_text, "Transfer-Encoding") { .Some(v) => v.lower().contains("chunked"), .None => false }
+                    let early_gzip = match http_header_value(early_text, "Content-Encoding") { .Some(v) => v.lower().contains("gzip"), .None => false }
                     got_headers = true
                     if expected_len > 0u64 {
                         let total = pos + 4u64 + expected_len
@@ -496,7 +496,7 @@ pub fn http_request(method: str, url: HttpUrl, suffix: str, content_type: str, p
                         if expected_len > 67108864u64 && !early_chunked && !early_gzip {
                             let seed = std.sys.Fs.temp_seed("/tmp/bleed-http")
                             stream_path = "/tmp/bleed-http-${seed.0}-${seed.1}.body"
-                            let opened = try { std.sys.Fs.open(stream_path.clone(), .ReadWriteCreateNew)? } catch { std.sys.IoError { .. } => fail .Message("could not create HTTP response temp file") }
+                            let opened = try { std.sys.Fs.open(stream_path, .ReadWriteCreateNew)? } catch { std.sys.IoError { .. } => fail .Message("could not create HTTP response temp file") }
                             stream_raw_fd = std.os.into_raw(move opened)
                             let head_view = raw.view_of()
                             let initial = head_view[pos + 4u64..head_view.len()]
@@ -536,16 +536,16 @@ pub fn http_request(method: str, url: HttpUrl, suffix: str, content_type: str, p
         .None => fail .Message("invalid HTTP response from server"),
     }
     let header_text = try { std.text.from_utf8_slice(view[0..header_end].clone())? } catch { std.Malformed { .. } => fail .Message("invalid HTTP response headers") }
-    let first_line = std.text.lines(header_text.clone())
-    let status_line = if first_line.len() > 0u64 { first_line[0].clone() } else { "".clone() }
-    let status_parts = std.text.split(status_line.clone(), " ")
+    let first_line = std.text.lines(header_text)
+    let status_line = if first_line.len() > 0u64 { first_line[0].clone() } else { "" }
+    let status_parts = std.text.split(status_line, " ")
     let status: u64 = if status_parts.len() >= 2u64 { (try { std.num.parse_u64(status_parts[1].clone())? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }) } else { 0u64 }
     let body_offset = header_end + 4u64
-    let chunked = match http_header_value(header_text.clone(), "Transfer-Encoding") {
+    let chunked = match http_header_value(header_text, "Transfer-Encoding") {
         .Some(v) => v.lower().contains("chunked"),
         .None => false,
     }
-    let gzipped = match http_header_value(header_text.clone(), "Content-Encoding") {
+    let gzipped = match http_header_value(header_text, "Content-Encoding") {
         .Some(v) => v.lower().contains("gzip"),
         .None => false,
     }
@@ -568,7 +568,7 @@ pub fn http_request(method: str, url: HttpUrl, suffix: str, content_type: str, p
         raw.consume(body_offset)
         raw
     }
-    HttpResponse { status: status, headers: header_text.clone(), body: body_out, temp_path: "".clone() }
+    HttpResponse { status: status, headers: header_text.clone(), body: body_out, temp_path: "" }
 }
 
 test "http url parse and base64" {
@@ -583,7 +583,7 @@ test "http url parse and base64" {
 }
 
 pub fn http_url_empty() -> HttpUrl {
-    HttpUrl { raw: "".clone(), scheme: "".clone(), host: "".clone(), port: 0u16, path: "".clone(), user: "".clone(), password: "".clone(), ip_bits: 0u32 }
+    HttpUrl { raw: "", scheme: "", host: "", port: 0u16, path: "", user: "", password: "", ip_bits: 0u32 }
 }
 
 test "http chunked decoding handles extensions and multiple chunks" {

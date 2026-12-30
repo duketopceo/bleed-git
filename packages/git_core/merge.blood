@@ -9,7 +9,7 @@ pub struct MergeOutcome {
 fn merge_read_obj_store(git_dir: str, store: PackedStore, has_store: bool, fast_fd: Option<std.os.Fd>, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
     match fast_fd {
         .Some(fd) => {
-            match packed_store_read_fast_fd(git_dir.clone(), store, 0u64, fd, oid.clone())? {
+            match packed_store_read_fast_fd(git_dir, store, 0u64, fd, oid)? {
                 .Some(found) => return found,
                 .None => (),
             }
@@ -17,7 +17,7 @@ fn merge_read_obj_store(git_dir: str, store: PackedStore, has_store: bool, fast_
         .None => (),
     }
     if has_store {
-        match packed_store_read(git_dir, store, oid.clone())? {
+        match packed_store_read(git_dir, store, oid)? {
             .Some(obj) => return obj,
             .None => (),
         }
@@ -26,13 +26,13 @@ fn merge_read_obj_store(git_dir: str, store: PackedStore, has_store: bool, fast_
 }
 
 fn merge_flatten_store_into(git_dir: str, store: PackedStore, has_store: bool, fast_fd: Option<std.os.Fd>, tree_oid: str, prefix: str, mut out: Vec<IndexEntry>) needs { std.sys.Fs } fails { GitError } {
-    let obj = merge_read_obj_store(git_dir.clone(), store, has_store, fast_fd, tree_oid.clone())?
+    let obj = merge_read_obj_store(git_dir, store, has_store, fast_fd, tree_oid)?
     if obj.kind != "tree" { fail .Message("object '${tree_oid}' is not a tree") }
     let entries = parse_tree(obj.data)?
     for entry in entries {
         let path = "${prefix}${entry.name}"
         if mode_is_tree(entry.mode) {
-            merge_flatten_store_into(git_dir.clone(), store, has_store, fast_fd, entry.oid, "${path}/", mut out)?
+            merge_flatten_store_into(git_dir, store, has_store, fast_fd, entry.oid, "${path}/", mut out)?
         } else {
             out.push(zero_stat_entry(path, entry.oid, entry.mode, 0u8))
         }
@@ -95,7 +95,7 @@ fn merge_blob_text_store(git_dir: str, store: PackedStore, has_store: bool, fast
 
 fn merge_take(mut out: Vec<IndexEntry>, picked: Option<IndexEntry>) -> () {
     match picked {
-        .Some(e) => out.push(zero_stat_entry(e.name.clone(), e.oid.clone(), e.mode, 0u8)),
+        .Some(e) => out.push(zero_stat_entry(e.name, e.oid, e.mode, 0u8)),
         .None => (),
     }
 }
@@ -167,38 +167,38 @@ fn merge_trees3_inner(git_dir: str, base_tree: str, ours_tree: str, theirs_tree:
             t = Option.Some(theirs[ti].clone())
             ti = ti + 1u64
         }
-        if merge_same(o.clone(), t.clone()) {
-            merge_take(mut stage0, o.clone())
-            merge_take(mut worktree_entries, o.clone())
-        } else if merge_same(o.clone(), b.clone()) {
-            merge_take(mut stage0, t.clone())
-            merge_take(mut worktree_entries, t.clone())
-        } else if merge_same(t.clone(), b.clone()) {
-            merge_take(mut stage0, o.clone())
-            merge_take(mut worktree_entries, o.clone())
+        if merge_same(o, t) {
+            merge_take(mut stage0, o)
+            merge_take(mut worktree_entries, o)
+        } else if merge_same(o, b) {
+            merge_take(mut stage0, t)
+            merge_take(mut worktree_entries, t)
+        } else if merge_same(t, b) {
+            merge_take(mut stage0, o)
+            merge_take(mut worktree_entries, o)
         } else {
             // Both sides changed. Text blobs get a three-way content merge.
-            let ob = match o.clone() { .Some(v) => v.clone(), .None => zero_stat_entry(path.clone(), "", 0u32, 0u8) }
-            let tb = match t.clone() { .Some(v) => v.clone(), .None => zero_stat_entry(path.clone(), "", 0u32, 0u8) }
-            let base_text = match b.clone() { .Some(v) => merge_blob_text_store(git_dir, store, has_store, fast_fd, v.oid.clone()), .None => "" }
-            let ours_text = if ob.oid.len() > 0u64 { merge_blob_text_store(git_dir, store, has_store, fast_fd, ob.oid.clone()) } else { "" }
-            let theirs_text = if tb.oid.len() > 0u64 { merge_blob_text_store(git_dir, store, has_store, fast_fd, tb.oid.clone()) } else { "" }
+            let ob = match o.clone() { .Some(v) => v.clone(), .None => zero_stat_entry(path, "", 0u32, 0u8) }
+            let tb = match t.clone() { .Some(v) => v.clone(), .None => zero_stat_entry(path, "", 0u32, 0u8) }
+            let base_text = match b.clone() { .Some(v) => merge_blob_text_store(git_dir, store, has_store, fast_fd, v.oid), .None => "" }
+            let ours_text = if ob.oid.len() > 0u64 { merge_blob_text_store(git_dir, store, has_store, fast_fd, ob.oid) } else { "" }
+            let theirs_text = if tb.oid.len() > 0u64 { merge_blob_text_store(git_dir, store, has_store, fast_fd, tb.oid) } else { "" }
             let is_text = match o.clone() { .Some(v) => !mode_is_gitlink(v.mode) && !mode_is_symlink(v.mode), .None => true } && match t.clone() { .Some(v) => !mode_is_gitlink(v.mode) && !mode_is_symlink(v.mode), .None => true }
             let merged = if is_text {
-                merge_text3(base_text.clone(), ours_text.clone(), theirs_text.clone(), ours_label.clone(), "base", theirs_label.clone(), diff3, prefer)
+                merge_text3(base_text, ours_text, theirs_text, ours_label, "base", theirs_label, diff3, prefer)
             } else { MergeFileResult { text: ours_text.clone(), conflicts: 1u64 } }
             let mode = match o.clone() { .Some(v) => v.mode, .None => match t.clone() { .Some(v) => v.mode, .None => MODE_REGULAR } }
             if merged.conflicts == 0u64 {
-                let blob_oid = write(git_dir, "blob", std.bytes.of_str(merged.text.clone()))?
-                merge_take(mut stage0, Option.Some(zero_stat_entry(path.clone(), blob_oid.clone(), mode, 0u8)))
-                merge_take(mut worktree_entries, Option.Some(zero_stat_entry(path.clone(), blob_oid.clone(), mode, 0u8)))
+                let blob_oid = write(git_dir, "blob", std.bytes.of_str(merged.text))?
+                merge_take(mut stage0, Option.Some(zero_stat_entry(path, blob_oid, mode, 0u8)))
+                merge_take(mut worktree_entries, Option.Some(zero_stat_entry(path, blob_oid, mode, 0u8)))
             } else {
                 conflicts.push(path.clone())
-                let conflict_oid = write(git_dir, "blob", std.bytes.of_str(merged.text.clone()))?
-                merge_take(mut worktree_entries, Option.Some(zero_stat_entry(path.clone(), conflict_oid.clone(), mode, 0u8)))
-                match b.clone() { .Some(v) => staged.push(zero_stat_entry(path.clone(), v.oid.clone(), v.mode, 1u8)), .None => () }
-                match o.clone() { .Some(v) => staged.push(zero_stat_entry(path.clone(), v.oid.clone(), v.mode, 2u8)), .None => () }
-                match t.clone() { .Some(v) => staged.push(zero_stat_entry(path.clone(), v.oid.clone(), v.mode, 3u8)), .None => () }
+                let conflict_oid = write(git_dir, "blob", std.bytes.of_str(merged.text))?
+                merge_take(mut worktree_entries, Option.Some(zero_stat_entry(path, conflict_oid, mode, 0u8)))
+                match b.clone() { .Some(v) => staged.push(zero_stat_entry(path, v.oid, v.mode, 1u8)), .None => () }
+                match o.clone() { .Some(v) => staged.push(zero_stat_entry(path, v.oid, v.mode, 2u8)), .None => () }
+                match t.clone() { .Some(v) => staged.push(zero_stat_entry(path, v.oid, v.mode, 3u8)), .None => () }
             }
         }
     }
@@ -210,7 +210,7 @@ fn merge_trees3_inner(git_dir: str, base_tree: str, ours_tree: str, theirs_tree:
     } else { stage0.clone() }
     let sorted = final_entries
     let sorted = sort_index_entries(sorted)
-    let wt_tree = write_root_tree_unchecked(git_dir, worktree_entries.clone())?
+    let wt_tree = write_root_tree_unchecked(git_dir, worktree_entries)?
     MergeOutcome { worktree_tree: wt_tree, entries: sorted, conflicts: conflicts.clone() }
 }
 

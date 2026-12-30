@@ -25,16 +25,16 @@ fn wa_resolve(path: str) -> str needs { std.sys.Fs } {
 
 pub fn worktree_common_dir(git_dir: str) -> str needs { std.sys.Fs } {
     let cfile = std.path.join(git_dir, "commondir")
-    if !wa_exists(cfile.clone()) { return wa_resolve(git_dir.clone()) }
+    if !wa_exists(cfile) { return wa_resolve(git_dir) }
     let raw = wa_read(cfile).trim().clone()
-    if raw.len() == 0u64 { return wa_resolve(git_dir.clone()) }
-    let cand = if std.path.is_abs(raw.clone()) { raw.clone() } else { std.path.join(git_dir, raw.clone()) }
+    if raw.len() == 0u64 { return wa_resolve(git_dir) }
+    let cand = if std.path.is_abs(raw) { raw.clone() } else { std.path.join(git_dir, raw) }
     wa_resolve(cand)
 }
 
 pub fn worktree_main_path(common: str, bare: bool) -> str {
     if bare { return common.clone() }
-    let parent = std.path.parent(common.clone()) ?? ""
+    let parent = std.path.parent(common) ?? ""
     if parent.len() == 0u64 { common.clone() } else { parent }
 }
 
@@ -50,27 +50,27 @@ fn wa_admin_gitdir(admin: str) -> str needs { std.sys.Fs } {
 
 fn wa_target_exists(admin: str, gitdir_file: str) -> bool needs { std.sys.Fs } {
     if gitdir_file.len() == 0u64 { return false }
-    if !wa_exists(gitdir_file.clone()) { return false }
+    if !wa_exists(gitdir_file) { return false }
     let dotgit = std.path.join(std.path.parent(gitdir_file) ?? "", ".git")
     let text = wa_read(dotgit).trim().clone()
     if !text.starts_with("gitdir:") { return false }
     let target = text[7..text.len()].trim().clone()
-    let cand = if std.path.is_abs(target.clone()) { target.clone() } else { std.path.join(std.path.parent(gitdir_file) ?? "", target.clone()) }
-    wa_resolve(cand) == wa_resolve(admin.clone())
+    let cand = if std.path.is_abs(target) { target.clone() } else { std.path.join(std.path.parent(gitdir_file) ?? "", target) }
+    wa_resolve(cand) == wa_resolve(admin)
 }
 
 pub fn worktree_read_info(common: str, id: str) -> WorktreeInfo needs { std.sys.Fs } {
-    let admin = worktree_admin_dir(common.clone(), id.clone())
-    let gdf = wa_admin_gitdir(admin.clone())
+    let admin = worktree_admin_dir(common, id)
+    let gdf = wa_admin_gitdir(admin)
     let path = if gdf.len() > 0u64 {
-        std.path.parent(gdf.clone()) ?? ""
+        std.path.parent(gdf) ?? ""
     } else { "" }
-    let head_oid: Option<str> = try { worktree_resolve_ref(admin.clone(), "HEAD")? } catch { GitError.Message(_) => Option.None }
-    let branch: Option<str> = try { read_symbolic_ref(admin.clone(), "HEAD")? } catch { GitError.Message(_) => Option.None }
-    let lock_file = std.path.join(admin.clone(), "locked")
-    let locked = wa_exists(lock_file.clone())
+    let head_oid: Option<str> = try { worktree_resolve_ref(admin, "HEAD")? } catch { GitError.Message(_) => Option.None }
+    let branch: Option<str> = try { read_symbolic_ref(admin, "HEAD")? } catch { GitError.Message(_) => Option.None }
+    let lock_file = std.path.join(admin, "locked")
+    let locked = wa_exists(lock_file)
     let lock_reason = if locked { wa_read(lock_file).trim().clone() } else { "" }
-    let prunable = !wa_target_exists(admin.clone(), gdf.clone())
+    let prunable = !wa_target_exists(admin, gdf)
     WorktreeInfo { id: id.clone(), path: path, admin_dir: admin, head_oid: head_oid, branch: branch, locked: locked, lock_reason: lock_reason, prunable: prunable }
 }
 
@@ -80,11 +80,11 @@ fn worktree_resolve_ref(git_dir: str, name: str) -> Option<str> needs { std.sys.
 
 pub fn worktree_list_infos(common: str) -> Vec<WorktreeInfo> needs { std.sys.Fs } {
     let out: Vec<WorktreeInfo> = []
-    let dir = std.path.join(common.clone(), "worktrees")
+    let dir = std.path.join(common, "worktrees")
     let entries = try { std.sys.Fs.list(dir)? } catch { _ => [] }
     for entry in entries {
         if entry.kind is .Dir {
-            out.push(worktree_read_info(common.clone(), entry.name.clone()))
+            out.push(worktree_read_info(common, entry.name))
         }
     }
     let sorted: Vec<WorktreeInfo> = []
@@ -109,9 +109,9 @@ pub fn worktree_list_infos(common: str) -> Vec<WorktreeInfo> needs { std.sys.Fs 
 }
 
 pub fn worktree_find_by_path(common: str, path: str) -> Option<WorktreeInfo> needs { std.sys.Fs } {
-    let resolved = wa_resolve(path.clone())
-    for info in worktree_list_infos(common.clone()) {
-        if wa_resolve(info.path.clone()) == resolved {
+    let resolved = wa_resolve(path)
+    for info in worktree_list_infos(common) {
+        if wa_resolve(info.path) == resolved {
             return Option.Some(info.clone())
         }
     }
@@ -119,24 +119,24 @@ pub fn worktree_find_by_path(common: str, path: str) -> Option<WorktreeInfo> nee
 }
 
 pub fn worktree_admin_prepare(common: str, id: str, path: str, head_oid: Option<str>, branch: Option<str>) -> str needs { std.sys.Fs } fails { GitError } {
-    let admin = worktree_admin_dir(common.clone(), id.clone())
-    try { std.sys.Fs.make_dir_all(admin.clone())? } catch { std.sys.IoError { .. } => fail .Message("could not create worktree admin directory") }
+    let admin = worktree_admin_dir(common, id)
+    try { std.sys.Fs.make_dir_all(admin)? } catch { std.sys.IoError { .. } => fail .Message("could not create worktree admin directory") }
     let head_text = match branch.clone() {
         .Some(refname) => "ref: ${refname}\n",
         .None => match head_oid.clone() { .Some(oid) => "${oid}\n", .None => "\n" },
     }
-    try { std.sys.Fs.write(std.path.join(admin.clone(), "HEAD"), std.bytes.of_str(head_text))? } catch { std.sys.IoError { .. } => fail .Message("could not write worktree HEAD") }
-    let abs_path = wa_resolve(path.clone())
-    let dotgit_abs = std.path.join(abs_path.clone(), ".git")
-    try { std.sys.Fs.write(std.path.join(admin.clone(), "gitdir"), std.bytes.of_str("${dotgit_abs}\n"))? } catch { std.sys.IoError { .. } => fail .Message("could not write worktree gitdir") }
-    try { std.sys.Fs.write(std.path.join(admin.clone(), "commondir"), std.bytes.of_str("../..\n"))? } catch { std.sys.IoError { .. } => fail .Message("could not write worktree commondir") }
+    try { std.sys.Fs.write(std.path.join(admin, "HEAD"), std.bytes.of_str(head_text))? } catch { std.sys.IoError { .. } => fail .Message("could not write worktree HEAD") }
+    let abs_path = wa_resolve(path)
+    let dotgit_abs = std.path.join(abs_path, ".git")
+    try { std.sys.Fs.write(std.path.join(admin, "gitdir"), std.bytes.of_str("${dotgit_abs}\n"))? } catch { std.sys.IoError { .. } => fail .Message("could not write worktree gitdir") }
+    try { std.sys.Fs.write(std.path.join(admin, "commondir"), std.bytes.of_str("../..\n"))? } catch { std.sys.IoError { .. } => fail .Message("could not write worktree commondir") }
     let names = ["config", "objects", "refs", "packed-refs", "reftable", "logs"]
     for name in names {
-        let target = std.path.join(common.clone(), name)
-        let link = std.path.join(admin.clone(), name)
-        let target_exists = wa_exists(target.clone())
+        let target = std.path.join(common, name)
+        let link = std.path.join(admin, name)
+        let target_exists = wa_exists(target)
         if !target_exists { continue }
-        let link_exists = wa_exists(link.clone())
+        let link_exists = wa_exists(link)
         if link_exists { continue }
         let _ = try { std.sys.Fs.symlink(target, link)?; true } catch { _ => false }
     }
@@ -144,9 +144,9 @@ pub fn worktree_admin_prepare(common: str, id: str, path: str, head_oid: Option<
 }
 
 pub fn worktree_remove_tree(path: str) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.remove_tree(path.clone())?; true } catch { _ => false }
+    try { std.sys.Fs.remove_tree(path)?; true } catch { _ => false }
 }
 
 pub fn worktree_remove_admin(admin: str) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.remove_tree(admin.clone())?; true } catch { _ => false }
+    try { std.sys.Fs.remove_tree(admin)?; true } catch { _ => false }
 }

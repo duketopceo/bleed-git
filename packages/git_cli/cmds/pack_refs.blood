@@ -20,14 +20,14 @@ pub fn run_pack_refs(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdi
     }
     let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     if patterns.len() > 0u64 && !all {
-        try { git_core.pack_refs_selected(git_dir.clone(), patterns.clone())? } catch {
+        try { git_core.pack_refs_selected(git_dir, patterns)? } catch {
             git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 }
             git_core.LockError.Busy(path) => { write_stderr("fatal: unable to create '${path}': File exists.\n"); return 128 }
             git_core.LockError.Io(text) => { write_stderr("fatal: could not write '${text}'\n"); return 128 }
         }
         return 0u8
     }
-    try { git_core.pack_refs_all(git_dir.clone(), all, prune)? } catch {
+    try { git_core.pack_refs_all(git_dir, all, prune)? } catch {
         git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 }
         git_core.LockError.Busy(path) => { write_stderr("fatal: unable to create '${path}': File exists.\n"); return 128 }
         git_core.LockError.Io(text) => { write_stderr("fatal: could not write '${text}'\n"); return 128 }

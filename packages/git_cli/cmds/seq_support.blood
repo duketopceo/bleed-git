@@ -20,18 +20,18 @@ pub fn seq_head_update(opts: GlobalOptions, git_dir: str, old_oid: str, new_oid:
         Option.None
     } catch {
         git_core.RefUpdateError.Message(text) => Option.Some(text.clone())
-        git_core.RefUpdateError.Locked(_, _, _) => Option.Some("cannot lock ref 'HEAD'".clone())
+        git_core.RefUpdateError.Locked(_, _, _) => Option.Some("cannot lock ref 'HEAD'")
     }
 }
 
 pub fn seq_write_file(git_dir: str, name: str, text: str) needs { std.sys.Fs } {
-    let target = std.path.join(git_dir, name.clone())
-    let parent = std.path.parent(target.clone()) ?? git_dir
+    let target = std.path.join(git_dir, name)
+    let parent = std.path.parent(target) ?? git_dir
     let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
     let _ = try {
-        let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(target.clone()), .ReadWriteCreateTrunc)?
+        let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(target), .ReadWriteCreateTrunc)?
         let wrote = try {
-            std.sys.Fs.write_all(fd, std.bytes.of_str(text.clone()))?
+            std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
             true
         } catch {
             std.sys.IoError { .. } => false
@@ -44,7 +44,7 @@ pub fn seq_write_file(git_dir: str, name: str, text: str) needs { std.sys.Fs } {
 }
 
 pub fn seq_read_file(git_dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
-    let raw = try { std.sys.Fs.read_text(std.path.join(git_dir, name.clone()))? } catch {
+    let raw = try { std.sys.Fs.read_text(std.path.join(git_dir, name))? } catch {
         std.sys.IoError { .. } => return Option.None
         std.Malformed { .. } => return Option.None
     }
@@ -52,7 +52,7 @@ pub fn seq_read_file(git_dir: str, name: str) -> Option<str> needs { std.sys.Fs 
 }
 
 pub fn seq_remove_file(git_dir: str, name: str) needs { std.sys.Fs } {
-    let _ = try { std.sys.Fs.remove(std.path.join(git_dir, name.clone()))?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try { std.sys.Fs.remove(std.path.join(git_dir, name))?; true } catch { std.sys.IoError { .. } => false }
 }
 
 pub fn seq_empty_tree(git_dir: str) -> str needs { std.sys.Fs } {
@@ -62,18 +62,18 @@ pub fn seq_empty_tree(git_dir: str) -> str needs { std.sys.Fs } {
 }
 
 pub fn seq_stage_worktree(git_dir: str, work_tree: str, old_tree: str, outcome: git_core.MergeOutcome) -> Option<str> needs { std.sys.Fs } {
-    let entries = try { git_core.checkout_apply_tree(git_dir, work_tree, Option.Some(old_tree.clone()), outcome.worktree_tree.clone(), true)? } catch { git_core.GitError.Message(text) => return Option.Some(text.clone()) }
+    let entries = try { git_core.checkout_apply_tree(git_dir, work_tree, Option.Some(old_tree.clone()), outcome.worktree_tree, true)? } catch { git_core.GitError.Message(text) => return Option.Some(text.clone()) }
     let final_entries: Vec<git_core.IndexEntry> = []
     if outcome.conflicts.len() == 0u64 {
         for checked in entries.clone() { final_entries.push(checked.clone()) }
     } else {
         let conflict_names: Vec<str> = []
         for ce in outcome.entries.clone() {
-            if git_core.entry_stage(ce.clone()) != 0u8 && !conflict_names.contains(ce.name.clone()) { conflict_names.push(ce.name.clone()) }
+            if git_core.entry_stage(ce) != 0u8 && !conflict_names.contains(ce.name.clone()) { conflict_names.push(ce.name.clone()) }
         }
         let checked_scan = 0u64
         for entry in outcome.entries.clone() {
-            if git_core.entry_stage(entry.clone()) == 0u8 {
+            if git_core.entry_stage(entry) == 0u8 {
                 if conflict_names.contains(entry.name.clone()) { continue }
                 while checked_scan < entries.len() && entries[checked_scan].name < entry.name {
                     checked_scan = checked_scan + 1u64
@@ -95,11 +95,11 @@ pub fn seq_stage_worktree(git_dir: str, work_tree: str, old_tree: str, outcome: 
 }
 
 pub fn seq_reset_hard(opts: GlobalOptions, git_dir: str, work_tree: str, old_oid: str, target_oid: str, reflog_msg: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let loaded = try { Option.Some(git_core.read_commit(git_dir, target_oid.clone())?) } catch { git_core.GitError.Message(t) => return Option.Some(t.clone()) }
+    let loaded = try { Option.Some(git_core.read_commit(git_dir, target_oid)?) } catch { git_core.GitError.Message(t) => return Option.Some(t.clone()) }
     let target_commit = loaded
-    let target = match target_commit { .Some(c) => c, .None => return Option.Some("missing commit".clone()) }
-    let checked = try { Option.Some(git_core.checkout_apply_tree(git_dir, work_tree, Option.None, target.tree.clone(), true)?) } catch { git_core.GitError.Message(t) => return Option.Some(t.clone()) }
-    let entries = match checked { .Some(v) => v, .None => return Option.Some("checkout failed".clone()) }
+    let target = match target_commit { .Some(c) => c, .None => return Option.Some("missing commit") }
+    let checked = try { Option.Some(git_core.checkout_apply_tree(git_dir, work_tree, Option.None, target.tree, true)?) } catch { git_core.GitError.Message(t) => return Option.Some(t.clone()) }
+    let entries = match checked { .Some(v) => v, .None => return Option.Some("checkout failed") }
     let written: Option<str> = try { git_core.write_index(git_dir, git_core.Index { version: 2u32, entries: entries })?; Option.None } catch { git_core.GitError.Message(t) => return Option.Some(t.clone()) }
     let _ = written
     seq_head_update(opts, git_dir, old_oid, target_oid, reflog_msg)
@@ -107,14 +107,14 @@ pub fn seq_reset_hard(opts: GlobalOptions, git_dir: str, work_tree: str, old_oid
 
 pub fn seq_clear_pick_state(git_dir: str) needs { std.sys.Fs } {
     for n in ["CHERRY_PICK_HEAD", "REVERT_HEAD", "MERGE_MSG"] {
-        seq_remove_file(git_dir, n.clone())
+        seq_remove_file(git_dir, n)
     }
 }
 
 pub fn seq_apply_incoming(opts: GlobalOptions, git_dir: str, work_tree: str, head_oid: str, head_tree: str, base_tree: str, incoming_tree: str, message: str, author: git_core.Signature, ours_label: str, incoming_label: str, do_commit: bool) -> SeqOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
-    let created = try { Option.Some(git_core.merge_trees3(git_dir, base_tree, head_tree.clone(), incoming_tree, ours_label, incoming_label, false, 0u8)?) } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return SeqOutcome { tree: "", entries: [], conflicts: [], oid: "" } } }
+    let created = try { Option.Some(git_core.merge_trees3(git_dir, base_tree, head_tree, incoming_tree, ours_label, incoming_label, false, 0u8)?) } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return SeqOutcome { tree: "", entries: [], conflicts: [], oid: "" } } }
     let outcome = match created { .Some(v) => v, .None => return SeqOutcome { tree: "", entries: [], conflicts: [], oid: "" } }
-    match seq_stage_worktree(git_dir, work_tree, head_tree.clone(), outcome.clone()) {
+    match seq_stage_worktree(git_dir, work_tree, head_tree, outcome) {
         .Some(t) => { write_stderr("fatal: ${t}\n"); return SeqOutcome { tree: "", entries: [], conflicts: [], oid: "" } }
         .None => (),
     }
@@ -124,9 +124,9 @@ pub fn seq_apply_incoming(opts: GlobalOptions, git_dir: str, work_tree: str, hea
     let committer = resolve_identity(opts, Option.None, "committer")
     let parents: Vec<str> = [head_oid.clone()]
     let oid = try {
-        git_core.write_commit(git_dir, git_core.Commit { tree: outcome.worktree_tree.clone(), parents: parents.clone(), author: author.clone(), committer: committer.clone(), message: message.clone() })?
+        git_core.write_commit(git_dir, git_core.Commit { tree: outcome.worktree_tree.clone(), parents: parents, author: author.clone(), committer: committer.clone(), message: message.clone() })?
     } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return SeqOutcome { tree: "", entries: [], conflicts: [], oid: "" } } }
-    match seq_head_update(opts, git_dir, head_oid, oid.clone(), "commit: ${git_core.commit_summary(message)}") {
+    match seq_head_update(opts, git_dir, head_oid, oid, "commit: ${git_core.commit_summary(message)}") {
         .Some(t) => { write_stderr("fatal: ${t}\n"); return SeqOutcome { tree: "", entries: [], conflicts: [], oid: "" } }
         .None => (),
     }

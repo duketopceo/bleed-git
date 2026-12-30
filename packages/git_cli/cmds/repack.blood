@@ -6,29 +6,29 @@ fn repack_usage() -> str {
 
 pub fn repack_apply(git_dir: str, all: bool, keep_unreachable: bool, delete_redundant: bool, force: bool) -> () needs { std.sys.Fs } fails { git_core.GitError } {
     let oids: Vec<str> = if keep_unreachable {
-        git_core.list_oids(git_dir.clone())
+        git_core.list_oids(git_dir)
     } else if all {
-        git_core.gc_protected_oids(git_dir.clone())
+        git_core.gc_protected_oids(git_dir)
     } else {
-        git_core.loose_oids(git_dir.clone())
+        git_core.loose_oids(git_dir)
     }
     if all && !force && !keep_unreachable && delete_redundant {
-        match git_core.reuse_single_pack_paths(git_dir.clone(), oids.clone()) {
+        match git_core.reuse_single_pack_paths(git_dir, oids) {
             .Some(_paths) => return (),
             .None => (),
         }
     }
     if oids.len() == 0u64 {
         if delete_redundant {
-            let _ = git_core.gc_remove_pack_set(git_dir.clone(), [])
+            let _ = git_core.gc_remove_pack_set(git_dir, [])
         }
         return ()
     }
-    let built = git_core.build_pack(git_dir.clone(), oids, true, git_core.PACK_DELTA_WINDOW, git_core.PACK_DELTA_MAX_DEPTH)?
-    let written = git_core.write_built_pack(git_dir.clone(), built)?
+    let built = git_core.build_pack(git_dir, oids, true, git_core.PACK_DELTA_WINDOW, git_core.PACK_DELTA_MAX_DEPTH)?
+    let written = git_core.write_built_pack(git_dir, built)?
     if delete_redundant {
-        let _ = git_core.gc_remove_pack_set(git_dir.clone(), [written.checksum.clone()])
-        let _ = git_core.gc_prune_packed(git_dir.clone(), false)
+        let _ = git_core.gc_remove_pack_set(git_dir, [written.checksum.clone()])
+        let _ = git_core.gc_prune_packed(git_dir, false)
     }
 }
 
@@ -66,9 +66,9 @@ pub fn run_repack(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio }
         else if arg.starts_with("-") { write_stderr("error: unknown option `$arg'\n"); return 129 }
         i = i + 1u64
     }
-    let git_dir = try { pack_require_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } }
+    let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
     try {
-        repack_apply(git_dir.clone(), all, keep_unreachable, delete_redundant, force)?
+        repack_apply(git_dir, all, keep_unreachable, delete_redundant, force)?
     } catch { git_core.GitError.Message(text) => { write_stderr("fatal: ${text}\n"); return 128 } }
     let _ = quiet
     0u8

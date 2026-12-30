@@ -45,7 +45,7 @@ pub fn parse_push_refspec(raw: str, delete_flag: bool) -> Option<PushRefspec> {
 pub fn parse_refspec_list(args: Vec<str>, delete_flag: bool) -> Vec<PushRefspec> {
     let out: Vec<PushRefspec> = []
     for raw in args {
-        match parse_push_refspec(raw.clone(), delete_flag) {
+        match parse_push_refspec(raw, delete_flag) {
             .Some(spec) => out.push(spec),
             .None => (),
         }

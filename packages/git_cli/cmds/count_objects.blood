@@ -21,27 +21,27 @@ pub fn run_count_objects(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.
     }
     let _ = human
     let git_dir = try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } }
-    let loose = git_core.loose_oids(git_dir.clone())
+    let loose = git_core.loose_oids(git_dir)
     let loose_size = 0u64
     for oid in loose.clone() {
-        let path = git_core.object_path(git_dir.clone(), oid.clone())
+        let path = git_core.object_path(git_dir, oid)
         let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => continue }
         loose_size = loose_size + count_disk_kib(st.len)
     }
-    let idx_paths = git_core.pack_idx_paths(git_dir.clone())
+    let idx_paths = git_core.pack_idx_paths(git_dir)
     let in_pack = 0u64
     let size_pack = 0u64
     for idx in idx_paths.clone() {
-        match try { std.sys.Fs.read(idx.clone())? } catch { std.sys.IoError { .. } => [] } {
+        match try { std.sys.Fs.read(idx)? } catch { std.sys.IoError { .. } => [] } {
             raw => match try { git_core.pack_parse_index(raw)? } catch { git_core.GitError.Message(_) => continue } {
                 index => { in_pack = in_pack + index.entries.len() }
             }
         }
-        let pack_path = pack_replace_suffix(idx.clone(), ".idx", ".pack")
+        let pack_path = pack_replace_suffix(idx, ".idx", ".pack")
         let st = try { std.sys.Fs.stat(pack_path)? } catch { std.sys.IoError { .. } => continue }
         size_pack = size_pack + count_disk_kib(st.len)
     }
-    let packed = git_core.packed_oids(git_dir.clone())
+    let packed = git_core.packed_oids(git_dir)
     let pack_set: Set<str> = Set.new<str>()
     for oid in packed { pack_set.insert(oid.clone()) }
     let prune_packable = 0u64

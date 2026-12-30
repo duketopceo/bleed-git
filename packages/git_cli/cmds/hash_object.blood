@@ -72,7 +72,7 @@ fn hash_one(kind: str, data: [u8], write: bool, git_dir: str) -> str needs { std
         if !git_core.is_object_type(kind) {
             fail .Fatal("fatal: invalid object type \"$kind\"\n")
         }
-        let oid_len = if git_dir.len() > 0u64 { git_core.repo_object_len(git_dir.clone()) } else { 20u64 }
+        let oid_len = if git_dir.len() > 0u64 { git_core.repo_object_len(git_dir) } else { 20u64 }
         return git_core.object_id_with_len(kind, data, oid_len)
     }
     try {
@@ -96,9 +96,9 @@ fn hash_execute(opts: GlobalOptions) -> () needs { std.sys.Fs, std.sys.Stdio } f
         fail .CommandUsage(hash_usage())
     }
     let git_dir = if parsed.write {
-        hash_require_git_dir(opts.clone())?
+        hash_require_git_dir(opts)?
     } else {
-        match git_core.resolve_git_dir(opts.cwd.clone(), opts.git_dir.clone()) {
+        match git_core.resolve_git_dir(opts.cwd, opts.git_dir) {
             .Some(dir) => dir,
             .None => "",
         }

@@ -105,7 +105,7 @@ fn checkout_remove_path(abs: str) needs { std.sys.Fs } {
 
 fn checkout_store_obj(git_dir: str, store: PackedStore, has_store: bool, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
     if has_store {
-        match packed_store_read(git_dir, store, oid.clone())? {
+        match packed_store_read(git_dir, store, oid)? {
             .Some(obj) => return obj,
             .None => (),
         }
@@ -116,7 +116,7 @@ fn checkout_store_obj(git_dir: str, store: PackedStore, has_store: bool, oid: st
 fn checkout_read_tree_obj(git_dir: str, store: PackedStore, has_store: bool, fast_fd: Option<std.os.Fd>, oid: str) -> GitObject needs { std.sys.Fs } fails { GitError } {
     match fast_fd {
         .Some(fd) => {
-            match packed_store_read_fast_fd(git_dir.clone(), store, 0u64, fd, oid.clone())? {
+            match packed_store_read_fast_fd(git_dir, store, 0u64, fd, oid)? {
                 .Some(found) => return found,
                 .None => (),
             }
@@ -127,13 +127,13 @@ fn checkout_read_tree_obj(git_dir: str, store: PackedStore, has_store: bool, fas
 }
 
 fn checkout_flatten_store_into(git_dir: str, store: PackedStore, has_store: bool, fast_fd: Option<std.os.Fd>, tree_oid: str, prefix: str, mut out: Vec<IndexEntry>) needs { std.sys.Fs } fails { GitError } {
-    let obj = checkout_read_tree_obj(git_dir.clone(), store, has_store, fast_fd, tree_oid.clone())?
+    let obj = checkout_read_tree_obj(git_dir, store, has_store, fast_fd, tree_oid)?
     if obj.kind != "tree" { fail .Message("object '${tree_oid}' is not a tree") }
     let entries = parse_tree(obj.data)?
     for entry in entries {
         let path = "${prefix}${entry.name}"
         if mode_is_tree(entry.mode) {
-            checkout_flatten_store_into(git_dir.clone(), store, has_store, fast_fd, entry.oid, "${path}/", mut out)?
+            checkout_flatten_store_into(git_dir, store, has_store, fast_fd, entry.oid, "${path}/", mut out)?
         } else {
             out.push(zero_stat_entry(path, entry.oid, entry.mode, 0u8))
         }
@@ -195,27 +195,27 @@ struct CheckoutFreshResult {
 fn checkout_fresh_chunk_body(job: CheckoutFreshJob, store: PackedStore, fast_fd: Option<std.os.Fd>) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
     let updated: Vec<IndexEntry> = []
     for entry in job.entries.clone() {
-        let abs = std.path.join(job.work_tree.clone(), entry.name.clone())
+        let abs = std.path.join(job.work_tree, entry.name)
         if mode_is_gitlink(entry.mode) {
             updated.push(entry.clone())
             continue
         }
         let obj = match fast_fd {
-            .Some(fd) => match packed_store_read_fast_fd(job.git_dir.clone(), store, 0u64, fd, entry.oid.clone())? {
+            .Some(fd) => match packed_store_read_fast_fd(job.git_dir, store, 0u64, fd, entry.oid)? {
                 .Some(found) => found,
-                .None => checkout_store_obj(job.git_dir.clone(), store, store.packs.len() > 0u64, entry.oid.clone())?,
+                .None => checkout_store_obj(job.git_dir, store, store.packs.len() > 0u64, entry.oid)?,
             },
-            .None => checkout_store_obj(job.git_dir.clone(), store, store.packs.len() > 0u64, entry.oid.clone())?,
+            .None => checkout_store_obj(job.git_dir, store, store.packs.len() > 0u64, entry.oid)?,
         }
         let st_opt: Option<std.sys.Stat> = Option.None
         if mode_is_symlink(entry.mode) {
-            if checkout_exists(abs.clone()) {
-                checkout_remove_path(abs.clone())
+            if checkout_exists(abs) {
+                checkout_remove_path(abs)
             }
             let link_target = try { std.text.from_utf8_slice(obj.data)? } catch { std.Malformed { .. } => fail .Message("invalid symlink target") }
-            try { std.sys.Fs.symlink(link_target, abs.clone())? } catch { std.sys.IoError { .. } => fail .Message("could not create symlink '${abs}'") }
+            try { std.sys.Fs.symlink(link_target, abs)? } catch { std.sys.IoError { .. } => fail .Message("could not create symlink '${abs}'") }
         } else {
-            match checkout_write_file_stat(abs.clone(), obj.data) {
+            match checkout_write_file_stat(abs, obj.data) {
                 .Some(found) => { st_opt = Option.Some(found) }
                 .None => fail .Message("could not write '${abs}'"),
             }
@@ -230,7 +230,7 @@ fn checkout_fresh_chunk_body(job: CheckoutFreshJob, store: PackedStore, fast_fd:
 }
 
 fn checkout_fresh_chunk_inner(job: CheckoutFreshJob) -> Vec<IndexEntry> needs { std.sys.Fs } fails { GitError } {
-    let store = packed_store_open(job.git_dir.clone())?
+    let store = packed_store_open(job.git_dir)?
     let fast_fd: Option<std.os.Fd> = if store.packs.len() == 1u64 {
         try {
             let pack_path = store.packs[0].pack_path.clone()
@@ -269,7 +269,7 @@ fn checkout_fresh_entries_range(entries: Vec<IndexEntry>, start: u64, end: u64) 
 }
 
 pub fn checkout_apply_tree_fresh_parallel(git_dir: str, work_tree: str, target_tree: str) -> Vec<IndexEntry> needs { std.sys.Fs, std.sys.Threads } fails { GitError } {
-    let store = packed_store_open(git_dir.clone())?
+    let store = packed_store_open(git_dir)?
     let fast_fd: Option<std.os.Fd> = if store.packs.len() == 1u64 {
         try {
             let pack_path = store.packs[0].pack_path.clone()
@@ -277,7 +277,7 @@ pub fn checkout_apply_tree_fresh_parallel(git_dir: str, work_tree: str, target_t
         } catch { std.sys.IoError { .. } => Option.None }
     } else { Option.None }
     let target: Vec<IndexEntry> = try {
-        let flattened = checkout_flatten_store(git_dir.clone(), store, true, fast_fd, target_tree)?
+        let flattened = checkout_flatten_store(git_dir, store, true, fast_fd, target_tree)?
         match fast_fd { .Some(fd) => std.sys.Fs.close_quiet(move fd), .None => () }
         flattened
     } catch {
@@ -290,14 +290,14 @@ pub fn checkout_apply_tree_fresh_parallel(git_dir: str, work_tree: str, target_t
     if n == 0u64 { return [] }
     let last_parent = ""
     for entry in target.clone() {
-        let abs = std.path.join(work_tree.clone(), entry.name.clone())
+        let abs = std.path.join(work_tree, entry.name)
         if mode_is_gitlink(entry.mode) {
-            try { std.sys.Fs.make_dir_all(abs.clone())? } catch { std.sys.IoError { .. } => fail .Message("could not create directory '${abs}'") }
+            try { std.sys.Fs.make_dir_all(abs)? } catch { std.sys.IoError { .. } => fail .Message("could not create directory '${abs}'") }
             continue
         }
         let parent = std.path.parent(abs) ?? work_tree
         if parent.len() > 0u64 && parent != last_parent {
-            try { std.sys.Fs.make_dir_all(parent.clone())? } catch { std.sys.IoError { .. } => fail .Message("could not create directory '${parent}'") }
+            try { std.sys.Fs.make_dir_all(parent)? } catch { std.sys.IoError { .. } => fail .Message("could not create directory '${parent}'") }
             last_parent = parent.clone()
         }
     }
@@ -307,7 +307,7 @@ pub fn checkout_apply_tree_fresh_parallel(git_dir: str, work_tree: str, target_t
         return one.entries
     }
     let half = (n + 1u64) / 2u64
-    let job0 = CheckoutFreshJob { git_dir: git_dir.clone(), work_tree: work_tree.clone(), entries: checkout_fresh_entries_range(target.clone(), 0u64, half) }
+    let job0 = CheckoutFreshJob { git_dir: git_dir.clone(), work_tree: work_tree.clone(), entries: checkout_fresh_entries_range(target, 0u64, half) }
     let job1 = CheckoutFreshJob { git_dir: git_dir.clone(), work_tree: work_tree.clone(), entries: checkout_fresh_entries_range(target, half, n) }
     let h1 = match std.sys.Thread.spawn(move job1, std.sys.Thread.Options {}, { move job => checkout_fresh_chunk_worker(job) }) {
         .Ok(thread) => thread,
@@ -357,7 +357,7 @@ fn checkout_apply_tree_body(git_dir: str, work_tree: str, current_tree: Option<s
     let target = try { checkout_flatten_store(git_dir, store, has_store, fast_fd, target_tree)? } catch { GitError.Message(text) => fail .Message(text) }
     let old_index_entries = try { read_index(git_dir)? } catch { GitError.Message(_) => empty_index() }
     if !force && !fresh {
-        match checkout_safety_entries(work_tree, current.clone(), target.clone(), old_index_entries.entries.clone()) {
+        match checkout_safety_entries(work_tree, current, target, old_index_entries.entries) {
             .Some(message) => fail .Message(message),
             .None => (),
         }
@@ -384,9 +384,9 @@ fn checkout_apply_tree_body(git_dir: str, work_tree: str, current_tree: Option<s
         while index_scan < old_index_entries.entries.len() && old_index_entries.entries[index_scan].name < entry.name {
             index_scan = index_scan + 1u64
         }
-        let same_current = current_scan < current.len() && current[current_scan].name == entry.name && checkout_same(current[current_scan].clone(), entry.clone())
+        let same_current = current_scan < current.len() && current[current_scan].name == entry.name && checkout_same(current[current_scan].clone(), entry)
         if !fresh && same_current {
-            if index_scan < old_index_entries.entries.len() && old_index_entries.entries[index_scan].name == entry.name && checkout_same(old_index_entries.entries[index_scan].clone(), entry.clone()) {
+            if index_scan < old_index_entries.entries.len() && old_index_entries.entries[index_scan].name == entry.name && checkout_same(old_index_entries.entries[index_scan].clone(), entry) {
                 updated.push(old_index_entries.entries[index_scan].clone())
             } else {
                 updated.push(entry.clone())
@@ -405,7 +405,7 @@ fn checkout_apply_tree_body(git_dir: str, work_tree: str, current_tree: Option<s
             last_parent = parent.clone()
         }
         let obj = match fast_fd {
-            .Some(fd) => match packed_store_read_fast_fd(git_dir, store, 0u64, fd, entry.oid.clone())? {
+            .Some(fd) => match packed_store_read_fast_fd(git_dir, store, 0u64, fd, entry.oid)? {
                 .Some(found) => found,
                 .None => checkout_store_obj(git_dir, store, has_store, entry.oid)?,
             },

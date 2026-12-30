@@ -45,12 +45,12 @@ fn midx_load_packs(git_dir: str) -> Vec<MidxPack> needs { std.sys.Fs } fails { G
     let paths = pack_idx_paths(git_dir)
     for idx_path in paths.clone() {
         let raw = try {
-            std.sys.Fs.read(idx_path.clone())?
+            std.sys.Fs.read(idx_path)?
         } catch {
             std.sys.IoError { .. } => fail .Message("could not read pack index '${idx_path}'")
         }
         let index = pack_parse_index(raw)?
-        packs.push(MidxPack { name: midx_basename(idx_path.clone()), idx_path: idx_path.clone(), index: index })
+        packs.push(MidxPack { name: midx_basename(idx_path), idx_path: idx_path.clone(), index: index })
     }
     packs.sort_by { a, b => a.name.cmp(b.name) }
     packs
@@ -120,13 +120,13 @@ pub fn midx_write(git_dir: str) -> u64 needs { std.sys.Fs } fails { GitError } {
     chunks.push(MidxChunk { id: "OOFF", offset: ooff_off })
     if mut_uses_large { chunks.push(MidxChunk { id: "LOFF", offset: loff_off }) }
     for c in chunks.clone() {
-        out.push_str(c.id.clone())
+        out.push_str(c.id)
         out.push_u64_be(c.offset)
     }
     out.push_u32_be(0u32)
     out.push_u64_be(body_end)
     for p in packs.clone() {
-        out.push_str(p.name.clone())
+        out.push_str(p.name)
         out.push_byte(0u8)
     }
     while out.len() < oidf_off { out.push_byte(0u8) }
@@ -145,9 +145,9 @@ pub fn midx_write(git_dir: str) -> u64 needs { std.sys.Fs } fails { GitError } {
         bi1 = bi1 + 1u64
     }
     let oid_raw = objects.clone()
-    for obj in oid_raw.clone() {
+    for obj in oid_raw {
         let bytes = try {
-            std.enc.hex_decode_vec(obj.oid.clone())?
+            std.enc.hex_decode_vec(obj.oid)?
         } catch {
             std.Malformed { .. } => fail .Message("invalid object id '${obj.oid}'")
         }
@@ -178,7 +178,7 @@ pub fn midx_write(git_dir: str) -> u64 needs { std.sys.Fs } fails { GitError } {
     let final_out = std.bytes.Bytes.with_capacity(body.len() + 20u64)
     final_out.push_bytes(body.clone())
     final_out.push_bytes(digest)
-    let path = midx_path(git_dir.clone())
+    let path = midx_path(git_dir)
     try {
         std.sys.Fs.write(path, final_out.into_vec())?
     } catch {
@@ -196,7 +196,7 @@ struct MidxParsed {
 }
 
 fn midx_parse(git_dir: str) -> Option<MidxParsed> needs { std.sys.Fs } {
-    let raw = try { std.sys.Fs.read(midx_path(git_dir.clone()))? } catch { _ => return Option.None }
+    let raw = try { std.sys.Fs.read(midx_path(git_dir))? } catch { _ => return Option.None }
     if raw.len() < 32u64 { return Option.None }
     if raw[0] != 77u8 || raw[1] != 73u8 || raw[2] != 68u8 || raw[3] != 88u8 { return Option.None }
     if raw[4] != 1u8 || raw[5] != 1u8 { return Option.None }
@@ -212,7 +212,7 @@ fn midx_parse(git_dir: str) -> Option<MidxParsed> needs { std.sys.Fs } {
     while ci < chunks {
         let base = 12u64 + ci * 12u64
         let id = std.text.from_utf8_slice(raw[base..base + 4u64].clone()) ?? ""
-        let off = std.bytes.load_u64_be(raw.clone(), base + 4u64)
+        let off = std.bytes.load_u64_be(raw, base + 4u64)
         if id == "PNAM" { pnam_off = off }
         else if id == "OIDF" { oidf_off = off }
         else if id == "OIDL" { oidl_off = off }
@@ -249,14 +249,14 @@ fn midx_parse(git_dir: str) -> Option<MidxParsed> needs { std.sys.Fs } {
     let ei = 0u64
     while ei < n {
         let pos = ooff_off + ei * 8u64
-        let pid = std.bytes.load_u32_be(raw.clone(), pos)
-        let off32 = std.bytes.load_u32_be(raw.clone(), pos + 4u64)
+        let pid = std.bytes.load_u32_be(raw, pos)
+        let off32 = std.bytes.load_u32_be(raw, pos + 4u64)
         let mut_off: u64 = off32.to_u64()
         if (off32 & 2147483648u32) != 0u32 {
             if loff_off == 0u64 { return Option.None }
             let lp = loff_off + mut_li * 8u64
             if lp + 8u64 > raw.len() - 20u64 { return Option.None }
-            mut_off = std.bytes.load_u64_be(raw.clone(), lp)
+            mut_off = std.bytes.load_u64_be(raw, lp)
             mut_li = mut_li + 1u64
         }
         pack_ids.push(pid)
@@ -267,7 +267,7 @@ fn midx_parse(git_dir: str) -> Option<MidxParsed> needs { std.sys.Fs } {
 }
 
 pub fn midx_verify(git_dir: str) -> Option<str> needs { std.sys.Fs } {
-    let raw_opt: Option<Vec<u8>> = try { Option.Some(std.sys.Fs.read(midx_path(git_dir.clone()))?) } catch { _ => Option.None }
+    let raw_opt: Option<Vec<u8>> = try { Option.Some(std.sys.Fs.read(midx_path(git_dir))?) } catch { _ => Option.None }
     let raw = match raw_opt {
         .Some(v) => v,
         .None => return Option.Some("multi-pack-index file is missing"),
@@ -282,7 +282,7 @@ pub fn midx_verify(git_dir: str) -> Option<str> needs { std.sys.Fs } {
         if raw[body_len + mut_chk] != digest[mut_chk] { return Option.Some("checksum mismatch") }
         mut_chk = mut_chk + 1u64
     }
-    let parsed = match midx_parse(git_dir.clone()) { .Some(p) => p, .None => return Option.Some("malformed multi-pack-index") }
+    let parsed = match midx_parse(git_dir) { .Some(p) => p, .None => return Option.Some("malformed multi-pack-index") }
     let n = parsed.object_count
     if n == 0u64 { return Option.Some("multi-pack-index has no objects") }
     let prev = ""
@@ -298,7 +298,7 @@ pub fn midx_verify(git_dir: str) -> Option<str> needs { std.sys.Fs } {
     }
     let _ = prev
     let packs = try {
-        midx_load_packs(git_dir.clone())?
+        midx_load_packs(git_dir)?
     } catch {
         GitError.Message(text) => return Option.Some(text)
     }
@@ -347,12 +347,11 @@ pub fn midx_objects(git_dir: str) -> Vec<MidxObject> needs { std.sys.Fs } {
 
 pub fn midx_expire(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
     let removed: Vec<str> = []
-    let packs = try { midx_load_packs(git_dir.clone())? } catch { _ => return removed }
+    let packs = try { midx_load_packs(git_dir)? } catch { _ => return removed }
     if packs.len() < 2u64 { return removed }
     let counts: Vec<u64> = []
     let bi = 0u64
     while bi < packs.len() { counts.push(0u64); bi = bi + 1u64 }
-    let owner: Vec<(str, u64, u64)> = []
     let all_oids: Vec<str> = []
     let ai = 0u64
     while ai < packs.len() {
@@ -364,7 +363,7 @@ pub fn midx_expire(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
         let mut_total = 0u64
         let ai2 = 0u64
         while ai2 < packs.len() {
-            if pack_index_find(packs[ai2].index.clone(), oid.clone()).is_some() {
+            if pack_index_find(packs[ai2].index.clone(), oid).is_some() {
                 if mut_total == 0u64 { mut_first = ai2 }
                 mut_total = mut_total + 1u64
             }
@@ -383,14 +382,14 @@ pub fn midx_expire(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
             let mut_total = 0u64
             let aj = 0u64
             while aj < packs.len() {
-                if pack_index_find(packs[aj].index.clone(), e.oid.clone()).is_some() { mut_total = mut_total + 1u64 }
+                if pack_index_find(packs[aj].index.clone(), e.oid).is_some() { mut_total = mut_total + 1u64 }
                 aj = aj + 1u64
             }
             if mut_total <= 1u64 { unique_in_pack[ai3] = true }
         }
         ai3 = ai3 + 1u64
     }
-    let pack_dir = std.path.join(std.path.join(git_dir.clone(), "objects"), "pack")
+    let pack_dir = std.path.join(std.path.join(git_dir, "objects"), "pack")
     let pi = 0u64
     while pi < packs.len() {
         let p = packs[pi].clone()

@@ -47,7 +47,7 @@ pub fn run_multi_pack_index(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.s
     }
     let git_dir = ""
     if object_dir.len() > 0u64 {
-        let normalized = std.path.normalize(object_dir.clone())
+        let normalized = std.path.normalize(object_dir)
         if normalized.ends_with("/objects") && normalized.len() > 8u64 {
             git_dir = normalized[0..normalized.len() - 8u64].clone()
         } else {
@@ -55,22 +55,22 @@ pub fn run_multi_pack_index(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.s
             return 128
         }
     } else {
-        git_dir = match try { pack_require_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } } { d => d }
+        git_dir = match try { pack_require_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } } { d => d }
     }
     let _ = opts
     if sub == "write" {
-        match try { git_core.midx_write(git_dir.clone())? } catch { git_core.GitError.Message(msg) => { write_stderr("fatal: ${msg}\n"); return 128 } } { _ => () }
+        match try { git_core.midx_write(git_dir)? } catch { git_core.GitError.Message(msg) => { write_stderr("fatal: ${msg}\n"); return 128 } } { _ => () }
         return 0
     }
     if sub == "verify" {
-        match git_core.midx_verify(git_dir.clone()) {
+        match git_core.midx_verify(git_dir) {
             .Some(msg) => { write_stderr("error: ${msg}\n"); return 1 }
             .None => return 0
         }
         return 0
     }
     if sub == "expire" {
-        let _ = git_core.midx_expire(git_dir.clone())
+        let _ = git_core.midx_expire(git_dir)
         return 0
     }
     write_stderr("error: unknown subcommand `${sub}'\n")

@@ -21,7 +21,7 @@ fn bundle_parse(raw: [u8]) -> Option<BundleHeader> {
     if sep == 0u64 { return Option.None }
     let head_raw = raw[0..sep].clone()
     let head_text = std.text.from_utf8_slice(head_raw) ?? ""
-    let lines = std.text.lines(head_text.clone())
+    let lines = std.text.lines(head_text)
     if lines.len() == 0u64 || !lines[0].starts_with("# v2 git bundle") && !lines[0].starts_with("# v3 git bundle") {
         return Option.None
     }
@@ -41,7 +41,7 @@ fn bundle_parse(raw: [u8]) -> Option<BundleHeader> {
             let parts = std.text.split(rest, " ")
             if parts.len() > 0u64 { prereqs.push(parts[0].clone()) }
         } else {
-            let parts = std.text.split(line.clone(), " ")
+            let parts = std.text.split(line, " ")
             if parts.len() >= 2u64 {
                 oids.push(parts[0].clone())
                 refs.push(parts[1].clone())
@@ -54,15 +54,15 @@ fn bundle_parse(raw: [u8]) -> Option<BundleHeader> {
 }
 
 fn bundle_pack_bytes(git_dir: str, tips: Vec<str>, excludes: Vec<str>) -> Option<Vec<u8>> needs { std.sys.Fs } {
-    let inc = try { git_core.collect_reachable_oids(git_dir.clone(), tips)? } catch { _ => return Option.None }
-    let exc = if excludes.len() > 0u64 { try { git_core.collect_reachable_oids(git_dir.clone(), excludes)? } catch { _ => [] } } else { Vec.new<str>() }
+    let inc = try { git_core.collect_reachable_oids(git_dir, tips)? } catch { _ => return Option.None }
+    let exc = if excludes.len() > 0u64 { try { git_core.collect_reachable_oids(git_dir, excludes)? } catch { _ => [] } } else { Vec.new<str>() }
     let exc_set: Set<str> = Set.new<str>()
     for oid in exc.clone() { exc_set.insert(oid.clone()) }
     let oids: Vec<str> = []
     for oid in inc.clone() {
         if !exc_set.contains(oid.clone()) { oids.push(oid.clone()) }
     }
-    let built = try { git_core.build_pack(git_dir.clone(), oids, false, git_core.PACK_DELTA_WINDOW, git_core.PACK_DELTA_MAX_DEPTH)? } catch { _ => return Option.None }
+    let built = try { git_core.build_pack(git_dir, oids, false, git_core.PACK_DELTA_WINDOW, git_core.PACK_DELTA_MAX_DEPTH)? } catch { _ => return Option.None }
     Option.Some(built.raw)
 }
 
@@ -72,14 +72,14 @@ pub fn run_bundle(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, st
         return 129
     }
     let sub = opts.command_args[0].clone()
-    let git_dir = if sub == "list-heads" { "".clone() } else {
-        let repo = match try { open_git_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } } { r => r }
+    let git_dir = if sub == "list-heads" { "" } else {
+        let repo = match try { open_git_repo(opts)? } catch { err => { report_error(err); return exit_code(err) } } { r => r }
         repo.git_dir.clone()
     }
     if sub == "list-heads" || sub == "verify" || sub == "unbundle" {
         if opts.command_args.len() < 2u64 { write_stderr("error: missing bundle file\n"); return 129 }
         let file = opts.command_args[1].clone()
-        let raw = match try { std.sys.Fs.read(file.clone())? } catch { _ => { write_stderr("error: cannot read bundle '${file}'\n"); return 1 } } { b => b }
+        let raw = match try { std.sys.Fs.read(file)? } catch { _ => { write_stderr("error: cannot read bundle '${file}'\n"); return 1 } } { b => b }
         let hdr_opt = bundle_parse(raw.clone())
         let hdr = match hdr_opt { .Some(h) => h, .None => { write_stderr("error: invalid bundle header\n"); return 1 } }
         if sub == "list-heads" {
@@ -103,7 +103,7 @@ pub fn run_bundle(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, st
         }
         let missing = false
         for pre in hdr.prereqs.clone() {
-            if !git_core.exists(git_dir.clone(), pre.clone()) { missing = true }
+            if !git_core.exists(git_dir, pre) { missing = true }
         }
         if missing { write_stderr("error: bundle requires a prerequisite commit that is not present\n"); return 1 }
         let build = match try { git_core.index_pack_objects(hdr.pack.clone(), .Some(git_dir.clone()))? } catch { _ => { write_stderr("error: bundle pack is invalid\n"); return 1 } } { b => b }
@@ -114,8 +114,8 @@ pub fn run_bundle(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, st
             i = i + 1u64
         }
         for obj in build.objects.clone() {
-            if !git_core.exists(git_dir.clone(), obj.oid.clone()) {
-                let _ = try { git_core.write(git_dir.clone(), obj.kind.clone(), obj.data.clone())?; true } catch { _ => false }
+            if !git_core.exists(git_dir, obj.oid) {
+                let _ = try { git_core.write(git_dir, obj.kind, obj.data.clone())?; true } catch { _ => false }
             }
         }
         return 0u8
@@ -151,14 +151,14 @@ pub fn run_bundle(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, st
             file = arg.clone()
             have_file = true
         } else if arg.starts_with("^") {
-            match git_core.parse_revision(git_dir.clone(), arg[1..arg.len()].clone()) {
+            match git_core.parse_revision(git_dir, arg[1..arg.len()].clone()) {
                 .Some(oid) => excludes.push(oid.clone()),
                 .None => { write_stderr("fatal: bad revision '${arg}'\n"); return 128 }
             }
         } else if arg == "--stdin" {
         } else {
             let name = if arg.starts_with("refs/") { arg.clone() } else { "refs/heads/${arg}" }
-            match git_core.parse_revision(git_dir.clone(), arg.clone()) {
+            match git_core.parse_revision(git_dir, arg) {
                 .Some(oid) => {
                     tips.push(oid.clone())
                     refs_out.push(name.clone())
@@ -174,7 +174,7 @@ pub fn run_bundle(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, st
         return 129
     }
     if all {
-        let refs = try { git_core.list_refs(git_dir.clone())? } catch { _ => [] }
+        let refs = try { git_core.list_refs(git_dir)? } catch { _ => [] }
         for entry in refs.clone() {
             if entry.name != "HEAD" {
                 tips.push(entry.oid.clone())
@@ -183,13 +183,12 @@ pub fn run_bundle(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, st
             }
         }
     }
-    let pack_opt = bundle_pack_bytes(git_dir.clone(), tips, excludes)
+    let pack_opt = bundle_pack_bytes(git_dir, tips, excludes)
     let pack = match pack_opt { .Some(p) => p, .None => { write_stderr("fatal: could not create pack\n"); return 128 } }
     let header = if bundle_version == 3u64 {
-        let fmt = if git_core.repo_object_len(git_dir.clone()) == 32u64 { "sha256" } else { "sha1" }
+        let fmt = if git_core.repo_object_len(git_dir) == 32u64 { "sha256" } else { "sha1" }
         "# v3 git bundle\n@object-format=${fmt}\n"
     } else { "# v2 git bundle\n" }
-    let seen: Set<str> = Set.new<str>()
     let i = 0u64
     while i < refs_out.len() {
         let line = "${oids_out[i]} ${refs_out[i]}\n"
@@ -200,8 +199,8 @@ pub fn run_bundle(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Env, st
     let out = std.bytes.Bytes.with_capacity(header.len() + pack.len())
     out.push_str(header)
     out.push_bytes(pack)
-    let parent = std.path.parent(file.clone()) ?? ""
-    if parent.len() > 0u64 { let _ = try { std.sys.Fs.make_dir_all(parent.clone())?; true } catch { _ => false } }
-    let _ = try { std.sys.Fs.write(file.clone(), out.into_vec())?; true } catch { _ => { write_stderr("fatal: cannot write bundle\n"); return 128 } }
+    let parent = std.path.parent(file) ?? ""
+    if parent.len() > 0u64 { let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { _ => false } }
+    let _ = try { std.sys.Fs.write(file, out.into_vec())?; true } catch { _ => { write_stderr("fatal: cannot write bundle\n"); return 128 } }
     0u8
 }

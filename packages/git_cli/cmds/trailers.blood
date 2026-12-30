@@ -32,13 +32,13 @@ fn trailer_value(line: str) -> str {
 }
 
 fn trailer_split_block(text: str) -> Vec<str> {
-    let lines = std.text.lines(text.clone())
+    let lines = std.text.lines(text)
     let start = lines.len()
     let i = lines.len()
     while i > 0u64 {
         let line = lines[i - 1u64].clone()
         if line.trim().len() == 0u64 { break }
-        if trailer_line_valid(line.clone()) || line.starts_with(" ") || line.starts_with("\t") {
+        if trailer_line_valid(line) || line.starts_with(" ") || line.starts_with("\t") {
             start = i - 1u64
             i = i - 1u64
         } else { break }
@@ -66,15 +66,15 @@ fn trailer_format(add: TrailerAdd) -> str {
 }
 
 fn trailer_apply(text: str, adds: Vec<TrailerAdd>, only: bool, where_mode: str, if_exists: str) -> str {
-    let trimmed = trailer_trim_end(text.clone())
-    let all_lines = std.text.lines(trimmed.clone())
-    let existing = trailer_split_block(trimmed.clone())
+    let trimmed = trailer_trim_end(text)
+    let all_lines = std.text.lines(trimmed)
+    let existing = trailer_split_block(trimmed)
     let existing_start = all_lines.len() - existing.len()
     let trailer_lines: Vec<str> = []
     for line in existing.clone() { trailer_lines.push(line.clone()) }
     let result_trailers: Vec<str> = []
     for add in adds.clone() {
-        let formatted = trailer_format(add.clone())
+        let formatted = trailer_format(add)
         let key = std.text.lower(add.key)
         let found_idx = -1i64
         let i = 0u64
@@ -176,11 +176,11 @@ pub fn run_interpret_trailers(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std
         return 0
     }
     for file in files {
-        let raw = try { std.sys.Fs.read(file.clone())? } catch { _ => { write_stderr("error: could not read ${file}\n"); return 1 } }
+        let raw = try { std.sys.Fs.read(file)? } catch { _ => { write_stderr("error: could not read ${file}\n"); return 1 } }
         let text = std.text.from_utf8_slice(raw) ?? ""
-        let out = trailer_apply(text, adds.clone(), only, where_mode.clone(), if_exists.clone())
+        let out = trailer_apply(text, adds, only, where_mode, if_exists)
         if in_place {
-            let _ = try { std.sys.Fs.write(file.clone(), std.bytes.of_str(out.clone()))?; true } catch { _ => { write_stderr("error: could not write ${file}\n"); return 1 } }
+            let _ = try { std.sys.Fs.write(file, std.bytes.of_str(out))?; true } catch { _ => { write_stderr("error: could not write ${file}\n"); return 1 } }
         } else {
             write_stdout(out)
         }

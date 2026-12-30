@@ -112,7 +112,6 @@ pub fn parse_tree(data: [u8]) -> Vec<TreeEntry> fails { GitError } {
 
 pub fn encode_tree(entries: Vec<TreeEntry>) -> Vec<u8> fails { GitError } {
     let unsorted = entries.clone()
-    let oid_len = if sorted_oid_len(unsorted.clone()) == 32u64 { 32u64 } else { 20u64 }
     let sorted = sort_tree_entries(mut unsorted)
     let out = std.bytes.Bytes.with_capacity(sorted.len() * 48u64)
     for entry in sorted {

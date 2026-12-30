@@ -45,21 +45,21 @@ fn sparse_rule_matches(rule: str, path: str) -> bool {
     }
     let has_slash = std.text.find_sub_in(pat, 0u64, pat.len(), "/") is .Some(_)
     if !has_slash {
-        let base = std.path.file_name(path.clone()) ?? path.clone()
-        if wildmatch_pattern(pat.clone(), path.clone(), true) || wildmatch_pattern(pat.clone(), base, false) {
+        let base = std.path.file_name(path) ?? path.clone()
+        if wildmatch_pattern(pat, path, true) || wildmatch_pattern(pat, base, false) {
             return true
         }
-        let parts = std.text.split(path.clone(), "/")
+        let parts = std.text.split(path, "/")
         let j = 0u64
         while j < parts.len() {
-            if wildmatch_pattern(pat.clone(), parts[j].clone(), false) {
+            if wildmatch_pattern(pat, parts[j].clone(), false) {
                 return true
             }
             j = j + 1u64
         }
         return false
     }
-    if wildmatch_pattern(pat.clone(), path.clone(), true) {
+    if wildmatch_pattern(pat, path, true) {
         return true
     }
     if pat.ends_with("/**") {
@@ -86,11 +86,11 @@ pub fn sparse_apply_patterns(patterns: Vec<str>, cone: bool, path: str) -> bool 
         let p = raw.trim()
         if p.len() > 0u64 && !p.starts_with("#") {
             if p.starts_with("!") {
-                if sparse_rule_matches(p[1..p.len()].clone(), path.clone()) {
+                if sparse_rule_matches(p[1..p.len()].clone(), path) {
                     included = false
                 }
             } else {
-                if sparse_rule_matches(p.clone(), path.clone()) {
+                if sparse_rule_matches(p, path) {
                     included = true
                 }
             }
@@ -144,12 +144,12 @@ pub fn sparse_cone_list(patterns: Vec<str>) -> Vec<str> {
 }
 
 fn sparse_remove_path(abs: str) needs { std.sys.Fs } {
-    let _ = try { std.sys.Fs.remove(abs.clone())?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try { std.sys.Fs.remove(abs)?; true } catch { std.sys.IoError { .. } => false }
     let _ = try { std.sys.Fs.remove_tree(abs)?; true } catch { std.sys.IoError { .. } => false }
 }
 
 fn sparse_ensure_parent(path: str) needs { std.sys.Fs } {
-    let parent = std.path.parent(path.clone()) ?? ""
+    let parent = std.path.parent(path) ?? ""
     if parent.len() > 0u64 {
         let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
     }
@@ -159,10 +159,10 @@ fn sparse_write_entry(git_dir: str, work_tree: str, entry: IndexEntry) needs { s
     if mode_is_tree(entry.mode) || mode_is_gitlink(entry.mode) {
         return ()
     }
-    let abs = std.path.join(work_tree, entry.name.clone())
-    let obj = read(git_dir, entry.oid.clone())?
-    sparse_ensure_parent(abs.clone())
-    sparse_remove_path(abs.clone())
+    let abs = std.path.join(work_tree, entry.name)
+    let obj = read(git_dir, entry.oid)?
+    sparse_ensure_parent(abs)
+    sparse_remove_path(abs)
     if mode_is_symlink(entry.mode) {
         let target = std.text.from_utf8_slice(obj.data) ?? ""
         try { std.sys.Fs.symlink(target, abs)? } catch { std.sys.IoError { .. } => fail .Message("could not create symlink") }
@@ -170,7 +170,7 @@ fn sparse_write_entry(git_dir: str, work_tree: str, entry: IndexEntry) needs { s
     }
     let mode = if entry.mode == MODE_EXECUTABLE { 493u16 } else { 420u16 }
     let fd = try {
-        std.sys.Fs.open_os(std.path.OsPath.from_str(abs.clone()), .ReadWriteCreateTrunc)?
+        std.sys.Fs.open_os(std.path.OsPath.from_str(abs), .ReadWriteCreateTrunc)?
     } catch {
         std.sys.IoError { .. } => fail .Message("could not check out sparse path '${entry.name}'")
     }
@@ -188,27 +188,27 @@ fn sparse_write_entry(git_dir: str, work_tree: str, entry: IndexEntry) needs { s
 }
 
 pub fn sparse_apply(git_dir: str, work_tree: str, cone: bool, patterns: Vec<str>) needs { std.sys.Fs } fails { GitError } {
-    let idx = read_index(git_dir.clone())?
+    let idx = read_index(git_dir)?
     let out: Vec<IndexEntry> = []
     let i = 0u64
     while i < idx.entries.len() {
         let entry = idx.entries[i].clone()
-        let include = sparse_apply_patterns(patterns.clone(), cone, entry.name.clone())
+        let include = sparse_apply_patterns(patterns, cone, entry.name)
         let skip = !include
-        let marked = with_skip_worktree(entry.clone(), skip)
-        let abs = std.path.join(work_tree.clone(), entry.name.clone())
+        let marked = with_skip_worktree(entry, skip)
+        let abs = std.path.join(work_tree, entry.name)
         if skip {
             if !mode_is_tree(entry.mode) && !mode_is_gitlink(entry.mode) {
-                sparse_remove_path(abs.clone())
-                let parent = std.path.parent(abs.clone()) ?? ""
+                sparse_remove_path(abs)
+                let parent = std.path.parent(abs) ?? ""
                 if parent.len() > 0u64 && parent != work_tree {
                     let _ = try { std.sys.Fs.remove(parent)?; true } catch { std.sys.IoError { .. } => false }
                 }
             }
         } else {
-            let exists = try { std.sys.Fs.exists(abs.clone())? } catch { std.sys.IoError { .. } => false }
+            let exists = try { std.sys.Fs.exists(abs)? } catch { std.sys.IoError { .. } => false }
             if !exists {
-                sparse_write_entry(git_dir.clone(), work_tree.clone(), entry.clone())?
+                sparse_write_entry(git_dir, work_tree, entry)?
             }
         }
         out.push(marked)
@@ -218,16 +218,16 @@ pub fn sparse_apply(git_dir: str, work_tree: str, cone: bool, patterns: Vec<str>
 }
 
 pub fn sparse_restore_all(git_dir: str, work_tree: str) needs { std.sys.Fs } fails { GitError } {
-    let idx = read_index(git_dir.clone())?
+    let idx = read_index(git_dir)?
     let out: Vec<IndexEntry> = []
     let i = 0u64
     while i < idx.entries.len() {
         let entry = idx.entries[i].clone()
-        let marked = with_skip_worktree(entry.clone(), false)
-        let abs = std.path.join(work_tree.clone(), entry.name.clone())
-        let exists = try { std.sys.Fs.exists(abs.clone())? } catch { std.sys.IoError { .. } => false }
+        let marked = with_skip_worktree(entry, false)
+        let abs = std.path.join(work_tree, entry.name)
+        let exists = try { std.sys.Fs.exists(abs)? } catch { std.sys.IoError { .. } => false }
         if !exists {
-            sparse_write_entry(git_dir.clone(), work_tree.clone(), entry.clone())?
+            sparse_write_entry(git_dir, work_tree, entry)?
         }
         out.push(marked)
         i = i + 1u64

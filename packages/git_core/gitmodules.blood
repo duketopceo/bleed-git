@@ -15,8 +15,8 @@ pub fn read_gitmodules(work_tree: str) -> Vec<SubmoduleSpec> needs { std.sys.Fs 
     for entry in cfg.entries.clone() {
         if entry.key.starts_with("submodule.") && entry.key.ends_with(".path") {
             let stem = entry.key[10..entry.key.len() - 5u64].clone()
-            let url = config_get(cfg.clone(), "submodule.${stem}.url") ?? ""
-            let branch = config_get(cfg.clone(), "submodule.${stem}.branch") ?? ""
+            let url = config_get(cfg, "submodule.${stem}.url") ?? ""
+            let branch = config_get(cfg, "submodule.${stem}.branch") ?? ""
             out.push(SubmoduleSpec { name: stem, path: entry.value.clone(), url: url, branch: branch })
         }
     }
@@ -44,8 +44,8 @@ pub fn submodule_gitlink_oid(git_dir: str, path: str) -> Option<str> needs { std
 
 pub fn submodule_subrepo_head(git_dir: str, work_tree: str, path: str) -> Option<str> needs { std.sys.Fs } {
     let abs = std.path.join(work_tree, path)
-    let dotgit = std.path.join(abs.clone(), ".git")
-    let exists = try { std.sys.Fs.exists(dotgit.clone())? } catch { _ => false }
+    let dotgit = std.path.join(abs, ".git")
+    let exists = try { std.sys.Fs.exists(dotgit)? } catch { _ => false }
     if !exists {
         return Option.None
     }
@@ -61,9 +61,9 @@ pub fn submodule_subrepo_head(git_dir: str, work_tree: str, path: str) -> Option
     let trimmed = target.trim()
     if trimmed.starts_with("gitdir:") {
         let raw = trimmed[8..trimmed.len()].trim()
-        let sub_git = if std.path.is_abs(raw.clone()) { raw.clone() } else { std.path.join(abs.clone(), raw.clone()) }
+        let sub_git = if std.path.is_abs(raw) { raw.clone() } else { std.path.join(abs, raw) }
         let resolved = std.path.normalize(sub_git)
-        let head: Option<str> = try { read_symbolic_ref(resolved.clone(), "HEAD")? } catch { _ => Option.None }
+        let head: Option<str> = try { read_symbolic_ref(resolved, "HEAD")? } catch { _ => Option.None }
         let _ = head
         let resolved_head: Option<str> = try { resolve_ref(resolved, "HEAD")? } catch { _ => Option.None }
         resolved_head

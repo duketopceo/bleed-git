@@ -8,7 +8,7 @@ pub struct ExtOutput {
 
 pub fn run(program: str, args: Vec<str>, cwd: str) -> ExtOutput needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)
-    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    for a in args { std.sys.arg(mut cmd, a) }
     if cwd.len() > 0u64 { std.sys.in_dir(mut cmd, cwd) }
     let out = std.sys.Process.run_status(cmd)?
     let code = match out.status {

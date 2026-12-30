@@ -374,7 +374,7 @@ fn index_link_payload_len(raw: Vec<u8>, oid_len: u64) -> Option<Vec<u8>> {
 }
 
 pub fn index_link_payload(raw: Vec<u8>) -> Option<Vec<u8>> {
-    match index_link_payload_len(raw.clone(), 20u64) {
+    match index_link_payload_len(raw, 20u64) {
         .Some(payload) => .Some(payload),
         .None => index_link_payload_len(raw, 32u64),
     }
@@ -384,9 +384,9 @@ fn index_merge_split(shared: Index, main: Index, payload: Vec<u8>, oid_len: u64)
     if payload.len() < oid_len {
         fail .Message("corrupt split index link extension")
     }
-    let deletes = index_ewah_decode(payload.clone(), oid_len)?
-    let del_end = index_ewah_end(payload.clone(), oid_len)?
-    let replaces = index_ewah_decode(payload.clone(), del_end)?
+    let deletes = index_ewah_decode(payload, oid_len)?
+    let del_end = index_ewah_end(payload, oid_len)?
+    let replaces = index_ewah_decode(payload, del_end)?
     let shared_entries = shared.entries.clone()
     let main_entries = main.entries.clone()
     let out: Vec<IndexEntry> = []
@@ -440,7 +440,7 @@ pub fn read_index(git_dir: str) -> Index needs { std.sys.Fs } fails { GitError }
 }
 
 pub fn read_index_loaded(git_dir: str) -> LoadedIndex needs { std.sys.Fs } fails { GitError } {
-    let path = index_path(git_dir.clone())
+    let path = index_path(git_dir)
     let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
     if !exists {
         return LoadedIndex { index: empty_index(), cached_tree: Option.None }
@@ -454,7 +454,7 @@ pub fn read_index_loaded(git_dir: str) -> LoadedIndex needs { std.sys.Fs } fails
     match meta.link {
         .Some(payload) => {
             let shared_hex = std.enc.hex_str(payload[0..meta.oid_len])
-            let shared_path = std.path.join(git_dir.clone(), "sharedindex.${shared_hex}")
+            let shared_path = std.path.join(git_dir, "sharedindex.${shared_hex}")
             let shared_raw = try {
                 std.sys.Fs.read(shared_path)?
             } catch {
@@ -538,7 +538,7 @@ pub fn encode_index(index: Index) -> Vec<u8> fails { GitError } {
 }
 
 fn index_split_enabled(git_dir: str) -> bool needs { std.sys.Fs } {
-    let target = index_path(git_dir.clone())
+    let target = index_path(git_dir)
     let from_file = try {
         let exists = std.sys.Fs.exists(target)?
         if exists {
@@ -594,11 +594,11 @@ fn index_ewah_all_ones(n: u64) -> Vec<u8> {
 }
 
 pub fn write_index_split(git_dir: str, index: Index) needs { std.sys.Fs } fails { GitError } {
-    let target = index_path(git_dir.clone())
-    let oid_len = repo_object_len(git_dir.clone())
-    let shared_bytes = encode_index_len(index.clone(), oid_len)?
+    let target = index_path(git_dir)
+    let oid_len = repo_object_len(git_dir)
+    let shared_bytes = encode_index_len(index, oid_len)?
     let shared_checksum = std.enc.hex_str(shared_bytes[shared_bytes.len() - oid_len..shared_bytes.len()])
-    let shared_path = std.path.join(git_dir.clone(), "sharedindex.${shared_checksum}")
+    let shared_path = std.path.join(git_dir, "sharedindex.${shared_checksum}")
     try {
         write_locked(shared_path, shared_bytes.clone())?
     } catch {
@@ -651,7 +651,7 @@ pub fn write_index_split(git_dir: str, index: Index) needs { std.sys.Fs } fails 
 }
 
 pub fn write_index_plain(git_dir: str, index: Index) needs { std.sys.Fs } fails { GitError } {
-    let oid_len = repo_object_len(git_dir.clone())
+    let oid_len = repo_object_len(git_dir)
     let bytes = encode_index_len(index, oid_len)?
     let target = index_path(git_dir)
     try {
@@ -663,7 +663,7 @@ pub fn write_index_plain(git_dir: str, index: Index) needs { std.sys.Fs } fails 
 }
 
 pub fn write_index(git_dir: str, index: Index) needs { std.sys.Fs } fails { GitError } {
-    if index_split_enabled(git_dir.clone()) {
+    if index_split_enabled(git_dir) {
         write_index_split(git_dir, index)?
         return ()
     }

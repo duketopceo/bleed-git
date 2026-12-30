@@ -99,7 +99,7 @@ pub fn refs_head_target(refs: Vec<RemoteRef>) -> Option<str> {
 }
 
 test "ls-refs request has command capabilities and flush" {
-    let raw = ls_refs_request(["HEAD".clone(), "refs/".clone()], true, true, true)
+    let raw = ls_refs_request(["HEAD", "refs/"], true, true, true)
     let text = std.text.from_utf8_lossy(raw)
     assert text.contains("command=ls-refs\n")
     assert text.contains("0001")

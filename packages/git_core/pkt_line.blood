@@ -2,6 +2,7 @@ namespace git_core
 
 pub const PKT_MAX_LEN: u64 = 65520u64
 
+@derive(Copy)
 pub enum PktKind {
     Data,
     Flush,
