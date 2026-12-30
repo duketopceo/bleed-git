@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Render the 21-second X launch film for Bleed-Git (1920x1080, 60fps, H.264 + AAC).
+"""Render the 22-second funny Git-vs-Git X launch film for Bleed-Git (1920x1080, 60fps).
 
-Visual grammar inspired by Transfuse's animated blood launch film:
-  - Clinical surgical mint (#d8eee5), arterial crimson (#c8102e), obsidian (#0e1012)
-  - Glossy 3D blood droplet splash & wipe
-  - Real ./bin/git terminal execution framed in crimson
-  - Animated IV blood-bag transfusion with curved flowing tube & live command counter
-  - Sloshing liquid glass comparison tanks for wall time and peak RSS
-  - Rapid proof cards and blood-splatter wordmark finale
+100% original Git-vs-Git comedy concept with studio Skia 60fps craft:
+  Scene 1 (0.0-3.2s):  Cold-open premise ("Nobody asked... Especially not Linus... We did it anyway.")
+  Scene 2 (3.2-7.8s):  Split-screen repack -a -d drag race (Bleed-Git finishes at 20.24ms & makes coffee while C Git wheezes to 58.42ms)
+  Scene 3 (7.8-11.8s): Animated Git branch/merge graph pumping liquid crimson blood through U1..v0.1.0
+  Scene 4 (11.8-15.8s): Fight-night scorecard: STOCK GIT 0 — 21 BLEED-GIT (zero waivers)
+  Scene 5 (15.8-18.8s): Deadpan HTTPS self-roast ("Can it clone GitHub over HTTPS?" -> [ NO. ])
+  Scene 6 (18.8-22.0s): Blood-splatter wordmark finale with Git-branch blood-drop emblem
 
 Run with:
   uv run --with skia-python --with numpy python3 showcase/film/build_x_video.py
@@ -33,47 +33,68 @@ FONT_MONO_REG = REPO_ROOT / "showcase" / "assets" / "fonts" / "IBMPlexMono-Regul
 
 W, H = 1920, 1080
 FPS = 60
-DURATION = 21.0
+DURATION = 22.0
 TOTAL_FRAMES = int(FPS * DURATION)
 
-# Palette
-C_MINT = skia.Color(216, 238, 229)        # #d8eee5
-C_MINT_DARK = skia.Color(186, 214, 203)   # #bad6cb
-C_CRIMSON = skia.Color(200, 16, 46)       # #c8102e
-C_CRIMSON_HI = skia.Color(255, 58, 86)    # #ff3a56
-C_CRIMSON_DARK = skia.Color(122, 7, 27)   # #7a071b
-C_OBSIDIAN = skia.Color(15, 19, 22)       # #0f1316
-C_TERM_BG = skia.Color(18, 20, 23)        # #121417
-C_TERM_BAR = skia.Color(28, 31, 36)       # #1c1f24
-C_WHITE = skia.Color(250, 248, 245)       # #faf8f5
-C_MUTED = skia.Color(138, 148, 156)       # #8a949c
-C_GLASS = skia.Color(242, 251, 247)       # #f2fbf7
-C_INK_SUB = skia.Color(62, 82, 76)        # #3e524c
-C_GREEN = skia.Color(74, 222, 128)        # #4ade80
+# Original Git-vs-Blood Editorial Palette
+C_PAPER = skia.Color(244, 239, 230)       # #f4efe6 warm editorial cream
+C_PAPER_LINE = skia.Color(224, 217, 205)  # #e0d9cd subtle drafting line
+C_CRIMSON = skia.Color(200, 16, 46)       # #c8102e arterial blood
+C_CRIMSON_HI = skia.Color(255, 56, 84)    # #ff3854 bright highlight
+C_CRIMSON_DARK = skia.Color(118, 6, 26)   # #76061a deep vein
+C_GIT_ORANGE = skia.Color(240, 80, 50)    # #f05032 classic Git orange
+C_INK = skia.Color(16, 19, 23)            # #101317 obsidian ink
+C_SLATE = skia.Color(26, 30, 36)          # #1a1e24 dark card
+C_BAR = skia.Color(36, 41, 49)            # #242931 window bar
+C_WHITE = skia.Color(251, 249, 245)       # #fbf9f5 crisp white
+C_MUTED = skia.Color(145, 154, 164)       # #919aa4 muted terminal text
+C_SUB_PAPER = skia.Color(92, 86, 78)      # #5c564e warm dark gray on cream
+C_GREEN = skia.Color(74, 222, 128)        # #4ade80 pass green
+C_AMBER = skia.Color(251, 191, 36)        # #fbbf24 warning amber
 
 
-def load_facts() -> dict[str, float]:
+def load_facts() -> dict[str, object]:
     blood = json.loads((REPO_ROOT / "bench/results/parity-blood.json").read_text(encoding="utf-8"))
     stock = json.loads((REPO_ROOT / "bench/results/baseline-stock-git.json").read_text(encoding="utf-8"))
-    b_tot = sum(c["median_ms"] for c in blood["cases"].values())
-    s_tot = sum(c["median_ms"] for c in stock["cases"].values())
-    b_repack = blood["cases"]["repack_all_medium"]
-    s_repack = stock["cases"]["repack_all_medium"]
+    b_cases = blood["cases"]
+    s_cases = stock["cases"]
+    b_tot = sum(c["median_ms"] for c in b_cases.values())
+    s_tot = sum(c["median_ms"] for c in s_cases.values())
+    b_rss_avg = sum(c["peak_rss_mib"] for c in b_cases.values()) / len(b_cases)
+    s_rss_avg = sum(c["peak_rss_mib"] for c in s_cases.values()) / len(s_cases)
+
+    ranked = []
+    for name, bc in b_cases.items():
+        sc = s_cases[name]
+        ranked.append(
+            {
+                "id": name,
+                "label": name.replace("_medium", "").replace("_small_200x4K", " (small)").replace("_2000x8K", "").replace("_", " "),
+                "b_ms": bc["median_ms"],
+                "s_ms": sc["median_ms"],
+                "ratio": sc["median_ms"] / bc["median_ms"],
+                "b_rss": bc["peak_rss_mib"],
+                "s_rss": sc["peak_rss_mib"],
+            }
+        )
+    ranked.sort(key=lambda r: r["ratio"], reverse=True)
+
     b_bin = blood["facts"]["git_binary_bytes"] / 1_000_000.0
     s_bin = (stock["facts"]["git_binary_bytes"] + stock["facts"]["git_exec_dir_bytes"]) / 1_000_000.0
     return {
         "blood_bin_mb": b_bin,
         "stock_bin_mb": s_bin,
-        "bin_ratio": s_bin / b_bin,
         "blood_tot_ms": b_tot,
         "stock_tot_ms": s_tot,
         "time_ratio": s_tot / b_tot,
-        "repack_b_ms": b_repack["median_ms"],
-        "repack_s_ms": s_repack["median_ms"],
-        "repack_speedup": s_repack["median_ms"] / b_repack["median_ms"],
-        "repack_b_rss": b_repack["peak_rss_mib"],
-        "repack_s_rss": s_repack["peak_rss_mib"],
-        "repack_rss_ratio": s_repack["peak_rss_mib"] / b_repack["peak_rss_mib"],
+        "rss_ratio": s_rss_avg / b_rss_avg,
+        "repack_b_ms": b_cases["repack_all_medium"]["median_ms"],
+        "repack_s_ms": s_cases["repack_all_medium"]["median_ms"],
+        "repack_speedup": s_cases["repack_all_medium"]["median_ms"] / b_cases["repack_all_medium"]["median_ms"],
+        "repack_b_rss": b_cases["repack_all_medium"]["peak_rss_mib"],
+        "repack_s_rss": s_cases["repack_all_medium"]["peak_rss_mib"],
+        "repack_rss_ratio": s_cases["repack_all_medium"]["peak_rss_mib"] / b_cases["repack_all_medium"]["peak_rss_mib"],
+        "ranked": ranked,
     }
 
 
@@ -143,7 +164,6 @@ def draw_text(
 
 
 def make_droplet_path(cx: float, cy: float, radius: float, stretch: float = 1.0) -> skia.Path:
-    """Teardrop blood-drop path centered near (cx, cy)."""
     r = radius
     top_y = cy - r * 1.65 * stretch
     bot_y = cy + r * 0.95
@@ -168,679 +188,599 @@ def draw_glossy_droplet(
     if radius <= 1.0:
         return
     if rings:
-        for i, (mult, a) in enumerate([(1.26, 0.14), (1.14, 0.24)]):
-            p_ring = make_droplet_path(cx, cy, radius * mult, stretch)
+        for mult, a in [(1.28, 0.14), (1.14, 0.24)]:
             rp = skia.Paint(AntiAlias=True, Color=C_CRIMSON)
             rp.setAlphaf(a)
-            canvas.drawPath(p_ring, rp)
-
+            canvas.drawPath(make_droplet_path(cx, cy, radius * mult, stretch), rp)
     path = make_droplet_path(cx, cy, radius, stretch)
-    # Soft drop shadow
-    sh = skia.Paint(AntiAlias=True, Color=skia.Color(90, 6, 20, 75))
-    sh.setMaskFilter(skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle, max(4.0, radius * 0.08)))
+    sh = skia.Paint(AntiAlias=True, Color=skia.Color(80, 5, 18, 70))
+    sh.setMaskFilter(skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle, max(3.0, radius * 0.08)))
     canvas.save()
     canvas.translate(0, radius * 0.08)
     canvas.drawPath(path, sh)
     canvas.restore()
 
-    # Main 3D radial crimson shader
     shader = skia.GradientShader.MakeRadial(
         center=(cx - radius * 0.25, cy - radius * 0.15),
         radius=radius * 1.55,
         colors=[C_CRIMSON_HI, C_CRIMSON, C_CRIMSON_DARK],
         positions=[0.0, 0.55, 1.0],
     )
-    paint = skia.Paint(AntiAlias=True, Shader=shader)
-    canvas.drawPath(path, paint)
+    canvas.drawPath(path, skia.Paint(AntiAlias=True, Shader=shader))
 
-    # Glossy white crescent highlight
-    spec = skia.Paint(AntiAlias=True, Color=skia.Color(255, 225, 230, 175))
+    spec = skia.Paint(AntiAlias=True, Color=skia.Color(255, 228, 232, 180))
     spec.setMaskFilter(skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle, max(1.5, radius * 0.03)))
     canvas.save()
     canvas.clipPath(path, doAntiAlias=True)
-    canvas.drawOval(
-        skia.Rect.MakeXYWH(cx - radius * 0.54, cy - radius * 0.26, radius * 0.34, radius * 0.62),
-        spec,
-    )
-    # Inner rim bounce light bottom-right
-    rim = skia.Paint(
-        AntiAlias=True,
-        Style=skia.Paint.kStroke_Style,
-        StrokeWidth=max(2.0, radius * 0.04),
-        Color=skia.Color(255, 130, 148, 120),
-    )
-    rim.setMaskFilter(skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle, max(1.5, radius * 0.04)))
-    canvas.drawArc(
-        skia.Rect.MakeXYWH(cx - radius * 0.72, cy - radius * 0.55, radius * 1.44, radius * 1.35),
-        18,
-        62,
-        False,
-        rim,
-    )
+    canvas.drawOval(skia.Rect.MakeXYWH(cx - radius * 0.52, cy - radius * 0.25, radius * 0.32, radius * 0.60), spec)
     canvas.restore()
 
 
-def draw_liquid_wave_rect(
-    canvas: skia.Canvas,
-    rect: skia.Rect,
-    fill_frac: float,
-    color_top: int,
-    color_bot: int,
-    t: float,
-    wave_amp: float = 10.0,
-    phase_offset: float = 0.0,
-    corner_r: float = 24.0,
-) -> None:
-    """Draw animated sloshing liquid clipped inside a rounded glass tank."""
-    fill_frac = clamp(fill_frac, 0.0, 1.0)
-    rrect = skia.RRect.MakeRectXY(rect, corner_r, corner_r)
-    canvas.save()
-    canvas.clipRRect(rrect, doAntiAlias=True)
-
-    if fill_frac > 0.002:
-        y_surf = rect.bottom() - rect.height() * fill_frac
-        path = skia.Path()
-        path.moveTo(rect.left() - 10, rect.bottom() + 10)
-        path.lineTo(rect.left() - 10, y_surf)
-        steps = 48
-        amp = wave_amp * (0.25 + 0.75 * math.sin(min(1.0, fill_frac * 2.5) * math.pi * 0.5))
-        if fill_frac > 0.96:
-            amp *= (1.0 - fill_frac) / 0.04
-        for s in range(steps + 1):
-            u = s / steps
-            px = rect.left() + u * rect.width()
-            dy = (
-                amp * math.sin(u * math.pi * 2.2 + t * 5.2 + phase_offset)
-                + (amp * 0.42) * math.sin(u * math.pi * 4.5 - t * 3.8 + phase_offset * 1.7)
-            )
-            path.lineTo(px, y_surf + dy)
-        path.lineTo(rect.right() + 10, rect.bottom() + 10)
-        path.close()
-
-        sh = skia.GradientShader.MakeLinear(
-            points=[(rect.left(), y_surf - 20), (rect.left(), rect.bottom())],
-            colors=[color_top, color_bot],
-        )
-        canvas.drawPath(path, skia.Paint(AntiAlias=True, Shader=sh))
-
-        # Thin bright meniscus line
-        men = skia.Path()
-        for s in range(steps + 1):
-            u = s / steps
-            px = rect.left() + u * rect.width()
-            dy = (
-                amp * math.sin(u * math.pi * 2.2 + t * 5.2 + phase_offset)
-                + (amp * 0.42) * math.sin(u * math.pi * 4.5 - t * 3.8 + phase_offset * 1.7)
-            )
-            if s == 0:
-                men.moveTo(px, y_surf + dy)
-            else:
-                men.lineTo(px, y_surf + dy)
-        mp = skia.Paint(
-            AntiAlias=True,
-            Style=skia.Paint.kStroke_Style,
-            StrokeWidth=3.5,
-            Color=skia.Color(255, 255, 255, 85),
-        )
-        canvas.drawPath(men, mp)
-
-    # Subtle vertical glass highlight on left rim
-    gl = skia.Paint(AntiAlias=True, Color=skia.Color(255, 255, 255, 65))
-    canvas.drawRoundRect(
-        skia.Rect.MakeXYWH(rect.left() + 14, rect.top() + 24, 14, rect.height() - 48),
-        7,
-        7,
-        gl,
-    )
-    canvas.restore()
+def draw_paper_grid(canvas: skia.Canvas) -> None:
+    canvas.clear(C_PAPER)
+    p = skia.Paint(AntiAlias=False, Color=C_PAPER_LINE, StrokeWidth=1.0)
+    p.setAlphaf(0.45)
+    for x in range(0, W, 96):
+        canvas.drawLine(x, 0, x, H, p)
+    for y in range(0, H, 96):
+        canvas.drawLine(0, y, W, y, p)
 
 
 # ---------------------------------------------------------------------------
-# Scenes
+# Scene 1 (0.0 - 3.2s): Cold Open Deadpan Premise + Blood Drop Wipe
 # ---------------------------------------------------------------------------
 
-def draw_scene_1_scale_and_drop(canvas: skia.Canvas, t: float, f: Fonts, facts: dict[str, float]) -> None:
-    """0.0 - 3.0s: 22.1 MB Stock Git vs 3.9 MB Bleed-Git + falling glossy blood droplet wipe."""
-    canvas.clear(C_MINT)
+def draw_scene_1_cold_open(canvas: skia.Canvas, t: float, f: Fonts, facts: dict[str, object]) -> None:
+    draw_paper_grid(canvas)
 
-    # Ground hairline
-    ground_y = 928.0
-    gp = skia.Paint(AntiAlias=True, Color=C_MINT_DARK, StrokeWidth=3.0)
-    canvas.drawLine(0, ground_y, W, ground_y, gp)
+    # Line 1 slams in at 0.0s
+    a1 = ease_out_cubic(t / 0.25)
+    y1 = 385.0 + 26.0 * (1.0 - a1)
+    draw_text(canvas, "Nobody asked for Git", W * 0.5, y1, f.make("black", 104), C_INK, align="center", alpha=a1)
+    draw_text(canvas, "rewritten in Blood.", W * 0.5, y1 + 114, f.make("black", 104), C_CRIMSON, align="center", alpha=a1)
 
-    # Area-accurate squares: stock 22.1 MB -> side 720px; blood 3.88 MB -> sqrt(3.88/22.1)*720 = 301px
-    enter = ease_out_cubic(t / 0.45)
-    big_side = 720.0
-    small_side = big_side * math.sqrt(facts["blood_bin_mb"] / facts["stock_bin_mb"])  # ~301px
+    # Line 2 comedic beat at 1.0s
+    if t >= 1.0:
+        lt = (t - 1.0) / 0.28
+        e2 = ease_out_back(lt)
+        canvas.save()
+        canvas.translate(W * 0.5, 650.0)
+        sc = 0.86 + 0.14 * e2
+        canvas.scale(sc, sc)
+        draw_text(canvas, "Especially not Linus.", 0, 0, f.make("black", 76), C_INK, align="center", alpha=clamp(lt))
+        canvas.restore()
 
-    # Big black box (Stock Git 2.56.1)
-    bx = 130.0
-    by = ground_y - big_side * enter
-    big_rect = skia.Rect.MakeXYWH(bx, by, big_side, big_side * enter)
-    canvas.drawRect(big_rect, skia.Paint(AntiAlias=True, Color=C_OBSIDIAN))
-    if enter > 0.35:
-        a = clamp((enter - 0.35) / 0.4)
-        draw_text(canvas, "Stock Git 2.56.1", bx + 42, by + 84, f.make("bold", 42), C_WHITE, alpha=a)
-        draw_text(canvas, "3.8 MB binary + 18.3 MB exec dir", bx + 42, by + 132, f.make("med", 26), C_MUTED, alpha=a)
-        draw_text(canvas, f"{facts['stock_bin_mb']:.1f} MB", bx + 42, ground_y - 46, f.make("black", 118), C_WHITE, alpha=a)
+        sub_a = clamp((t - 1.22) / 0.25)
+        draw_text(
+            canvas,
+            f"Stock Git 2.56.1:  21 years of C  ·  {facts['stock_bin_mb']:.1f} MB installed  ·  152 commands",
+            W * 0.5,
+            738.0,
+            f.make("mono_med", 28),
+            C_SUB_PAPER,
+            align="center",
+            alpha=sub_a,
+        )
 
-    # Tiny crimson box (Bleed-Git)
-    sx = 1040.0
-    # Drop impacts at t = 1.15s and pops the Bleed-Git box in!
-    drop_t = clamp((t - 0.35) / 0.80)
-    impact = t >= 1.15
-    box_pop = ease_out_back((t - 1.12) / 0.42) if t >= 1.12 else 0.0
+    # Falling glossy blood drop hits at 2.05s and splatters crimson wipe into "We did it anyway."
+    if 1.72 <= t < 2.12:
+        dt = (t - 1.72) / 0.40
+        dy = -80.0 + (540.0 + 80.0) * (dt ** 2.2)
+        draw_glossy_droplet(canvas, W * 0.5, dy, 46.0, stretch=1.35)
 
-    if box_pop > 0.01:
-        cur_s = small_side * min(1.06, box_pop)
-        sy = ground_y - cur_s
-        s_rect = skia.Rect.MakeXYWH(sx, sy, cur_s, cur_s)
-        canvas.drawRect(s_rect, skia.Paint(AntiAlias=True, Color=C_CRIMSON))
-        if box_pop > 0.45:
-            a = clamp((box_pop - 0.45) / 0.4)
-            draw_text(canvas, "Bleed-Git", sx + 26, sy + 56, f.make("bold", 34), C_WHITE, alpha=a)
-            draw_text(canvas, "Single Blood binary", sx + 26, sy + 92, f.make("med", 22), skia.Color(255, 215, 220), alpha=a)
-            draw_text(canvas, f"{facts['blood_bin_mb']:.1f} MB", sx + 26, ground_y - 34, f.make("black", 68), C_WHITE, alpha=a)
-            draw_text(canvas, f"{facts['bin_ratio']:.1f}x smaller", sx + cur_s + 44, ground_y - 46, f.make("black", 64), C_CRIMSON, alpha=a)
-            draw_text(canvas, "0 FFI · 0 C shims", sx + cur_s + 46, ground_y - 118, f.make("bold", 32), C_OBSIDIAN, alpha=a)
+    if t >= 2.05:
+        wt = clamp((t - 2.05) / 0.48)
+        rad = 46.0 + 1500.0 * ease_in_out_cubic(wt)
+        # Micro shake right on impact
+        shake_x = math.sin((t - 2.05) * 90.0) * 10.0 * clamp(1.0 - (t - 2.05) / 0.25)
+        shake_y = math.cos((t - 2.05) * 75.0) * 8.0 * clamp(1.0 - (t - 2.05) / 0.25)
+        canvas.save()
+        canvas.translate(shake_x, shake_y)
+        # Crimson liquid circle expanding with splatter droplets ahead of edge
+        canvas.drawCircle(W * 0.5, H * 0.5, rad, skia.Paint(AntiAlias=True, Color=C_CRIMSON))
+        rng = np.random.default_rng(11)
+        for k in range(20):
+            ang = rng.uniform(0, 2 * math.pi)
+            d = rad * rng.uniform(0.92, 1.18)
+            r_dot = rng.uniform(14.0, 42.0) * (1.0 - wt * 0.5)
+            canvas.drawCircle(W * 0.5 + math.cos(ang) * d, H * 0.5 + math.sin(ang) * d, r_dot, skia.Paint(AntiAlias=True, Color=C_CRIMSON))
+        if t >= 2.24:
+            ta = ease_out_back((t - 2.24) / 0.30)
+            canvas.save()
+            canvas.translate(W * 0.5, H * 0.5 + 24)
+            s = 0.8 + 0.2 * ta
+            canvas.scale(s, s)
+            draw_text(canvas, "We did it anyway.", 0, 0, f.make("black", 128), C_WHITE, align="center")
+            canvas.restore()
+        canvas.restore()
 
-    # Falling blood drop (0.35 -> 1.15s)
-    if 0.35 <= t < 1.18:
-        dy = -90.0 + (ground_y - 35.0 + 90.0) * (drop_t ** 2.2)
-        draw_glossy_droplet(canvas, sx + small_side * 0.5, dy, 34.0, stretch=1.35)
 
-    # Splash droplets radiating from top of impact (1.15 -> 1.95s) so 3.9 MB stays unobstructed
-    if 1.15 <= t < 2.0:
-        st = (t - 1.15) / 0.85
-        rng = np.random.default_rng(42)
-        origin_y = ground_y - small_side + 12.0
-        for k in range(18):
-            ang = -math.pi * rng.uniform(0.10, 0.90)
-            spd = rng.uniform(240.0, 580.0)
-            px = sx + small_side * 0.5 + math.cos(ang) * spd * st
-            py = origin_y + math.sin(ang) * spd * st + 460.0 * (st ** 2)
-            rad = rng.uniform(7.0, 18.0) * (1.0 - st * 0.72)
-            if py < origin_y + 18 and rad > 1.5:
-                p = skia.Paint(AntiAlias=True, Color=C_CRIMSON)
-                p.setAlphaf(clamp(1.0 - st * 0.9))
-                canvas.drawCircle(px, py, rad, p)
+# ---------------------------------------------------------------------------
+# Scene 2 (3.2 - 7.8s): GIT vs GIT Split-Screen Drag Race (repack -a -d)
+# ---------------------------------------------------------------------------
 
-    # Footnote
+def draw_scene_2_drag_race(canvas: skia.Canvas, t: float, f: Fonts, facts: dict[str, object]) -> None:
+    """local t: 0..4.6s. Race plays out from t=0.35s to t=3.65s (representing 0..58.42 ms)."""
+    canvas.clear(C_INK)
+
+    b_ms = float(facts["repack_b_ms"])  # 20.24
+    s_ms = float(facts["repack_s_ms"])  # 58.42
+    b_rss = float(facts["repack_b_rss"])  # 5.2
+    s_rss = float(facts["repack_s_rss"])  # 20.0
+    speedup = float(facts["repack_speedup"])  # 2.89
+    rss_ratio = float(facts["repack_rss_ratio"])  # 3.85
+
+    race_dur = 3.25
+    race_frac = clamp((t - 0.35) / race_dur)
+    sim_ms = race_frac * s_ms
+
+    stock_prog = clamp(sim_ms / s_ms)
+    blood_prog = clamp(sim_ms / b_ms)
+    blood_done = sim_ms >= b_ms
+    stock_done = sim_ms >= s_ms
+
+    # Top bar header
+    canvas.drawRect(skia.Rect.MakeXYWH(0, 0, W, 118), skia.Paint(Color=skia.Color(11, 13, 16)))
+    draw_text(canvas, "GIT vs GIT  ·  LIVE BENCHMARK RACE", 64, 52, f.make("bold", 26), C_MUTED)
+    draw_text(canvas, "$ git repack -a -d   (2,280 objects · 18.3 MB)", 64, 94, f.make("mono_med", 30), C_WHITE)
+
+    # Digital stopwatch top-right
+    sw_rect = skia.Rect.MakeXYWH(W - 380, 22, 316, 74)
+    canvas.drawRoundRect(sw_rect, 14, 14, skia.Paint(AntiAlias=True, Color=C_CRIMSON if blood_done and not stock_done else C_BAR))
+    draw_text(canvas, f"{sim_ms:5.2f} ms", sw_rect.centerX(), 74, f.make("mono_med", 42), C_WHITE, align="center")
+
+    # Left Lane: Stock Git 2.56.1 (C)
+    left_card = skia.Rect.MakeXYWH(52, 148, 882, 760)
+    canvas.drawRoundRect(left_card, 22, 22, skia.Paint(AntiAlias=True, Color=C_SLATE))
+    # Header pill
+    canvas.drawRoundRect(skia.Rect.MakeXYWH(84, 182, 326, 46), 10, 10, skia.Paint(AntiAlias=True, Color=C_GIT_ORANGE))
+    draw_text(canvas, "STOCK GIT 2.56.1 · C", 247, 214, f.make("bold", 24), C_WHITE, align="center")
+    draw_text(canvas, "22.1 MB installed", 900, 214, f.make("mono", 24), C_MUTED, align="right")
+
+    # Stock progress bar
+    pbar_l = skia.Rect.MakeXYWH(84, 272, 818, 66)
+    canvas.drawRoundRect(pbar_l, 14, 14, skia.Paint(AntiAlias=True, Color=C_INK))
+    if stock_prog > 0.005:
+        canvas.drawRoundRect(
+            skia.Rect.MakeXYWH(84, 272, max(24, 818 * stock_prog), 66),
+            14,
+            14,
+            skia.Paint(AntiAlias=True, Color=C_GIT_ORANGE),
+        )
+    draw_text(canvas, f"{int(stock_prog * 100):3d}%", 493, 318, f.make("mono_med", 34), C_WHITE, align="center")
+
+    # Stock RAM meter
+    cur_s_rss = s_rss * ease_out_cubic(stock_prog)
+    draw_text(canvas, f"PEAK RAM:  {cur_s_rss:4.1f} MiB", 84, 404, f.make("mono_med", 30), C_AMBER if cur_s_rss > 10 else C_MUTED)
+    ram_l = skia.Rect.MakeXYWH(84, 424, 818, 28)
+    canvas.drawRoundRect(ram_l, 8, 8, skia.Paint(AntiAlias=True, Color=C_INK))
+    canvas.drawRoundRect(skia.Rect.MakeXYWH(84, 424, max(10, 818 * (cur_s_rss / 22.0)), 28), 8, 8, skia.Paint(AntiAlias=True, Color=C_AMBER))
+
+    # Stock terminal log lines (chugging)
+    s_logs = [
+        (0.05, "Enumerating objects: 2280..."),
+        (0.28, "Counting objects: 64% (1459/2280)..."),
+        (0.55, "Compressing objects: 78% (allocating 20 MiB)..."),
+        (0.82, "Writing objects: 94% (almost there)..."),
+    ]
+    sy = 520.0
+    for thresh, line in s_logs:
+        if stock_prog >= thresh:
+            draw_text(canvas, line, 84, sy, f.make("mono", 25), C_MUTED)
+            sy += 48.0
+
+    if stock_done:
+        badge = skia.Rect.MakeXYWH(84, 770, 818, 96)
+        canvas.drawRoundRect(badge, 16, 16, skia.Paint(AntiAlias=True, Color=skia.Color(52, 57, 66)))
+        draw_text(canvas, f"FINALLY  ·  {s_ms:.2f} ms  ·  {speedup:.2f}x slower", badge.centerX(), 832, f.make("black", 36), C_MUTED, align="center")
+
+    # Right Lane: Bleed-Git (Pure Blood)
+    right_card = skia.Rect.MakeXYWH(986, 148, 882, 760)
+    canvas.drawRoundRect(right_card, 22, 22, skia.Paint(AntiAlias=True, Color=skia.Color(24, 15, 18)))
+    border_r = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=3.0, Color=C_CRIMSON)
+    canvas.drawRoundRect(right_card, 22, 22, border_r)
+
+    canvas.drawRoundRect(skia.Rect.MakeXYWH(1018, 182, 344, 46), 10, 10, skia.Paint(AntiAlias=True, Color=C_CRIMSON))
+    draw_text(canvas, "BLEED-GIT · PURE BLOOD", 1190, 214, f.make("bold", 24), C_WHITE, align="center")
+    draw_text(canvas, "3.88 MB binary", 1836, 214, f.make("mono", 24), skia.Color(255, 165, 176), align="right")
+
+    # Blood progress bar
+    pbar_r = skia.Rect.MakeXYWH(1018, 272, 818, 66)
+    canvas.drawRoundRect(pbar_r, 14, 14, skia.Paint(AntiAlias=True, Color=C_INK))
+    if blood_prog > 0.005:
+        sh_bar = skia.GradientShader.MakeLinear(points=[(1018, 272), (1836, 272)], colors=[C_CRIMSON, C_CRIMSON_HI])
+        canvas.drawRoundRect(
+            skia.Rect.MakeXYWH(1018, 272, max(24, 818 * blood_prog), 66),
+            14,
+            14,
+            skia.Paint(AntiAlias=True, Shader=sh_bar),
+        )
+    draw_text(canvas, "100%  DONE" if blood_done else f"{int(blood_prog * 100):3d}%", 1427, 318, f.make("mono_med", 34), C_WHITE, align="center")
+
+    # Blood RAM meter
+    cur_b_rss = b_rss * ease_out_cubic(blood_prog)
+    draw_text(canvas, f"PEAK RAM:  {cur_b_rss:4.1f} MiB", 1018, 404, f.make("mono_med", 30), C_GREEN)
+    ram_r = skia.Rect.MakeXYWH(1018, 424, 818, 28)
+    canvas.drawRoundRect(ram_r, 8, 8, skia.Paint(AntiAlias=True, Color=C_INK))
+    canvas.drawRoundRect(skia.Rect.MakeXYWH(1018, 424, max(10, 818 * (cur_b_rss / 22.0)), 28), 8, 8, skia.Paint(AntiAlias=True, Color=C_GREEN))
+
+    # Blood finish banner + hilarious deadpan waiting commentary while C is still chugging!
+    if blood_done:
+        done_t = t - (0.35 + race_dur * (b_ms / s_ms))
+        pop = ease_out_back(done_t / 0.28)
+        badge_r = skia.Rect.MakeXYWH(1018, 770, 818, 96)
+        canvas.drawRoundRect(badge_r, 16, 16, skia.Paint(AntiAlias=True, Color=C_CRIMSON))
+        draw_text(canvas, f"WINNER  ·  {b_ms:.2f} ms  ·  {b_rss:.1f} MiB RAM", badge_r.centerX(), 832, f.make("black", 36 * min(1.03, 0.9 + 0.1 * pop)), C_WHITE, align="center")
+
+        # Splash particles burst right when Bleed-Git finishes
+        if done_t < 0.75:
+            st = done_t / 0.75
+            rng = np.random.default_rng(77)
+            for k in range(18):
+                ang = rng.uniform(0, 2 * math.pi)
+                spd = rng.uniform(120, 420)
+                px = 1820 + math.cos(ang) * spd * st
+                py = 305 + math.sin(ang) * spd * st
+                rp = skia.Paint(AntiAlias=True, Color=C_CRIMSON_HI)
+                rp.setAlphaf(clamp(1.0 - st))
+                canvas.drawCircle(px, py, rng.uniform(5, 13) * (1.0 - st * 0.5), rp)
+
+        # Comedic idle status messages while Stock Git is still running!
+        jokes = [
+            (0.08, C_GREEN, "✓ pack v2 + idx v2 written in 20.24 ms"),
+            (0.55, C_WHITE, "> done. waiting on C Git..."),
+            (1.15, C_WHITE, "> still waiting... brewed an espresso"),
+            (1.75, C_CRIMSON_HI, "> ran stock `git fsck --full --strict` (PASS)"),
+            (2.25, C_MUTED, "> seriously, C is STILL repacking?"),
+        ]
+        by = 520.0
+        for jt, col, msg in jokes:
+            if done_t >= jt:
+                a = clamp((done_t - jt) / 0.18)
+                draw_text(canvas, msg, 1018, by, f.make("mono_med", 26), col, alpha=a)
+                by += 48.0
+
+    # Bottom punchline strip
+    canvas.drawRect(skia.Rect.MakeXYWH(0, 944, W, 136), skia.Paint(Color=C_CRIMSON))
     draw_text(
         canvas,
-        "Installed footprint on macOS arm64 (Apple M1 Max). Areas drawn to scale.",
-        130,
-        992,
-        f.make("med", 24),
-        C_INK_SUB,
+        f"Same packfile. Same fsck. {speedup:.2f}x faster · {rss_ratio:.1f}x less RAM.",
+        W * 0.5,
+        1030,
+        f.make("black", 52),
+        C_WHITE,
+        align="center",
     )
 
-    # Giant glossy 3D blood droplet bloom & wipe (1.85 -> 3.0s)
-    if t >= 1.85:
-        bt = clamp((t - 1.85) / 1.15)
-        if bt < 0.62:
-            e = ease_out_back(bt / 0.62)
-            draw_glossy_droplet(canvas, 1340.0, 520.0, 390.0 * e, stretch=1.05, rings=True)
-        else:
-            # Zoom droplet smoothly to fill screen with crimson
-            zt = ease_in_out_cubic((bt - 0.62) / 0.38)
-            rad = 390.0 + 1800.0 * zt
-            cx = 1340.0 + (W * 0.5 - 1340.0) * zt
-            cy = 520.0 + (H * 0.5 - 520.0) * zt
-            draw_glossy_droplet(canvas, cx, cy, rad, stretch=1.05, rings=True)
-            if zt > 0.65:
-                ov = skia.Paint(Color=C_CRIMSON)
-                ov.setAlphaf((zt - 0.65) / 0.35)
-                canvas.drawRect(skia.Rect.MakeWH(W, H), ov)
 
+# ---------------------------------------------------------------------------
+# Scene 3 (7.8 - 11.8s): Blood-Fed Git Commit Graph (git log --graph)
+# ---------------------------------------------------------------------------
 
-def draw_terminal_card(
-    canvas: skia.Canvas,
-    f: Fonts,
-    lines: list[tuple[str, int, str]],
-    caption: str,
-    zoom: float = 1.0,
-    caption_alpha: float = 1.0,
-) -> None:
-    """Surgical crimson backdrop + elevated obsidian terminal + bold white bottom caption."""
-    # Crimson gradient backdrop
-    bg_sh = skia.GradientShader.MakeRadial(
-        center=(W * 0.5, H * 0.45),
-        radius=1280.0,
-        colors=[C_CRIMSON, skia.Color(162, 10, 35)],
-    )
-    canvas.drawRect(skia.Rect.MakeWH(W, H), skia.Paint(Shader=bg_sh))
-
-    tw, th = 1480.0 * zoom, 740.0 * zoom
-    tx = (W - tw) * 0.5
-    ty = 104.0 + (740.0 - th) * 0.5
-    rect = skia.Rect.MakeXYWH(tx, ty, tw, th)
-    rrect = skia.RRect.MakeRectXY(rect, 22, 22)
-
-    # Shadow
-    sh = skia.Paint(AntiAlias=True, Color=skia.Color(45, 2, 10, 145))
-    sh.setMaskFilter(skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle, 28.0))
-    canvas.save()
-    canvas.translate(0, 22)
-    canvas.drawRRect(rrect, sh)
-    canvas.restore()
-
-    # Card body
-    canvas.drawRRect(rrect, skia.Paint(AntiAlias=True, Color=C_TERM_BG))
-    # Window chrome bar
-    canvas.save()
-    canvas.clipRRect(rrect, doAntiAlias=True)
-    canvas.drawRect(skia.Rect.MakeXYWH(tx, ty, tw, 58), skia.Paint(Color=C_TERM_BAR))
-    for i, col in enumerate([skia.Color(255, 95, 86), skia.Color(255, 189, 46), skia.Color(39, 201, 63)]):
-        canvas.drawCircle(tx + 34 + i * 28, ty + 29, 8.5, skia.Paint(AntiAlias=True, Color=col))
-    draw_text(canvas, "bleed-git  —  ./bin/git  (pure Blood 0.0.23)", tx + tw * 0.5, ty + 37, f.make("mono", 22), C_MUTED, align="center")
-
-    # Terminal lines (sized for crisp mobile X legibility)
-    mono_cmd = f.make("mono_med", 35 * zoom)
-    mono_out = f.make("mono", 32 * zoom)
-    y = ty + 126 * zoom
-    lh = 58 * zoom
-    for prefix, col, txt in lines:
-        x = tx + 52 * zoom
-        if prefix:
-            pw = draw_text(canvas, prefix, x, y, mono_cmd, C_CRIMSON_HI)
-            x += pw
-        draw_text(canvas, txt, x, y, mono_cmd if prefix else mono_out, col)
-        y += lh
-
-    canvas.restore()
-
-    # Crisp thin border
-    bp = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=2.0, Color=skia.Color(255, 255, 255, 28))
-    canvas.drawRRect(rrect, bp)
-
-    # Bottom caption (Transfuse style: big heavy white centered on crimson)
-    draw_text(canvas, caption, W * 0.5, 998.0, f.make("black", 76), C_WHITE, align="center", alpha=caption_alpha)
-
-
-def draw_scene_2_terminal(canvas: skia.Canvas, t: float, f: Fonts, facts: dict[str, float]) -> None:
-    """3.0 - 7.0s (local t: 0..4.0s): Three punchy real-terminal beats on surgical crimson."""
-    if t < 1.35:
-        # Beat 2A: version + init
-        lt = t / 1.35
-        cmd1 = "./bin/git --version"
-        n1 = int(clamp(lt / 0.22) * len(cmd1))
-        lines: list[tuple[str, int, str]] = [("$ ", C_WHITE, cmd1[:n1] + ("▋" if n1 < len(cmd1) else ""))]
-        if lt > 0.24:
-            lines.append(("", C_GREEN, "git version 2.56.1 (blood 0.0.23)"))
-            lines.append(("", C_MUTED, ""))
-        if lt > 0.36:
-            cmd2 = "./bin/git init -b main"
-            n2 = int(clamp((lt - 0.36) / 0.24) * len(cmd2))
-            lines.append(("$ ", C_WHITE, cmd2[:n2] + ("▋" if n2 < len(cmd2) else "")))
-        if lt > 0.62:
-            lines.append(("", C_WHITE, "Initialized empty Git repository in /repo/.git/"))
-        draw_terminal_card(canvas, f, lines, "Zero C. Zero FFI.", zoom=0.98 + 0.02 * ease_out_cubic(lt))
-    elif t < 2.65:
-        # Beat 2B: add + commit + log
-        lt = (t - 1.35) / 1.30
-        cmd1 = './bin/git add . && ./bin/git commit -m "init: pure Blood git"'
-        n1 = int(clamp(lt / 0.35) * len(cmd1))
-        lines = [
-            ("$ ", C_WHITE, "./bin/git --version"),
-            ("", C_GREEN, "git version 2.56.1 (blood 0.0.23)"),
-            ("", C_MUTED, ""),
-            ("$ ", C_WHITE, cmd1[:n1] + ("▋" if n1 < len(cmd1) else "")),
-        ]
-        if lt > 0.42:
-            lines.append(("", C_WHITE, "[main (root-commit) 49c9e8a] init: pure Blood git"))
-            lines.append(("", C_MUTED, " 2000 files changed, 16.38 MB staged (0 C bindings)"))
-        if lt > 0.65:
-            lines.append(("", C_MUTED, ""))
-            lines.append(("$ ", C_WHITE, "./bin/git log --oneline -1"))
-            lines.append(("", C_CRIMSON_HI, "49c9e8a init: pure Blood git"))
-        draw_terminal_card(canvas, f, lines, "100% pure Blood.", zoom=1.0)
-    else:
-        # Beat 2C: repack in 20 ms + stock fsck clean
-        lt = (t - 2.65) / 1.35
-        cmd = "./bin/git repack -a -d"
-        n1 = int(clamp(lt / 0.28) * len(cmd))
-        lines = [
-            ("$ ", C_WHITE, cmd[:n1] + ("▋" if n1 < len(cmd) else "")),
-        ]
-        if lt > 0.32:
-            lines.append(("", C_GREEN, f"repack_all_medium:  {facts['repack_b_ms']:.2f} ms  /  {facts['repack_b_rss']:.1f} MiB RSS"))
-            lines.append(("", C_MUTED, f"stock git 2.56.1:   {facts['repack_s_ms']:.2f} ms  /  {facts['repack_s_rss']:.1f} MiB RSS"))
-            lines.append(("", C_CRIMSON_HI, f"-> {facts['repack_speedup']:.2f}x faster  ·  {facts['repack_rss_ratio']:.1f}x less RAM"))
-        if lt > 0.62:
-            lines.append(("", C_MUTED, ""))
-            lines.append(("$ ", C_WHITE, "git fsck --full --strict"))
-            lines.append(("", C_GREEN, "Checking object directories: 100% (2280/2280), done."))
-            lines.append(("", C_GREEN, "PASS — byte-compatible pack v2 & idx v2"))
-        draw_terminal_card(canvas, f, lines, f"Repack in {facts['repack_b_ms']:.0f} ms.", zoom=1.0)
-
-
-COMMANDS_LIST = [
-    ("PLUMBING", "hash-object"),
-    ("PLUMBING", "cat-file"),
-    ("PLUMBING", "update-index"),
-    ("STORAGE", "pack-objects"),
-    ("STORAGE", "repack"),
-    ("STORAGE", "commit-graph"),
-    ("STORAGE", "multi-pack-index"),
-    ("PORCELAIN", "status"),
-    ("PORCELAIN", "add / commit"),
-    ("PORCELAIN", "diff / log"),
-    ("PORCELAIN", "branch / tag"),
-    ("HISTORY", "merge / rebase"),
-    ("HISTORY", "stash / bisect"),
-    ("NETWORK", "clone / fetch"),
-    ("NETWORK", "push / daemon"),
-    ("VERIFY", "fsck --full"),
+GRAPH_NODES = [
+    # (time_frac, lane_x, y, tag, desc)
+    (0.05, 120, 875, "U1–U3", "pure-Blood SHA-1 + zlib"),
+    (0.20, 120, 745, "U5–U7", "index v2 · Myers diff · log"),
+    (0.34, 230, 625, "feat/pack", "pack v2 + OFS/REF deltas"),
+    (0.48, 120, 505, "U10–U11", "git:// daemon + smart HTTP v2"),
+    (0.62, 230, 385, "feat/u13", "SHA-256 · reftable · MIDX"),
+    (0.76, 120, 265, "U12–U16", "3-way merge · rebase · blame"),
+    (0.88, 120, 145, "HEAD -> v0.1.0", "3.88 MB binary · 0 C · 0 FFI"),
 ]
 
 
-def draw_scene_3_transfusion(canvas: skia.Canvas, t: float, f: Fonts) -> None:
-    """7.0 - 11.5s (local t: 0..4.5s): IV blood bag draining through curved tube into Bleed-Git."""
-    canvas.clear(C_MINT)
+def draw_scene_3_commit_graph(canvas: skia.Canvas, t: float, f: Fonts) -> None:
+    """local t: 0..4.0s: Arterial crimson blood pumping up an animated Git commit/merge graph."""
+    draw_paper_grid(canvas)
 
-    # Progress of transfusion from 0.15s to 3.6s
-    prog = ease_in_out_cubic((t - 0.15) / 3.45)
-    done = prog >= 0.995
-    cmd_count = max(1, int(round(1 + prog * 141)))  # 1 -> 142 implemented commands
+    prog = ease_in_out_cubic(t / 3.25)
 
-    # --- Left counter & caption ---
-    draw_text(canvas, str(cmd_count), 235, 430, f.make("black", 142), C_CRIMSON, align="center")
-    draw_text(canvas, "commands", 235, 495, f.make("bold", 42), C_OBSIDIAN, align="center")
-    draw_text(canvas, "+ 6 partial · 4 deferred", 235, 538, f.make("med", 24), C_INK_SUB, align="center")
+    # Main branch line (bottom -> top) + feature branch forks/merges (tight left lanes, zero text overlap)
+    main_path = skia.Path()
+    main_path.moveTo(120, 915)
+    main_path.lineTo(120, 145)
 
-    if not done:
-        draw_text(canvas, "Rewriting Git", 88, 700, f.make("black", 58), C_OBSIDIAN)
-        draw_text(canvas, "in pure Blood", 88, 766, f.make("black", 58), C_OBSIDIAN)
-    else:
-        pop = ease_out_back((t - 3.55) / 0.35)
-        draw_text(canvas, "Transfused.", 88, 740, f.make("black", 68 * min(1.04, 0.85 + 0.15 * pop)), C_CRIMSON)
+    branch_1 = skia.Path()
+    branch_1.moveTo(120, 745)
+    branch_1.cubicTo(120, 685, 230, 685, 230, 625)
+    branch_1.cubicTo(230, 565, 120, 565, 120, 505)
 
-    # --- IV Blood Bag (center-left) ---
-    bag_rect = skia.Rect.MakeXYWH(530, 145, 340, 480)
-    # Top hanging hanger rod
-    rod = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=5.0, Color=skia.Color(150, 174, 165))
-    canvas.drawLine(700, 0, 700, 145, rod)
-    canvas.drawRoundRect(skia.Rect.MakeXYWH(672, 128, 56, 22), 8, 8, skia.Paint(AntiAlias=True, Color=skia.Color(175, 198, 190)))
+    branch_2 = skia.Path()
+    branch_2.moveTo(120, 505)
+    branch_2.cubicTo(120, 445, 230, 445, 230, 385)
+    branch_2.cubicTo(230, 325, 120, 325, 120, 265)
 
-    # Bag glass shell
-    bag_rr = skia.RRect.MakeRectXY(bag_rect, 44, 44)
-    canvas.drawRRect(bag_rr, skia.Paint(AntiAlias=True, Color=C_GLASS))
+    # Base muted ink rails
+    p_rail = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=13.0, StrokeCap=skia.Paint.kRound_Cap, Color=C_PAPER_LINE)
+    for bp in (main_path, branch_1, branch_2):
+        canvas.drawPath(bp, p_rail)
 
-    # Draining crimson blood inside IV bag (starts 0.88 full -> drains to 0.08)
-    fill_frac = 0.88 - 0.80 * prog
-    draw_liquid_wave_rect(
-        canvas,
-        bag_rect,
-        fill_frac=fill_frac,
-        color_top=C_CRIMSON_HI,
-        color_bot=C_CRIMSON,
-        t=t,
-        wave_amp=14.0 if not done else 4.0,
-        corner_r=44.0,
-    )
-
-    # White label card centered on IV bag
-    lbl = skia.Rect.MakeXYWH(568, 240, 264, 185)
-    canvas.drawRoundRect(lbl, 18, 18, skia.Paint(AntiAlias=True, Color=C_WHITE))
-    draw_text(canvas, "Stock Git", 700, 305, f.make("black", 42), C_OBSIDIAN, align="center")
-    draw_text(canvas, "2.56.1 spec", 700, 355, f.make("bold", 34), C_OBSIDIAN, align="center")
-    draw_text(canvas, "C codebase -> Blood", 700, 398, f.make("mono_med", 21), C_OBSIDIAN, align="center", alpha=0.78)
-
-    # Bag outline
-    outline = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=5.0, Color=skia.Color(112, 134, 126))
-    canvas.drawRRect(bag_rr, outline)
-
-    # --- Curved Glass Transfusion Tube (bag bottom -> right panel) ---
-    tube = skia.Path()
-    tube.moveTo(700, 625)
-    tube.cubicTo(700, 910, 1020, 900, 1030, 560)
-    tube.cubicTo(1038, 360, 1085, 290, 1185, 290)
-
-    # Outer glass wall
-    p_outer = skia.Paint(
-        AntiAlias=True,
-        Style=skia.Paint.kStroke_Style,
-        StrokeWidth=24.0,
-        StrokeCap=skia.Paint.kRound_Cap,
-        Color=skia.Color(115, 138, 130),
-    )
-    canvas.drawPath(tube, p_outer)
-    p_glass = skia.Paint(
-        AntiAlias=True,
-        Style=skia.Paint.kStroke_Style,
-        StrokeWidth=18.0,
-        StrokeCap=skia.Paint.kRound_Cap,
-        Color=C_GLASS,
-    )
-    canvas.drawPath(tube, p_glass)
-
-    # Flowing crimson liquid inside tube
-    p_blood = skia.Paint(
-        AntiAlias=True,
-        Style=skia.Paint.kStroke_Style,
-        StrokeWidth=13.0,
-        StrokeCap=skia.Paint.kRound_Cap,
-        Color=C_CRIMSON,
-    )
-    canvas.drawPath(tube, p_blood)
-
-    # Animated bright arterial pulses rushing along the tube
-    if not done:
-        dash = skia.DashPathEffect.Make([34.0, 96.0], -t * 520.0)
-        p_pulse = skia.Paint(
-            AntiAlias=True,
-            Style=skia.Paint.kStroke_Style,
-            StrokeWidth=7.0,
-            StrokeCap=skia.Paint.kRound_Cap,
-            Color=C_CRIMSON_HI,
-            PathEffect=dash,
-        )
-        canvas.drawPath(tube, p_pulse)
-
-    # --- Right Dark Bleed-Git Panel ---
-    panel = skia.Rect.MakeXYWH(1185, 92, 645, 896)
-    panel_rr = skia.RRect.MakeRectXY(panel, 26, 26)
-    sh = skia.Paint(AntiAlias=True, Color=skia.Color(15, 25, 22, 70))
-    sh.setMaskFilter(skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle, 22.0))
+    # Animated crimson blood rising up the graph clipped to current blood level y_blood!
+    y_blood = 915.0 - (915.0 - 115.0) * prog
     canvas.save()
-    canvas.translate(0, 14)
-    canvas.drawRRect(panel_rr, sh)
+    canvas.clipRect(skia.Rect.MakeXYWH(0, y_blood, 1180, H - y_blood))
+
+    p_blood = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=13.0, StrokeCap=skia.Paint.kRound_Cap, Color=C_CRIMSON)
+    dash = skia.DashPathEffect.Make([32.0, 68.0], t * 380.0)
+    p_pulse = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=6.0, StrokeCap=skia.Paint.kRound_Cap, Color=C_CRIMSON_HI, PathEffect=dash)
+    for bp in (main_path, branch_1, branch_2):
+        canvas.drawPath(bp, p_blood)
+        canvas.drawPath(bp, p_pulse)
     canvas.restore()
 
-    canvas.drawRRect(panel_rr, skia.Paint(AntiAlias=True, Color=C_TERM_BG))
-    canvas.save()
-    canvas.clipRRect(panel_rr, doAntiAlias=True)
+    # Commit nodes bursting crimson as blood reaches them
+    for nf, nx, ny, tag, desc in GRAPH_NODES:
+        lit = prog >= nf
+        local_pop = ease_out_back((prog - nf) / 0.12) if lit else 0.0
+        r = 21.0 + (9.0 * local_pop if lit else 0.0)
+        if lit:
+            halo = skia.Paint(AntiAlias=True, Color=C_CRIMSON)
+            halo.setAlphaf(0.22)
+            canvas.drawCircle(nx, ny, r * 1.65, halo)
+        canvas.drawCircle(nx, ny, r, skia.Paint(AntiAlias=True, Color=C_CRIMSON if lit else C_PAPER_LINE))
+        canvas.drawCircle(nx, ny, r * 0.42, skia.Paint(AntiAlias=True, Color=C_WHITE if lit else C_PAPER))
 
-    # Panel top header pills
-    canvas.drawRect(skia.Rect.MakeXYWH(1185, 92, 645, 82), skia.Paint(Color=C_TERM_BAR))
-    draw_text(canvas, "BLEED-GIT ENGINE", 1222, 143, f.make("bold", 26), C_WHITE)
-    # Pill right
-    pill = skia.Rect.MakeXYWH(1570, 112, 228, 42)
-    canvas.drawRoundRect(pill, 10, 10, skia.Paint(AntiAlias=True, Color=C_CRIMSON))
-    draw_text(canvas, "PURE BLOOD", 1684, 141, f.make("bold", 22), C_WHITE, align="center")
+        if lit:
+            a = clamp((prog - nf) / 0.08)
+            tx = 296.0
+            # Subtle connector ticks from node to aligned label column
+            cp = skia.Paint(AntiAlias=True, Color=C_PAPER_LINE, StrokeWidth=2.5)
+            cp.setAlphaf(a)
+            canvas.drawLine(nx + r + 8.0, ny - 6.0, tx - 12.0, ny - 6.0, cp)
+            tw = f.make("mono_med", 24).measureText(tag) + 28
+            canvas.drawRoundRect(skia.Rect.MakeXYWH(tx, ny - 26, tw, 40), 9, 9, skia.Paint(AntiAlias=True, Color=C_CRIMSON if "HEAD" in tag else C_INK))
+            draw_text(canvas, tag, tx + 14, ny + 2, f.make("mono_med", 24), C_WHITE, alpha=a)
+            draw_text(canvas, desc, tx + tw + 18, ny + 2, f.make("bold", 29), C_INK, alpha=a)
 
-    # Command rows lighting up as blood arrives
-    revealed = int(clamp(prog * len(COMMANDS_LIST) + 0.8, 0, len(COMMANDS_LIST)))
-    row_h = 48.0
-    start_y = 196.0
-    for idx in range(revealed):
-        cat, name = COMMANDS_LIST[idx]
-        ry = start_y + idx * row_h
-        is_newest = (idx == revealed - 1) and not done
-        if is_newest:
-            canvas.drawRect(
-                skia.Rect.MakeXYWH(1185, ry - 4, 645, row_h - 2),
-                skia.Paint(Color=skia.Color(200, 16, 46, 95)),
-            )
-        elif idx % 2 == 1:
-            canvas.drawRect(
-                skia.Rect.MakeXYWH(1185, ry - 4, 645, row_h - 2),
-                skia.Paint(Color=skia.Color(255, 255, 255, 8)),
-            )
-        # Crimson tag
-        draw_text(canvas, cat, 1222, ry + 29, f.make("mono_med", 18), C_CRIMSON_HI)
-        draw_text(canvas, f"git {name}", 1378, ry + 29, f.make("mono_med", 24), C_WHITE)
-        draw_text(canvas, "OK", 1786, ry + 29, f.make("mono_med", 20), C_GREEN, align="right")
+    # Right side: Big deadpan stats card
+    card = skia.Rect.MakeXYWH(1210, 120, 634, 728)
+    canvas.drawRoundRect(card, 26, 26, skia.Paint(AntiAlias=True, Color=C_INK))
+    draw_text(canvas, "PURE BLOOD REWRITE", 1260, 188, f.make("mono_med", 24), C_CRIMSON_HI)
 
-    canvas.restore()
+    cmds = max(1, int(round(1 + prog * 141)))
+    files = max(1, int(round(1 + prog * 195)))
+    draw_text(canvas, f"{cmds}", 1260, 326, f.make("black", 122), C_WHITE)
+    draw_text(canvas, "Git commands implemented", 1260, 372, f.make("bold", 30), C_MUTED)
+    draw_text(canvas, "+ 6 partial · 4 deferred", 1260, 408, f.make("mono", 22), C_MUTED)
 
+    draw_text(canvas, f"{files}", 1260, 548, f.make("black", 112), C_CRIMSON_HI)
+    draw_text(canvas, ".blood files · 44,464 lines", 1260, 592, f.make("bold", 30), C_MUTED)
 
-def draw_scene_4_tanks(canvas: skia.Canvas, t: float, f: Fonts, facts: dict[str, float]) -> None:
-    """11.5 - 15.5s (local t: 0..4.0s): Sloshing glass comparison tanks (Wall time -> Peak RSS)."""
-    canvas.clear(C_MINT)
+    draw_text(canvas, "0", 1260, 738, f.make("black", 116), C_GREEN)
+    draw_text(canvas, "lines of C · 0 FFI · 0 shims", 1260, 782, f.make("bold", 30), C_WHITE)
 
-    if t < 2.0:
-        lt = t / 2.0
-        fill_anim = ease_out_cubic(lt / 0.56)
-        title_l1, title_l2 = "Total wall time", "21 benchmarks"
-        callout_big = f"{facts['time_ratio']:.2f}x faster"
-        callout_sub = f"Up to {facts['repack_speedup']:.2f}x on repack"
-        left_val = f"{facts['stock_tot_ms'] * fill_anim:,.0f} ms"
-        right_val = f"{facts['blood_tot_ms'] * fill_anim:,.0f} ms"
-        left_frac = 0.88 * fill_anim
-        right_frac = 0.88 * (facts["blood_tot_ms"] / facts["stock_tot_ms"]) * fill_anim
-        show_callout = lt > 0.42
-        callout_a = clamp((lt - 0.42) / 0.24)
-    else:
-        lt = (t - 2.0) / 2.0
-        fill_anim = ease_out_cubic(lt / 0.54)
-        title_l1, title_l2 = "Peak memory", "repack_all_medium"
-        callout_big = f"{facts['repack_rss_ratio']:.1f}x less RAM"
-        callout_sub = "21 / 21 cases <= stock RSS"
-        left_val = f"{facts['repack_s_rss'] * fill_anim:.1f} MiB"
-        right_val = f"{facts['repack_b_rss'] * fill_anim:.1f} MiB"
-        left_frac = 0.88 * fill_anim
-        right_frac = 0.88 * (facts["repack_b_rss"] / facts["repack_s_rss"]) * fill_anim
-        show_callout = lt > 0.40
-        callout_a = clamp((lt - 0.40) / 0.24)
-
-    # Left column heading
-    draw_text(canvas, title_l1, 96, 210, f.make("black", 68), C_OBSIDIAN)
-    draw_text(canvas, title_l2, 96, 276, f.make("bold", 40), C_INK_SUB)
-
-    if show_callout:
-        draw_text(canvas, callout_big, 96, 470, f.make("black", 76), C_CRIMSON, alpha=callout_a)
-        draw_text(canvas, callout_sub, 96, 530, f.make("bold", 30), C_OBSIDIAN, alpha=callout_a)
-
-    # Footnote bottom left
-    draw_text(canvas, "Same Apple M1 Max, macOS arm64, 29 Dec 2026.", 96, 862, f.make("med", 22), C_INK_SUB)
-    draw_text(canvas, "Stock Git 2.56.1 vs Bleed-Git (Blood 0.0.23).", 96, 896, f.make("med", 22), C_INK_SUB)
-    draw_text(canvas, "5 measured runs after 1 warmup. 0 waivers.", 96, 930, f.make("med", 22), C_INK_SUB)
-
-    # Two big glass tanks on the right
-    tank_w, tank_h = 460.0, 820.0
-    t1 = skia.Rect.MakeXYWH(810, 120, tank_w, tank_h)
-    t2 = skia.Rect.MakeXYWH(1340, 120, tank_w, tank_h)
-
-    for rect, frac, c_top, c_bot, label, val, val_inside_col, phase in [
-        (t1, left_frac, skia.Color(34, 42, 48), C_OBSIDIAN, "Stock Git 2.56.1", left_val, C_WHITE, 0.0),
-        (t2, right_frac, C_CRIMSON_HI, C_CRIMSON, "Bleed-Git", right_val, C_CRIMSON, 1.9),
-    ]:
-        rr = skia.RRect.MakeRectXY(rect, 34, 34)
-        canvas.drawRRect(rr, skia.Paint(AntiAlias=True, Color=C_GLASS))
-        draw_liquid_wave_rect(canvas, rect, frac, c_top, c_bot, t, wave_amp=14.0, phase_offset=phase, corner_r=34.0)
-        # Border
-        bp = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=5.0, Color=skia.Color(112, 134, 126))
-        canvas.drawRRect(rr, bp)
-
-        # Value label positioned smartly (inside high tank, above low tank!)
-        surf_y = rect.bottom() - rect.height() * frac
-        if frac > 0.42:
-            draw_text(canvas, val, rect.centerX(), surf_y + 106, f.make("black", 72), C_WHITE, align="center")
-        else:
-            draw_text(canvas, val, rect.centerX(), max(rect.top() + 120, surf_y - 44), f.make("black", 72), val_inside_col, align="center")
-
-        # Bottom label inside tank
-        lbl_col = C_WHITE if frac > 0.14 else C_OBSIDIAN
-        draw_text(canvas, label, rect.centerX(), rect.bottom() - 44, f.make("bold", 34), lbl_col, align="center")
+    # Bottom deadpan punchline
+    draw_text(canvas, "Not a wrapper. Not libgit2. Not sorry.", W * 0.5, 1004, f.make("black", 62), C_INK, align="center")
 
 
-def draw_scene_5_proof_cards(canvas: skia.Canvas, t: float, f: Fonts) -> None:
-    """15.5 - 18.2s (local t: 0..2.7s): Three crisp 0.9s rapid-fire proof cards."""
-    cards = [
-        (C_CRIMSON, C_WHITE, skia.Color(255, 210, 218), "196 .blood files.", "44,464 lines of pure Blood · 0 FFI · 0 C shims"),
-        (C_MINT, C_CRIMSON, C_OBSIDIAN, "21 / 21 benchmarks.", "Faster wall time and lower peak RSS on every single case"),
-        (C_CRIMSON, C_WHITE, skia.Color(255, 210, 218), "174 tests. Lint 0.", "Verified clean with stock git fsck --full --strict"),
-    ]
-    idx = min(2, int(t / 0.9))
-    lt = (t - idx * 0.9) / 0.9
-    bg, fg, sub_c, big, sub = cards[idx]
+# ---------------------------------------------------------------------------
+# Scene 4 (11.8 - 15.8s): Fight-Night Scorecard — STOCK GIT 0 vs 21 BLEED-GIT
+# ---------------------------------------------------------------------------
 
-    canvas.clear(bg)
-    scale = 0.92 + 0.08 * ease_out_back(lt / 0.45)
-    canvas.save()
-    canvas.translate(W * 0.5, H * 0.5)
-    canvas.scale(scale, scale)
-    draw_text(canvas, big, 0, 24, f.make("black", 136), fg, align="center")
-    draw_text(canvas, sub, 0, 114, f.make("bold", 38), sub_c, align="center", alpha=clamp(lt / 0.25))
-    canvas.restore()
+def draw_scene_4_scorecard(canvas: skia.Canvas, t: float, f: Fonts, facts: dict[str, object]) -> None:
+    """local t: 0..4.0s: Boxing/fight-night scorecard stamping all 21 benchmark wins."""
+    canvas.clear(C_INK)
 
+    ranked = facts["ranked"]
+    assert isinstance(ranked, list)
 
-def draw_scene_6_finale(canvas: skia.Canvas, t: float, f: Fonts) -> None:
-    """18.2 - 21.0s (local t: 0..2.8s): Blood splatter burst + bold crimson Bleed-Git wordmark."""
-    canvas.clear(C_MINT)
+    # Crimson header banner
+    canvas.drawRect(skia.Rect.MakeXYWH(0, 0, W, 178), skia.Paint(Color=C_CRIMSON))
+    draw_text(canvas, "GIT (C)   vs   GIT (BLOOD)", 76, 82, f.make("black", 66), C_WHITE)
+    draw_text(canvas, "21 BENCHMARK ROUNDS  ·  WALL TIME + PEAK RAM  ·  ZERO WAIVERS", 76, 134, f.make("mono_med", 26), skia.Color(255, 220, 225))
 
-    # Dynamic crimson blood-droplet splatter bursting from bottom
-    rng = np.random.default_rng(2026)
-    for k in range(32):
-        x0 = W * 0.5 + rng.uniform(-560, 560)
-        vx = rng.uniform(-240, 240)
-        vy = -rng.uniform(480, 1280)
-        rad = rng.uniform(7.0, 26.0)
-        delay = rng.uniform(0.0, 0.24)
-        pt = max(0.0, t - delay)
-        if pt <= 0.0:
+    # Score counter top-right
+    prog = clamp((t - 0.12) / 2.2)
+    wins = min(21, int(round(prog * 21)))
+    draw_text(canvas, "STOCK", 1470, 56, f.make("mono_med", 24), skia.Color(255, 210, 218), align="center")
+    draw_text(canvas, "0", 1470, 146, f.make("black", 96), skia.Color(255, 210, 218), align="center")
+    draw_text(canvas, "—", 1595, 136, f.make("black", 72), C_WHITE, align="center")
+    draw_text(canvas, "BLEED-GIT", 1740, 56, f.make("mono_med", 24), C_WHITE, align="center")
+    draw_text(canvas, f"{wins}", 1740, 146, f.make("black", 96), C_WHITE, align="center")
+
+    # 14 marquee rounds in 2 clean columns (7 per column) + summary banner for all 21
+    shown = ranked[:14]
+    for idx, row in enumerate(shown):
+        col_idx = idx // 7
+        row_idx = idx % 7
+        rx = 76.0 + col_idx * 912.0
+        ry = 224.0 + row_idx * 94.0
+        reveal_t = 0.10 + idx * 0.12
+        if t < reveal_t:
             continue
-        # Parabolic burst that settles slightly below wordmark
-        px = x0 + vx * pt
-        py = H + 30.0 + vy * pt + 980.0 * (pt ** 2)
-        if py < H + 80:
-            # Elongate slightly with vertical velocity
-            vel_y = vy + 1960.0 * pt
-            alpha = clamp(1.0 - max(0.0, t - 1.15) / 1.1)
-            if alpha > 0.01:
+        a = ease_out_cubic((t - reveal_t) / 0.16)
+        rect = skia.Rect.MakeXYWH(rx, ry, 864.0, 78.0)
+        canvas.drawRoundRect(rect, 14, 14, skia.Paint(AntiAlias=True, Color=C_SLATE))
+
+        # Round number
+        draw_text(canvas, f"R{idx + 1:02d}", rx + 24, ry + 49, f.make("mono_med", 24), C_MUTED, alpha=a)
+        draw_text(canvas, str(row["label"]), rx + 96, ry + 49, f.make("bold", 29), C_WHITE, alpha=a)
+
+        # Speedup + RAM
+        draw_text(canvas, f"{row['ratio']:.2f}x", rx + 690, ry + 49, f.make("mono_med", 30), C_CRIMSON_HI, align="right", alpha=a)
+        draw_text(canvas, f"{row['b_rss']:.1f}M", rx + 778, ry + 49, f.make("mono", 24), C_GREEN, align="right", alpha=a)
+
+        # Crimson W stamp
+        stamp = skia.Rect.MakeXYWH(rx + 800, ry + 18, 44, 42)
+        canvas.drawRoundRect(stamp, 9, 9, skia.Paint(AntiAlias=True, Color=C_CRIMSON))
+        draw_text(canvas, "W", stamp.centerX(), ry + 49, f.make("black", 28), C_WHITE, align="center", alpha=a)
+
+    # Bottom summary strip
+    if t >= 1.9:
+        sa = ease_out_cubic((t - 1.9) / 0.25)
+        bar = skia.Rect.MakeXYWH(76, 906, W - 152, 92)
+        canvas.drawRoundRect(bar, 16, 16, skia.Paint(AntiAlias=True, Color=skia.Color(28, 16, 20)))
+        canvas.drawRoundRect(bar, 16, 16, skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=2.5, Color=C_CRIMSON))
+        draw_text(
+            canvas,
+            f"ALL 21 / 21 CASES WON   ·   {facts['time_ratio']:.2f}x faster aggregate   ·   {facts['rss_ratio']:.2f}x lower avg RAM",
+            W * 0.5,
+            964,
+            f.make("black", 36),
+            C_WHITE,
+            align="center",
+            alpha=sa,
+        )
+
+    draw_text(
+        canvas,
+        "Apple M1 Max, macOS arm64, 29 Dec 2026 · 5 measured runs after 1 warmup · 174 Blood tests + 0 lint warnings.",
+        W * 0.5,
+        1044,
+        f.make("mono", 22),
+        C_MUTED,
+        align="center",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Scene 5 (15.8 - 18.8s): The Deadpan HTTPS Self-Roast
+# ---------------------------------------------------------------------------
+
+def draw_scene_5_honesty_joke(canvas: skia.Canvas, t: float, f: Fonts) -> None:
+    """local t: 0..3.0s: Deadpan pause + giant crimson rubber stamp [ NO. ]."""
+    draw_paper_grid(canvas)
+
+    # Question appears cleanly at t=0
+    qa = ease_out_cubic(t / 0.22)
+    draw_text(canvas, "“Sick. Can it clone GitHub", W * 0.5, 310, f.make("black", 88), C_INK, align="center", alpha=qa)
+    draw_text(canvas, "over HTTPS?”", W * 0.5, 412, f.make("black", 88), C_INK, align="center", alpha=qa)
+
+    # 0.78s comedic beat -> MASSIVE crimson rubber stamp slams down with micro-shake!
+    if t >= 0.78:
+        st = t - 0.78
+        slam = clamp(st / 0.14)
+        sc = 2.15 - 1.15 * ease_out_cubic(slam)
+        if slam >= 1.0:
+            sc = 1.0
+        shake = math.sin(st * 110.0) * 14.0 * clamp(1.0 - st / 0.22)
+
+        canvas.save()
+        canvas.translate(W * 0.5 + shake, 608.0 + shake * 0.5)
+        canvas.rotate(-7.5)
+        canvas.scale(sc, sc)
+
+        # Heavy rubber stamp frame
+        box = skia.Rect.MakeXYWH(-235, -112, 470, 224)
+        canvas.drawRoundRect(box, 20, 20, skia.Paint(AntiAlias=True, Color=skia.Color(200, 16, 46, 22)))
+        canvas.drawRoundRect(box, 20, 20, skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=16.0, Color=C_CRIMSON))
+        draw_text(canvas, "NO.", 0, 62, f.make("black", 184), C_CRIMSON, align="center")
+        canvas.restore()
+
+    # Deadpan explanation fades in underneath
+    if t >= 1.18:
+        ea = ease_out_cubic((t - 1.18) / 0.30)
+        draw_text(
+            canvas,
+            "Blood 0.0.23 has no TLS 1.3 yet — so we refuse HTTPS instead of faking it.",
+            W * 0.5,
+            846,
+            f.make("bold", 38),
+            C_INK,
+            align="center",
+            alpha=ea,
+        )
+        draw_text(
+            canvas,
+            "Local, git://, and smart HTTP work end-to-end.  Stock `git fsck --full --strict`: clean.",
+            W * 0.5,
+            906,
+            f.make("mono_med", 28),
+            C_SUB_PAPER,
+            align="center",
+            alpha=ea,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Scene 6 (18.8 - 22.0s): Blood-Splatter Finale with Git-Branch Blood Emblem
+# ---------------------------------------------------------------------------
+
+def draw_git_blood_emblem(canvas: skia.Canvas, cx: float, cy: float, scale: float) -> None:
+    if scale <= 0.01:
+        return
+    canvas.save()
+    canvas.translate(cx, cy)
+    canvas.scale(scale, scale)
+
+    # Glossy crimson blood droplet housing a crisp white Git branch fork icon!
+    draw_glossy_droplet(canvas, 0, 0, 68.0, stretch=1.08)
+
+    # White Git fork inside droplet
+    p = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=7.5, StrokeCap=skia.Paint.kRound_Cap, Color=C_WHITE)
+    canvas.drawLine(-16, 36, -16, -24, p)
+    fork = skia.Path()
+    fork.moveTo(-16, 16)
+    fork.cubicTo(-16, -4, 20, 4, 20, -18)
+    canvas.drawPath(fork, p)
+    for nx, ny in [(-16, 36), (-16, -24), (20, -18)]:
+        canvas.drawCircle(nx, ny, 9.0, skia.Paint(AntiAlias=True, Color=C_WHITE))
+        canvas.drawCircle(nx, ny, 4.0, skia.Paint(AntiAlias=True, Color=C_CRIMSON))
+
+    canvas.restore()
+
+
+def draw_scene_6_finale(canvas: skia.Canvas, t: float, f: Fonts, facts: dict[str, object]) -> None:
+    """local t: 0..3.2s: Blood splatter burst (clears before poster frame) + Bleed-Git lockup."""
+    draw_paper_grid(canvas)
+
+    # Blood droplets bursting from bottom (fully faded out by t = 2.0s so poster at t = 2.7s is spotless!)
+    if t < 2.05:
+        rng = np.random.default_rng(2027)
+        for k in range(30):
+            x0 = W * 0.5 + rng.uniform(-580, 580)
+            vx = rng.uniform(-220, 220)
+            vy = -rng.uniform(460, 1220)
+            rad = rng.uniform(7.0, 24.0)
+            delay = rng.uniform(0.0, 0.22)
+            pt = max(0.0, t - delay)
+            if pt <= 0.0:
+                continue
+            px = x0 + vx * pt
+            py = H + 30.0 + vy * pt + 1020.0 * (pt ** 2)
+            alpha = clamp(1.0 - max(0.0, t - 1.0) / 0.95)
+            if py < H + 70 and alpha > 0.01:
+                vel_y = vy + 2040.0 * pt
                 p = skia.Paint(AntiAlias=True, Color=C_CRIMSON if k % 3 != 0 else C_CRIMSON_HI)
                 p.setAlphaf(alpha * 0.88)
                 canvas.save()
                 canvas.translate(px, py)
-                ang = math.degrees(math.atan2(vel_y, vx)) + 90.0
-                canvas.rotate(ang)
-                stretch = clamp(1.0 + abs(vel_y) / 900.0, 1.0, 2.3)
-                canvas.drawOval(skia.Rect.MakeXYWH(-rad, -rad * stretch, rad * 2, rad * 2 * stretch), p)
+                canvas.rotate(math.degrees(math.atan2(vel_y, vx)) + 90.0)
+                st = clamp(1.0 + abs(vel_y) / 900.0, 1.0, 2.2)
+                canvas.drawOval(skia.Rect.MakeXYWH(-rad, -rad * st, rad * 2, rad * 2 * st), p)
                 canvas.restore()
 
-    # Main wordmark slams in
+    # Emblem + wordmark slam in
     pop = ease_out_back(t / 0.42)
+    draw_git_blood_emblem(canvas, W * 0.5, 250.0, clamp(pop, 0.0, 1.08))
+
     canvas.save()
-    canvas.translate(W * 0.5, 480.0)
-    s = 0.72 + 0.28 * pop
-    canvas.scale(s, s)
-    draw_text(canvas, "Bleed-Git", 0, 48, f.make("black", 216), C_CRIMSON, align="center")
+    canvas.translate(W * 0.5, 535.0)
+    sc = 0.74 + 0.26 * pop
+    canvas.scale(sc, sc)
+    draw_text(canvas, "Bleed-Git", 0, 52, f.make("black", 218), C_CRIMSON, align="center")
     canvas.restore()
 
-    # Subtitle & footer
-    if t > 0.35:
-        a = ease_out_cubic((t - 0.35) / 0.38)
-        draw_text(canvas, "Git, written in Blood.", W * 0.5, 650.0, f.make("black", 62), C_OBSIDIAN, align="center", alpha=a)
-    if t > 0.72:
-        a = ease_out_cubic((t - 0.72) / 0.40)
+    if t >= 0.34:
+        a = ease_out_cubic((t - 0.34) / 0.36)
+        draw_text(canvas, "Git, written in Blood.", W * 0.5, 700.0, f.make("black", 62), C_INK, align="center", alpha=a)
+
+    if t >= 0.68:
+        a = ease_out_cubic((t - 0.68) / 0.38)
         draw_text(
             canvas,
-            "MIT License  ·  Experimental v0.1.0 Preview  ·  Blood 0.0.23",
+            f"{facts['blood_bin_mb']:.2f} MB binary  ·  21 / 21 benchmarks  ·  0 C shims  ·  MIT  ·  v0.1.0 Preview",
             W * 0.5,
-            738.0,
-            f.make("mono_med", 30),
-            C_INK_SUB,
+            788.0,
+            f.make("mono_med", 28),
+            C_SUB_PAPER,
             align="center",
             alpha=a,
         )
-        # Small glossy droplet emblem above wordmark
-        draw_glossy_droplet(canvas, W * 0.5, 224.0, 44.0 * a, stretch=1.08)
 
 
 # ---------------------------------------------------------------------------
-# Procedural Stereo Audio Track (48 kHz, original score & foley)
+# Procedural Stereo Audio (22.0s, 48kHz, original comedy timing + foley)
 # ---------------------------------------------------------------------------
 
 def synth_audio(wav_path: Path) -> None:
@@ -856,7 +796,7 @@ def synth_audio(wav_path: Path) -> None:
         if i1 <= i0:
             return
         lt = np.arange(i1 - i0, dtype=np.float64) / sr
-        env = np.exp(-lt / (dur * 0.28)) * np.minimum(1.0, lt / 0.005)
+        env = np.exp(-lt / (dur * 0.28)) * np.minimum(1.0, lt / 0.004)
         freq = f0 + (f1 - f0) * (lt / dur)
         phase = 2.0 * math.pi * np.cumsum(freq) / sr
         if kind == "sine":
@@ -864,69 +804,68 @@ def synth_audio(wav_path: Path) -> None:
         elif kind == "tri":
             sig = (2.0 / math.pi) * np.arcsin(np.sin(phase)) * env * amp
         else:
-            rng = np.random.default_rng(int(t0 * 1000) + 7)
+            rng = np.random.default_rng(int(t0 * 1000) + 19)
             sig = rng.uniform(-1.0, 1.0, size=i1 - i0) * env * amp
         gl = math.cos((pan + 1.0) * math.pi * 0.25)
         gr = math.sin((pan + 1.0) * math.pi * 0.25)
         left[i0:i1] += sig * gl
         right[i0:i1] += sig * gr
 
-    # Subtle pulsing warm sub-pad throughout (D minor / F# crimson tension)
-    pad = (
-        0.09 * np.sin(2 * math.pi * 55.0 * t_all)
-        + 0.05 * np.sin(2 * math.pi * 110.0 * t_all)
-        + 0.025 * np.sin(2 * math.pi * 165.0 * t_all)
-    )
-    pulse = 0.65 + 0.35 * np.sin(2 * math.pi * 2.0 * t_all)
+    # Warm minimal rhythmic bass pulse — DUCKS TO SILENCE during the HTTPS comedic pause (15.8 - 16.58s)!
+    pad = 0.08 * np.sin(2 * math.pi * 55.0 * t_all) + 0.045 * np.sin(2 * math.pi * 110.0 * t_all)
+    pulse = 0.6 + 0.4 * np.sin(2 * math.pi * 2.2 * t_all)
+    duck = np.where((t_all >= 15.78) & (t_all < 16.58), 0.04, 1.0)
     fade_out = np.clip((DURATION - t_all) / 1.4, 0.0, 1.0)
-    left += pad * pulse * fade_out
-    right += pad * pulse * fade_out
+    left += pad * pulse * duck * fade_out
+    right += pad * pulse * duck * fade_out
 
-    # Scene 1: Box thud (0.05s), droplet splash (1.15s), crimson bloom whoosh (1.85s)
-    add_tone(0.05, 0.35, 110.0, 42.0, 0.45)
-    add_tone(1.15, 0.28, 320.0, 75.0, 0.55, pan=0.2)
-    add_tone(1.15, 0.14, 1400.0, 420.0, 0.22, kind="noise", pan=0.2)
-    add_tone(1.85, 1.05, 65.0, 190.0, 0.32, kind="tri")
+    # Scene 1: Line 1 hit, "Especially not Linus" rim-click, blood drop splash & crimson slam
+    add_tone(0.03, 0.28, 120.0, 48.0, 0.42)
+    add_tone(1.00, 0.16, 280.0, 140.0, 0.36)
+    add_tone(2.05, 0.42, 190.0, 42.0, 0.68)
+    add_tone(2.05, 0.20, 1600.0, 340.0, 0.26, kind="noise")
 
-    # Scene 2: Terminal cuts + mechanical key clicks
-    for cut in [3.0, 4.35, 5.65]:
-        add_tone(cut, 0.30, 140.0, 48.0, 0.48)
-    for k in range(32):
-        kt = 3.08 + k * 0.105
-        if kt < 6.6:
-            add_tone(kt, 0.018, 2200.0 + (k % 4) * 280.0, 900.0, 0.09, pan=((k % 5) - 2) * 0.12, kind="noise")
+    # Scene 2: Drag race start beep, Bleed-Git victory chime at t=3.2+1.48=4.68s, idle typing clicks, Stock Git tired sigh at 6.8s
+    add_tone(3.55, 0.18, 660.0, 660.0, 0.24)
+    # Victory fanfare chord when Bleed-Git crosses 20.24ms!
+    for fr in [330.0, 440.0, 554.37, 659.25]:
+        add_tone(4.68, 0.55, fr, fr, 0.15, pan=0.35, kind="tri")
+    add_tone(4.68, 0.25, 160.0, 55.0, 0.48, pan=0.35)
+    # Casual typing clicks while waiting on C
+    for kt in [5.23, 5.83, 6.43, 6.93]:
+        add_tone(kt, 0.04, 1900.0, 900.0, 0.12, pan=0.3, kind="noise")
+    # Comedic downward trombone-like "finally" sigh for Stock Git at 6.8s
+    add_tone(6.80, 0.45, 220.0, 145.0, 0.26, pan=-0.4, kind="tri")
 
-    # Scene 3: Transfusion liquid drips & rising harmonic ticks (7.0 - 11.5s)
-    add_tone(7.0, 0.35, 130.0, 52.0, 0.46)
-    for k in range(16):
-        dt = 7.20 + k * 0.21
-        pitch = 220.0 * (2.0 ** (k / 16.0))
-        add_tone(dt, 0.12, pitch * 0.72, pitch * 1.18, 0.16, pan=-0.25 + 0.5 * (k / 15.0))
-    # "Transfused." chord hit at 10.55s
-    for freq in [220.0, 330.0, 440.0, 659.25]:
-        add_tone(10.55, 0.85, freq, freq, 0.14, kind="tri")
+    # Scene 3: Commit graph blood pulses rising across 7 nodes (7.8 - 11.8s)
+    add_tone(7.80, 0.30, 130.0, 52.0, 0.42)
+    for k, (nf, *_rest) in enumerate(GRAPH_NODES):
+        nt = 7.80 + nf * 3.25
+        pitch = 220.0 * (2.0 ** (k / 10.0))
+        add_tone(nt, 0.18, pitch * 0.8, pitch * 1.15, 0.20, pan=-0.25 + 0.08 * k)
 
-    # Scene 4: Comparison tanks fills + callout hits
-    for st in [11.5, 13.5]:
-        add_tone(st, 0.35, 125.0, 48.0, 0.44)
-        add_tone(st + 0.1, 0.85, 90.0, 210.0, 0.16, kind="tri")
-        add_tone(st + 0.88, 0.25, 520.0, 340.0, 0.24, pan=-0.2)
+    # Scene 4: Fight-night scorecard rapid stamps (11.8 - 15.8s)
+    add_tone(11.80, 0.35, 150.0, 46.0, 0.55)
+    for idx in range(14):
+        rt = 11.90 + idx * 0.12
+        add_tone(rt, 0.07, 320.0 + idx * 24.0, 150.0, 0.18, pan=-0.25 if idx < 7 else 0.25)
+    # 21-0 knockout bell
+    add_tone(13.70, 0.65, 880.0, 875.0, 0.18, kind="tri")
 
-    # Scene 5: 3 rapid proof cards (15.5, 16.4, 17.3)
-    for i, ct in enumerate([15.5, 16.4, 17.3]):
-        add_tone(ct, 0.28, 150.0 + i * 25.0, 50.0, 0.54)
-        add_tone(ct, 0.08, 1800.0, 600.0, 0.18, kind="noise")
+    # Scene 5: Deadpan silence -> dry tick -> GIANT [ NO. ] RUBBER STAMP SLAM at 15.8 + 0.78 = 16.58s!
+    add_tone(15.82, 0.06, 900.0, 500.0, 0.16)
+    add_tone(16.58, 0.55, 175.0, 36.0, 0.82)
+    add_tone(16.58, 0.18, 2400.0, 280.0, 0.34, kind="noise")
 
-    # Scene 6: Finale blood splatter + crimson impact (18.2s)
-    add_tone(18.2, 1.4, 160.0, 42.0, 0.65)
-    add_tone(18.2, 0.26, 2000.0, 320.0, 0.25, kind="noise")
+    # Scene 6: Finale blood-splatter impact + warm crimson resolve (18.8 - 22.0s)
+    add_tone(18.80, 1.4, 160.0, 42.0, 0.66)
+    add_tone(18.80, 0.24, 2100.0, 340.0, 0.25, kind="noise")
     for freq, pan in [(110.0, 0.0), (220.0, -0.2), (329.63, 0.2), (440.0, 0.0)]:
-        add_tone(18.25, 2.5, freq, freq, 0.13, pan=pan, kind="tri")
+        add_tone(18.85, 2.8, freq, freq, 0.13, pan=pan, kind="tri")
 
-    # Soft limiter
     stereo = np.stack([left, right], axis=1)
     peak = np.max(np.abs(stereo)) + 1e-9
-    stereo = np.tanh(stereo / max(peak, 0.9) * 1.15) * 0.85
+    stereo = np.tanh(stereo / max(peak, 0.9) * 1.15) * 0.86
     pcm = (np.clip(stereo, -1.0, 1.0) * 32767.0).astype(np.int16)
 
     with wave.open(str(wav_path), "wb") as wf:
@@ -941,11 +880,10 @@ def render() -> None:
     fonts = Fonts()
     OUT_MP4.parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="bleed-x-vid-") as td:
+    with tempfile.TemporaryDirectory(prefix="bleed-gitvsgit-") as td:
         wav_raw = Path(td) / "raw.wav"
         wav_norm = Path(td) / "norm.wav"
         synth_audio(wav_raw)
-        # Loudness normalize to -14 LUFS / -1 dBTP for X
         subprocess.run(
             [
                 "ffmpeg", "-y", "-v", "error", "-i", str(wav_raw),
@@ -955,7 +893,6 @@ def render() -> None:
             check=True,
         )
 
-        # Pipe raw RGBA frames directly into ffmpeg H.264 High yuv420p +faststart
         cmd = [
             "ffmpeg", "-y", "-v", "error",
             "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", str(FPS),
@@ -976,22 +913,22 @@ def render() -> None:
         surface = skia.Surface.MakeRasterDirect(info, buf)
         canvas = surface.getCanvas()
 
-        poster_frame = int(20.6 * FPS)  # Spotless finale wordmark with blood droplet
+        poster_frame = int(21.4 * FPS)  # Spotless finale frame with Git-blood emblem
 
         for frame_idx in range(TOTAL_FRAMES):
             t = frame_idx / FPS
-            if t < 3.0:
-                draw_scene_1_scale_and_drop(canvas, t, fonts, facts)
-            elif t < 7.0:
-                draw_scene_2_terminal(canvas, t - 3.0, fonts, facts)
-            elif t < 11.5:
-                draw_scene_3_transfusion(canvas, t - 7.0, fonts)
-            elif t < 15.5:
-                draw_scene_4_tanks(canvas, t - 11.5, fonts, facts)
-            elif t < 18.2:
-                draw_scene_5_proof_cards(canvas, t - 15.5, fonts)
+            if t < 3.2:
+                draw_scene_1_cold_open(canvas, t, fonts, facts)
+            elif t < 7.8:
+                draw_scene_2_drag_race(canvas, t - 3.2, fonts, facts)
+            elif t < 11.8:
+                draw_scene_3_commit_graph(canvas, t - 7.8, fonts)
+            elif t < 15.8:
+                draw_scene_4_scorecard(canvas, t - 11.8, fonts, facts)
+            elif t < 18.8:
+                draw_scene_5_honesty_joke(canvas, t - 15.8, fonts)
             else:
-                draw_scene_6_finale(canvas, t - 18.2, fonts)
+                draw_scene_6_finale(canvas, t - 18.8, fonts, facts)
 
             surface.flushAndSubmit()
             proc.stdin.write(buf.tobytes())

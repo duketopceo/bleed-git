@@ -113,13 +113,13 @@
     ]
   },
   "film": {
-    "duration": "21.0 s",
-    "frames": 1260,
+    "duration": "22.0 s",
+    "frames": 1320,
     "resolution": "1920 × 1080",
     "fps": "60 fps",
     "audio": "AAC stereo · 48 kHz",
     "score": "Original score · −14 LUFS",
-    "renderer": "Skia 60fps · X launch cut",
+    "renderer": "Skia 60fps · Git vs Git X cut",
     "src": "assets/bleed-git-x.mp4",
     "poster": "assets/bleed-git-x-poster.jpg"
   }
