@@ -1,0 +1,154 @@
+namespace git_cli
+
+fn mail_pad4(n: u64) -> str {
+    if n < 10u64 { "000${n}" } else if n < 100u64 { "00${n}" } else if n < 1000u64 { "0${n}" } else { "${n}" }
+}
+
+fn mail_write_file(path: str, text: str) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let parent = std.path.parent(path.clone()) ?? ""
+    if parent.len() > 0u64 {
+        let _ = try { std.sys.Fs.make_dir_all(parent.clone())?; true } catch { _ => false }
+    }
+    let _ = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(text.clone()))?; true } catch { _ => { write_stderr("error: cannot write ${path}\n"); false } }
+}
+
+pub fn run_mailsplit(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let out_dir = ""
+    let input = ""
+    let i = 0u64
+    while i < opts.command_args.len() {
+        let arg = opts.command_args[i].clone()
+        if arg == "-o" || arg == "--output-directory" {
+            i = i + 1u64
+            if i >= opts.command_args.len() { write_stderr("error: option requires a value\n"); return 129 }
+            out_dir = opts.command_args[i].clone()
+        } else if arg.starts_with("-o") {
+            out_dir = arg[2..arg.len()].clone()
+        } else if arg.starts_with("--output-directory=") {
+            out_dir = arg[21..arg.len()].clone()
+        } else if arg.starts_with("-") && arg != "-" {
+            write_stderr("error: unknown option `$arg'\n")
+            return 129
+        } else { input = arg.clone() }
+        i = i + 1u64
+    }
+    let raw = if input.len() == 0u64 || input == "-" {
+        try { read_stdin_bytes()? } catch { _ => return 1 }
+    } else {
+        try { std.sys.Fs.read(input.clone())? } catch { _ => return 1 }
+    }
+    let text = std.text.from_utf8_slice(raw) ?? ""
+    let lines = std.text.split(text.clone(), "\n")
+    let messages: Vec<str> = []
+    let current = ""
+    let started = false
+    let li = 0u64
+    for line in lines.clone() {
+        let is_last_empty = li + 1u64 == lines.len() && line.len() == 0u64
+        li = li + 1u64
+        if is_last_empty && !started { continue }
+        if line.starts_with("From ") && (line.len() >= 5u64) {
+            if started && current.len() > 0u64 { messages.push(current.clone()) }
+            current = "${line}\n"
+            started = true
+        } else if started && !is_last_empty {
+            current = "${current}${line}\n"
+        }
+    }
+    if started && current.len() > 0u64 { messages.push(current.clone()) }
+    if out_dir.len() == 0u64 { out_dir = "." }
+    let idx = 1u64
+    for msg in messages.clone() {
+        let path = std.path.join(out_dir.clone(), mail_pad4(idx))
+        mail_write_file(path, msg.clone())
+        idx = idx + 1u64
+    }
+    let count = if messages.len() > 0u64 { messages.len() } else { 0u64 }
+    write_stdout("${count}\n")
+    0u8
+}
+
+fn mail_header_value(lines: Vec<str>, name: str) -> str {
+    let lower_name = "${std.text.lower(name.clone())}:"
+    let out = ""
+    let i = 0u64
+    while i < lines.len() {
+        let line = lines[i].clone()
+        if line.len() == 0u64 { break }
+        let lower_line = std.text.lower(line.clone())
+        if lower_line.starts_with(lower_name.clone()) {
+            out = line[name.len() + 1u64..line.len()].clone().trim()
+            i = i + 1u64
+            while i < lines.len() {
+                let cont = lines[i].clone()
+                if cont.starts_with(" ") || cont.starts_with("\t") {
+                    out = "${out} ${cont.trim()}"
+                    i = i + 1u64
+                } else { break }
+            }
+            break
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn run_mailinfo(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let files: Vec<str> = []
+    for arg in opts.command_args.clone() {
+        if !arg.starts_with("-") { files.push(arg.clone()) }
+    }
+    if files.len() < 2u64 {
+        write_stderr("usage: git mailinfo <msg> <patch>\n")
+        return 129
+    }
+    let raw = try { read_stdin_bytes()? } catch { _ => return 1 }
+    let text = std.text.from_utf8_slice(raw) ?? ""
+    let lines = std.text.split(text.clone(), "\n")
+    let line_limit = if text.ends_with("\n") && lines.len() > 0u64 { lines.len() - 1u64 } else { lines.len() }
+    let header_end = 0u64
+    while header_end < line_limit && lines[header_end].len() > 0u64 { header_end = header_end + 1u64 }
+    let header: Vec<str> = []
+    let hi = 0u64
+    while hi < header_end { header.push(lines[hi].clone()); hi = hi + 1u64 }
+    let from = mail_header_value(header.clone(), "From")
+    let subject = mail_header_value(header.clone(), "Subject")
+    let date = mail_header_value(header.clone(), "Date")
+    if subject.starts_with("[PATCH") {
+        let rb = match std.text.find_sub_in(subject.clone(), 0u64, subject.len(), "] ") { .Some(p) => p + 2u64, .None => 0u64 }
+        if rb > 0u64 { subject = subject[rb..subject.len()].clone() }
+    }
+    let author = from.clone()
+    let email = ""
+    let lt = match std.text.find_sub_in(from.clone(), 0u64, from.len(), "<") { .Some(p) => p, .None => from.len() }
+    if lt < from.len() {
+        author = from[0..lt].clone().trim()
+        let gt = match std.text.find_sub_in(from.clone(), lt, from.len(), ">") { .Some(p) => p, .None => from.len() }
+        if gt > lt + 1u64 { email = from[lt + 1u64..gt].clone() }
+    }
+    let body: Vec<str> = []
+    let patch: Vec<str> = []
+    let in_patch = false
+    let p = header_end + 1u64
+    while p < line_limit {
+        let line = lines[p].clone()
+        if !in_patch && line == "---" {
+            in_patch = true
+        }
+        if in_patch { patch.push(line.clone()) } else { body.push(line.clone()) }
+        p = p + 1u64
+    }
+    let msg = "Author: ${author}\n"
+    if email.len() > 0u64 { msg = "${msg}Email: ${email}\n" }
+    msg = "${msg}Subject: ${subject}\n"
+    if date.len() > 0u64 { msg = "${msg}Date: ${date}\n" }
+    msg = "${msg}\n"
+    let b = ""
+    for line in body.clone() { b = "${b}${line}\n" }
+    if b.trim().len() > 0u64 { msg = "${msg}${b}" }
+    let patch_text = ""
+    for line in patch.clone() { patch_text = "${patch_text}${line}\n" }
+    write_stdout(msg)
+    mail_write_file(files[1].clone(), patch_text)
+    0u8
+}

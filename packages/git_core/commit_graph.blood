@@ -1,0 +1,215 @@
+namespace git_core
+
+struct CgNode {
+    oid: str,
+    tree: str,
+    parents: Vec<str>,
+    timestamp: i64,
+    generation: u64,
+    corrected: i64,
+}
+
+fn cg_hex(oid: str) -> Vec<u8> fails { GitError } {
+    try { std.enc.hex_decode_vec(oid)? }
+    catch {
+        std.Malformed { .. } => fail .Message("invalid object id '${oid}'"),
+    }
+}
+
+fn cg_align(n: u64, a: u64) -> u64 {
+    let rem = n % a
+    if rem == 0u64 { n } else { n + (a - rem) }
+}
+
+pub fn commit_graph_path(git_dir: str) -> str {
+    std.path.join(git_dir, "objects/info/commit-graph")
+}
+
+pub fn commit_graph_write(git_dir: str, commit_oids: Vec<str>) -> u64 needs { std.sys.Fs } fails { GitError } {
+    let sorted: Vec<str> = []
+    for oid in commit_oids.clone() { sorted.push(oid.clone()) }
+    sorted.sort_by { a, b => a.cmp(b) }
+    let unique: Vec<str> = []
+    for oid in sorted.clone() {
+        if unique.len() == 0u64 || unique[unique.len() - 1u64] != oid { unique.push(oid.clone()) }
+    }
+    let n = unique.len()
+    let nodes: Vec<CgNode> = []
+    for oid in unique.clone() {
+        let obj = read(git_dir, oid.clone())?
+        let commit_opt: Option<Commit> = try { parse_commit(obj.data)? } catch { _ => Option.None }
+        let commit = match commit_opt {
+            .Some(c) => c,
+            .None => fail .Message("invalid commit '${oid}'"),
+        }
+        if commit.parents.len() > 2u64 {
+            fail .Message("octopus commits are not supported in commit-graph")
+        }
+        nodes.push(CgNode {
+            oid: oid.clone(), tree: commit.tree.clone(), parents: commit.parents.clone(),
+            timestamp: commit.committer.timestamp, generation: 1u64, corrected: commit.committer.timestamp,
+        })
+    }
+    let changed = true
+    let rounds = 0u64
+    while changed && rounds < n + 1u64 {
+        changed = false
+        rounds = rounds + 1u64
+        let i = 0u64
+        while i < n {
+            let node = nodes[i].clone()
+            let mut_gen = 1u64
+            let mut_corr = node.timestamp
+            for p in node.parents.clone() {
+                let pi = cg_index(unique.clone(), p.clone())
+                if pi < n {
+                    let pn = nodes[pi].clone()
+                    if pn.generation + 1u64 > mut_gen { mut_gen = pn.generation + 1u64 }
+                    if pn.corrected + 1i64 > mut_corr { mut_corr = pn.corrected + 1i64 }
+                }
+            }
+            let cur = nodes[i].clone()
+            if mut_gen != cur.generation || mut_corr != cur.corrected {
+                nodes[i] = CgNode {
+                    oid: cur.oid.clone(), tree: cur.tree.clone(), parents: cur.parents.clone(),
+                    timestamp: cur.timestamp, generation: mut_gen, corrected: mut_corr,
+                }
+                changed = true
+            }
+            i = i + 1u64
+        }
+    }
+    let oidf_len = 1024u64
+    let oidl_len = n * 20u64
+    let cdat_len = n * 36u64
+    let gda2_len = n * 4u64
+    let header_len = 8u64 + 5u64 * 12u64
+    let oidf_off = header_len
+    let oidl_off = oidf_off + oidf_len
+    let cdat_off = oidl_off + oidl_len
+    let gda2_off = cdat_off + cdat_len
+    let body_len = gda2_off + gda2_len + 20u64
+    let out = std.bytes.Bytes.with_capacity(body_len)
+    out.push_str("CGPH")
+    out.push_byte(1u8)
+    out.push_byte(1u8)
+    out.push_byte(4u8)
+    out.push_byte(0u8)
+    out.push_str("OIDF")
+    out.push_u64_be(oidf_off)
+    out.push_str("OIDL")
+    out.push_u64_be(oidl_off)
+    out.push_str("CDAT")
+    out.push_u64_be(cdat_off)
+    out.push_str("GDA2")
+    out.push_u64_be(gda2_off)
+    let z = 0u64
+    while z < 4u64 { out.push_byte(0u8); z = z + 1u64 }
+    out.push_u64_be(body_len - 20u64)
+    let bucket = 0u64
+    let count = 0u64
+    while bucket < 256u64 {
+        let alphabet = "0123456789abcdef"
+        let hi = bucket / 16u64
+        let lo = bucket % 16u64
+        let p2 = "${alphabet[hi..hi + 1u64]}${alphabet[lo..lo + 1u64]}"
+        while count < n && unique[count].len() >= 2u64 && std.text.lower(unique[count][0..2u64].clone()) <= p2 {
+            count = count + 1u64
+        }
+        out.push_u32_be(count.to_u32())
+        bucket = bucket + 1u64
+    }
+    for oid in unique.clone() {
+        let bytes = cg_hex(oid.clone())?
+        out.push_bytes(bytes)
+    }
+    let root_marker = 1879048192u32
+    let i = 0u64
+    while i < n {
+        let node = nodes[i].clone()
+        let tree_bytes = cg_hex(node.tree.clone())?
+        out.push_bytes(tree_bytes)
+        if node.parents.len() > 0u64 {
+            let pi = cg_index(unique.clone(), node.parents[0].clone())
+            out.push_u32_be(pi.to_u32())
+        } else { out.push_u32_be(root_marker) }
+        if node.parents.len() > 1u64 {
+            let pi2 = cg_index(unique.clone(), node.parents[1].clone())
+            out.push_u32_be(pi2.to_u32())
+        } else { out.push_u32_be(root_marker) }
+        let ts = if node.timestamp >= 0i64 { node.timestamp.to_u64() } else { 0u64 }
+        let packed = (node.generation << 34u64) | (ts & 4294967295u64)
+        out.push_u64_be(packed)
+        i = i + 1u64
+    }
+    let j = 0u64
+    while j < n {
+        let node = nodes[j].clone()
+        let diff = node.corrected - node.timestamp
+        let off = if diff > 0i64 { diff.to_u64().to_u32() } else { 0u32 }
+        out.push_u32_be(off)
+        j = j + 1u64
+    }
+    let bytes = out.into_vec()
+    let digest = std.crypto.sha1(bytes)
+    let finished = std.bytes.Bytes.from_vec(bytes)
+    let k = 0u64
+    while k < 20u64 {
+        finished.push_byte(digest[k])
+        k = k + 1u64
+    }
+    let path = commit_graph_path(git_dir.clone())
+    let parent = std.path.parent(path.clone()) ?? ""
+    if parent.len() > 0u64 {
+        let _ = try { std.sys.Fs.make_dir_all(parent.clone())?; true } catch { std.sys.IoError { .. } => fail .Message("cannot create commit-graph directory") }
+    }
+    let _ = try { std.sys.Fs.write(path.clone(), finished.into_vec())?; true } catch { std.sys.IoError { .. } => fail .Message("cannot write commit-graph") }
+    n
+}
+
+fn cg_index(oids: Vec<str>, oid: str) -> u64 {
+    let i = 0u64
+    while i < oids.len() {
+        if oids[i] == oid { return i }
+        i = i + 1u64
+    }
+    oids.len()
+}
+
+pub fn commit_graph_verify(git_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let path = commit_graph_path(git_dir.clone())
+    let raw = match try { std.sys.Fs.read(path.clone())? } catch { _ => return Option.Some("commit-graph file not found") } { b => b }
+    if raw.len() < 56u64 { return Option.Some("commit-graph file too small") }
+    if raw[0] != 67u8 || raw[1] != 71u8 || raw[2] != 80u8 || raw[3] != 72u8 { return Option.Some("incorrect signature") }
+    let digest = std.crypto.sha1(raw[0..raw.len() - 20u64].clone())
+    let check = raw.len() - 20u64
+    let i = 0u64
+    while i < 20u64 {
+        if raw[check + i] != digest[i] { return Option.Some("commit-graph checksum mismatch") }
+        i = i + 1u64
+    }
+    let chunks = std.bytes.load_u32_be(raw, 8u64)
+    let _ = chunks
+    Option.None
+}
+
+pub fn commit_graph_read_commits(git_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let path = commit_graph_path(git_dir.clone())
+    let raw = match try { std.sys.Fs.read(path.clone())? } catch { _ => return [] } { b => b }
+    if raw.len() < 56u64 { return [] }
+    let count = raw.len()
+    let oidl_off = std.bytes.load_u64_be(raw, 20u64)
+    let cdat_off = std.bytes.load_u64_be(raw, 32u64)
+    if cdat_off <= oidl_off || cdat_off > count { return [] }
+    let n = (cdat_off - oidl_off) / 20u64
+    let out: Vec<str> = []
+    let k = 0u64
+    while k < n {
+        let start = oidl_off + k * 20u64
+        let slice = raw[start..start + 20u64].clone()
+        let hex = std.enc.hex_str(slice)
+        out.push(hex)
+        k = k + 1u64
+    }
+    out
+}

@@ -1,0 +1,62 @@
+namespace git_cli
+
+pub fn run_fmt_merge_msg(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let source = ""
+    let i = 0u64
+    while i < opts.command_args.len() {
+        let arg = opts.command_args[i].clone()
+        if arg == "-F" || arg == "--file" {
+            i = i + 1u64
+            if i >= opts.command_args.len() { write_stderr("error: option requires a value\n"); return 129 }
+            source = opts.command_args[i].clone()
+        } else if arg.starts_with("--file=") {
+            source = arg[7..arg.len()].clone()
+        } else if arg.starts_with("-") {
+            write_stderr("error: unknown option `$arg'\n")
+            return 129
+        } else { source = arg.clone() }
+        i = i + 1u64
+    }
+    let raw = if source.len() == 0u64 || source == "-" {
+        try { read_stdin_bytes()? } catch { _ => return 1 }
+    } else {
+        try { std.sys.Fs.read(source.clone())? } catch { _ => return 1 }
+    }
+    let text = std.text.from_utf8_slice(raw) ?? ""
+    let branches: Vec<str> = []
+    for line_raw in std.text.lines(text.clone()) {
+        let line = line_raw.trim()
+        if line.len() == 0u64 { continue }
+        let tok = std.text.split(line.clone(), "\t")
+        let desc = if tok.len() >= 2u64 { tok[tok.len() - 1u64].clone().trim() } else { line.clone() }
+        if desc.starts_with("branch '") {
+            let rest = desc[8..desc.len()].clone()
+            let close = match std.text.find_sub_in(rest.clone(), 0u64, rest.len(), "'") { .Some(p) => p, .None => rest.len() }
+            let name = rest[0..close].clone()
+            let ofpos = match std.text.find_sub_in(rest.clone(), close, rest.len(), " of ") { .Some(p) => p, .None => rest.len() }
+            let url = if ofpos < rest.len() { rest[ofpos + 4u64..rest.len()].clone() } else { "" }
+            let item = if url.len() > 0u64 { "branch '${name}' of ${url}" } else { "branch '${name}'" }
+            branches.push(item)
+        } else if desc.starts_with("tag '") {
+            let rest = desc[5..desc.len()].clone()
+            let close = match std.text.find_sub_in(rest.clone(), 0u64, rest.len(), "'") { .Some(p) => p, .None => rest.len() }
+            branches.push("tag '${rest[0..close].clone()}'")
+        } else {
+            branches.push(desc)
+        }
+    }
+    if branches.len() == 0u64 { return 0u8 }
+    if branches.len() == 1u64 {
+        write_stdout("Merge ${branches[0]}\n")
+        return 0u8
+    }
+    let out = "Merge branches"
+    let k = 0u64
+    while k < branches.len() {
+        let sep = if k + 1u64 == branches.len() && branches.len() > 1u64 { " and " } else if k > 0u64 { ", " } else { " " }
+        out = "${out}${sep}${branches[k]}"
+        k = k + 1u64
+    }
+    write_stdout("${out}\n")
+    0u8
+}

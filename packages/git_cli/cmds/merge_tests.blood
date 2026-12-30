@@ -298,3 +298,56 @@ test "apply checks, applies, indexes, and reverses a unified patch" {
         assert restored == "a\nb\nc\n"
     }
 }
+
+test "bundle create verify list-heads unbundle and commit-graph verify" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_setup_repo()?
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "side"]), "/work") == 0
+        std.sys.Fs.write("/repo/f.txt", b"side\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qam", "side"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "bundle", "create", "/repo/out.bundle", "--all"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["bundle", "list-heads", "/repo/out.bundle"]), "/tmp") == 0
+        let listed = std.sys.Stdio.Capture.stdout_text()?
+        assert listed.contains("refs/heads/main")
+        assert listed.contains("refs/heads/side")
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "bundle", "verify", "/repo/out.bundle"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["init", "-q", "--bare", "/bare.git"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/bare.git", "bundle", "unbundle", "/repo/out.bundle"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit-graph", "write", "--reachable"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit-graph", "verify"]), "/work") == 0
+    }
+}
+
+test "mailsplit mailinfo and fmt-merge-msg basic contracts" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_setup_repo()?
+        std.sys.Fs.write("/repo/mbox", b"From x Mon Sep 1 00:00:00 2025\nFrom: A <a@b>\nSubject: [PATCH] hello\n\nbody\n---\ndiff --git a/f b/f\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["mailsplit", "-o/repo/mail", "/repo/mbox"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "1\n"
+        merge_test_clear()
+        let raw = std.sys.Fs.read("/repo/mail/0001")?
+        std.sys.Stdio.Capture.feed(raw)
+        assert run_in(merge_test_args(["mailinfo", "/repo/msg.txt", "/repo/patch.diff"]), "/work") == 0
+        let info = std.sys.Stdio.Capture.stdout_text()?
+        assert info.contains("Subject: hello")
+        assert std.text.from_utf8_slice(std.sys.Fs.read("/repo/patch.diff")?)? == "---\ndiff --git a/f b/f\n"
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "checkout", "-q", "-b", "feature"]), "/work") == 0
+        std.sys.Fs.write("/repo/f.txt", b"feature\n")?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "commit", "-qam", "feature"]), "/work") == 0
+        merge_test_clear()
+        std.sys.Fs.write("/repo/merge.txt", b"branch 'feature'\n")?
+        assert run_in(merge_test_args(["-C", "/repo", "fmt-merge-msg", "-F", "/repo/merge.txt"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Merge branch 'feature'\n"
+    }
+}

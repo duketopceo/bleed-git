@@ -160,6 +160,21 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "apply" {
         return run_apply(opts)
     }
+    if name == "bundle" {
+        return run_bundle(opts)
+    }
+    if name == "commit-graph" {
+        return run_commit_graph(opts)
+    }
+    if name == "fmt-merge-msg" {
+        return run_fmt_merge_msg(opts)
+    }
+    if name == "mailsplit" {
+        return run_mailsplit(opts)
+    }
+    if name == "mailinfo" {
+        return run_mailinfo(opts)
+    }
     if name == "merge" {
         return run_merge(opts)
     }
