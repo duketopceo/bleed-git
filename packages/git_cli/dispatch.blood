@@ -163,6 +163,12 @@ pub fn dispatch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     if name == "bundle" {
         return run_bundle(opts)
     }
+    if name == "format-patch" {
+        return run_format_patch(opts)
+    }
+    if name == "am" {
+        return run_am(opts)
+    }
     if name == "commit-graph" {
         return run_commit_graph(opts)
     }

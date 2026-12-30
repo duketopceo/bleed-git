@@ -9,16 +9,16 @@ Status reflects the current working tree: U12 core merge, replay, rebase, and st
 | Command | Status | Notes |
 |---|---|---|
 | `add` | Implemented | Implemented in U6 with `-A`/`--all`, `-u`/`--update`, `-f`/`--force`, `-n`/`--dry-run`, `-v`/`--verbose`, `--ignore-removal`/`--no-ignore-removal`, and pathspecs. Ignored paths require `-f`. |
-| `am` | Deferred | Deferred; exits 129. |
+| `am` | Implemented | Applies mbox messages with stock-compatible author dates, committer identity, commit messages, OIDs, and `--abort`. |
 | `annotate` | Deferred | Deferred; exits 129. |
-| `apply` | Deferred | Deferred; exits 129. |
+| `apply` | Implemented | Unified diffs with `-p`, `-R`, `--check`, `--index`, and worktree/index updates. `--3way` remains deferred. |
 | `archive` | Deferred | Deferred; exits 129. |
 | `backfill` | Deferred | Deferred; exits 129. |
 | `bisect` | Deferred | Deferred; exits 129. |
 | `blame` | Deferred | Deferred; exits 129. |
 | `branch` | Implemented | Implemented in U7 for list, create, delete, rename, `--show-current`, `-v`, and remote-tracking display. |
 | `bugreport` | Deferred | Deferred; exits 129. |
-| `bundle` | Deferred | Deferred; exits 129. |
+| `bundle` | Implemented | Creates thin pack v2 bundles, verifies prerequisites, lists heads, and unbundles into loose objects. |
 | `cat-file` | Implemented | Implemented in U3 with loose and packed object reads. |
 | `check-attr` | Deferred | Deferred; exits 129. |
 | `check-ignore` | Implemented | Implemented in U6 with `-v`/`--verbose`, `--no-index`, `--stdin`, `-z`, and `-q`/`--quiet`. Unknown flags are rejected; invalid UTF-8 stdin is decoded lossily. |
@@ -27,13 +27,13 @@ Status reflects the current working tree: U12 core merge, replay, rebase, and st
 | `checkout` | Implemented | Implemented in U7 with branch and commit checkout, `-b`, `-B`, `--detach`, path restore, and local-change refusal. Hooks wait for U15. |
 | `checkout--worker` | Implemented | Implemented in U7 with the stdin work-item protocol for path parity. |
 | `checkout-index` | Implemented | Implemented in U7 with `-a`, `-f`, `--stdin`, `-z`, `--prefix`, and pathspecs. |
-| `cherry` | Deferred | Deferred; exits 129. |
+| `cherry` | Implemented | Uses patch IDs to list equivalent commits across upstream. |
 | `cherry-pick` | Partial | U12 core: clean replay, conflicts, `--continue`, `--abort`, `--skip`, `--no-commit`, and `-x`. Multi-commit editing options remain deferred. |
 | `clean` | Implemented | Implemented in U6 with `-n`/`--dry-run`, `-f`/`--force`, `-d`, `-x`, `-X`, `-q`/`--quiet`, and pathspecs. Refuses without `-f` under default `clean.requireForce`. |
 | `clone` | Implemented | Local hardlink/copy and `--bare` in U7; `--no-local` in U9; `git://` and smart HTTP protocol v2 clone in U10 and U11. HTTPS refuses with a recorded gap. |
 | `column` | Deferred | Deferred; exits 129. |
 | `commit` | Implemented | Implemented in U7 with `-m`, `-F`, `-a`, `--allow-empty`, `--allow-empty-message`, `--amend`, `--author`, `--date`, and `-q`. Nothing-to-commit exits 1 with stock output; hooks and editor flows wait for U15. |
-| `commit-graph` | Deferred | Deferred; exits 129. |
+| `commit-graph` | Implemented | Writes, reads, and verifies v1 CGPH files for linear and two-parent history; octopus commits are rejected. |
 | `commit-tree` | Implemented | Implemented in U7 with stdin messages, `-F`, and repeated `-p`. |
 | `config` | Implemented | Implemented in U4 for get, set, unset, and list with `--local`, `--global`, `--type=bool|int|path`, `--null`, and `--name-only`. `--file`, `--system`, `--show-origin`, `--show-scope`, `--all`, and `include.path` are deferred. |
 | `count-objects` | Implemented | Implemented in U9 with `-v`/`--verbose` and `-H`/`--human-readable` accepted. |
@@ -54,10 +54,10 @@ Status reflects the current working tree: U12 core merge, replay, rebase, and st
 | `fast-import` | Deferred | Deferred; exits 129. |
 | `fetch` | Implemented | Implemented over `git://` in U10 and smart HTTP protocol v2 in U11; writes remote-tracking refs, tags, `FETCH_HEAD`, and reflogs. HTTPS refuses with a recorded gap. |
 | `fetch-pack` | Implemented | Implemented in U10 over `git://` protocol v2 with `--all`, `--stdin`, `--keep`, `--quiet`, and `--thin` accepted. |
-| `fmt-merge-msg` | Deferred | Deferred; exits 129. |
+| `fmt-merge-msg` | Implemented | Reads branch or fetch input with `-F` and emits merge subjects. |
 | `for-each-ref` | Implemented | Implemented in U4 for the baseline atoms, `--format`, `--count`, `--sort`, and patterns. Escaping and case-folding modes are deferred. |
 | `for-each-repo` | Deferred | Deferred; exits 129. |
-| `format-patch` | Deferred | Deferred; exits 129. |
+| `format-patch` | Implemented | Emits stock-identical mbox patches with `--stdout`, `-o`, revision ranges, and `-N` selection. |
 | `format-rev` | Deferred | Deferred; exits 129. |
 | `fsck` | Implemented | Implemented in U9 with `--full`, `--no-dangling`, `--dangling`, `-q`, and stock-style corrupt/missing exit codes. `--strict` and `--connectivity-only` are accepted without full strict semantics. |
 | `fsck-objects` | Implemented | Implemented in U9 as an alias of `fsck`. |
@@ -73,14 +73,14 @@ Status reflects the current working tree: U12 core merge, replay, rebase, and st
 | `index-pack` | Implemented | Implemented in U8 with `--stdin`, `--fix-thin`, `--keep`, `-o`, and `-v`. `--rev-index` and `--no-rev-index` are deferred; exits 129. |
 | `init` | Implemented | Implemented in U4 with `-b`/`--initial-branch`, `--bare`, `--shared`, and `-q`/`--quiet`. Hook samples are deferred to U15. |
 | `init-db` | Implemented | Implemented in U4 as an alias of `init`. |
-| `interpret-trailers` | Deferred | Deferred; exits 129. |
+| `interpret-trailers` | Implemented | Supports `--trailer`, `--where`, `--parse`, `--in-place`, files, and stdin. |
 | `last-modified` | Deferred | Deferred; exits 129. |
 | `log` | Implemented | Implemented in U7 with default, `--oneline`, `--format`, `--all`, `-n`, `--reverse`, and pathspec limiting. `--graph` waits for U16. |
 | `ls-files` | Implemented | Implemented in U5 with `-s`/`--stage`, `-z`, `--cached`, `--full-name`, and path specs. |
 | `ls-remote` | Implemented | Implemented over `git://` protocol v2 and smart HTTP in U10 and U11 with `--heads`, `--tags`, `--refs`, `--symref`, `--quiet`, `--exit-code`, and patterns. HTTPS refuses with a recorded gap. |
 | `ls-tree` | Implemented | Implemented in U5 with `-r`, `-t`, `-d`, `-z`, `--name-only`, and `--long` for loose objects. |
-| `mailinfo` | Deferred | Deferred; exits 129. |
-| `mailsplit` | Deferred | Deferred; exits 129. |
+| `mailinfo` | Implemented | Parses mailbox headers and writes patch output with stock metadata output. |
+| `mailsplit` | Implemented | Splits mboxes into numbered message files. |
 | `maintenance` | Deferred | Deferred; exits 129. |
 | `merge` | Partial | U12 core: fast-forward, clean three-way, `--no-ff`, `--squash`, `--no-commit`, `--abort`, `--continue`, `-m`, and conflict state. Octopus, recursive criss-cross, and full strategy matrix remain deferred. |
 | `merge-base` | Implemented | Implemented in U7 with common-ancestor and `--is-ancestor` forms. |
@@ -101,11 +101,11 @@ Status reflects the current working tree: U12 core merge, replay, rebase, and st
 | `pack-objects` | Implemented | Implemented in U9 for `--stdout`, named base output, `--all`, `--revs`, stdin revision lists, `--delta-base-offset`, `--window`, and `--depth`. `--thin` and bitmap/reuse flags are accepted as no-ops. |
 | `pack-redundant` | Implemented | Implemented in U8 with `--all`, `--verbose`, explicit pack arguments, and stdin object ignores. `--alt-odb` is deferred; exits 129. `--all` output order follows sorted directory listing. |
 | `pack-refs` | Implemented | Implemented in U9 with `--all`, `--prune`, `--no-prune`, and patterns; writes peeled annotated tags. |
-| `patch-id` | Deferred | Deferred; exits 129. |
+| `patch-id` | Implemented | Supports default, `--stable`, and `--verbatim` patch IDs across multi-file diffs. |
 | `pickaxe` | Deferred | Deferred; exits 129. |
 | `prune` | Implemented | Implemented in U9 with `-n`/`--dry-run`, `-v`/`--verbose`, and `--expire[=now|never]`. |
 | `prune-packed` | Implemented | Implemented in U9 with `-n`/`--dry-run` and `-q`/`--quiet`. |
-| `pull` | Deferred | Deferred; exits 129. |
+| `pull` | Partial | In-process fetch then merge or rebase. Local-path fetch remains unsupported. |
 | `push` | Implemented | Implemented in U11 for local paths and smart HTTP protocol v2 with refspecs, `+`, `--force`, `--delete`, `--tags`, report-status, tracking reflogs, and non-bare checked-out branch refusal. HTTPS refuses with a recorded gap. |
 | `range-diff` | Deferred | Deferred; exits 129. |
 | `read-tree` | Implemented | Implemented in U5 for a single tree-ish. |
@@ -156,7 +156,7 @@ Status reflects the current working tree: U12 core merge, replay, rebase, and st
 | `verify-commit` | Implemented | Implemented in U7 commit and tree checks. |
 | `verify-pack` | Implemented | Implemented in U8 with `-v`/`--verbose`, `-s`/`--stat-only`, and corrupt-input rejection. |
 | `verify-tag` | Implemented | Implemented in U7 tag-object and target checks. |
-| `version` | Deferred | Deferred; exits 129. |
+| `version` | Implemented | Reports stock-compatible version output. |
 | `whatchanged` | Implemented | Implemented in U7 as a log/diff history view. |
 | `worktree` | Deferred | Deferred; exits 129. |
 | `write-tree` | Implemented | Implemented in U5; rejects unmerged entries with exit 128. |

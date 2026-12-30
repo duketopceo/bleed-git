@@ -351,3 +351,31 @@ test "mailsplit mailinfo and fmt-merge-msg basic contracts" {
         assert std.sys.Stdio.Capture.stdout_text()? == "Merge branch 'feature'\n"
     }
 }
+
+test "format-patch emits stock-style root commit patch and am applies it" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Net.Live } {
+        merge_test_setup_repo()?
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/repo", "format-patch", "-1", "HEAD", "--stdout"]), "/work") == 0
+        let patch = std.sys.Stdio.Capture.stdout_text()?
+        assert patch.starts_with("From ")
+        assert patch.contains("Date: Thu, 1 Jan 2026 00:00:00 +0000\n")
+        assert patch.contains("Subject: [PATCH] base\n")
+        assert patch.contains(" create mode 100644 f.txt\n")
+        assert patch.contains("diff --git a/f.txt b/f.txt\n")
+        assert patch.ends_with("-- \n2.56.1\n\n")
+        merge_test_clear()
+        assert run_in(merge_test_args(["init", "-q", "-b", "main", "/dst"]), "/work") == 0
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/dst", "commit", "-q", "--allow-empty", "-m", "root"]), "/work") == 0
+        merge_test_clear()
+        std.sys.Fs.write("/dst/p.patch", std.bytes.of_str(patch))?
+        assert run_in(merge_test_args(["-C", "/dst", "am", "/dst/p.patch"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Applying: base\n"
+        let content = std.text.from_utf8_slice(std.sys.Fs.read("/dst/f.txt")?)? 
+        assert content == "a\nb\nc\n"
+        merge_test_clear()
+        assert run_in(merge_test_args(["-C", "/dst", "log", "-1", "--format=%s"]), "/work") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.trim() == "base"
+    }
+}

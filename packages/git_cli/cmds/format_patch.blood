@@ -1,0 +1,170 @@
+namespace git_cli
+
+fn fp_rfc_date(sig: git_core.Signature) -> str {
+    let offset = log_zone_offset(sig.zone)
+    let ts = std.time.Timestamp { ns: sig.timestamp * 1000000000i64 }
+    let dt = std.time.at_offset(ts, offset)
+    let raw = std.time.format_civil(dt, "%a, %e %b %Y %H:%M:%S")
+    let base = std.text.replace(raw, "  ", " ")
+    "${base} ${sig.zone}"
+}
+
+fn fp_mode_lines(entries: Vec<git_core.DiffEntry>) -> str {
+    let out = ""
+    for entry in entries {
+        if entry.status == "A" {
+            out = "${out} create mode ${git_core.format_mode6(entry.new_mode)} ${entry.new_path}\n"
+        } else if entry.status == "D" {
+            out = "${out} delete mode ${git_core.format_mode6(entry.old_mode)} ${entry.old_path}\n"
+        } else if entry.status == "M" && entry.old_mode != entry.new_mode {
+            out = "${out} mode change ${git_core.format_mode6(entry.old_mode)} => ${git_core.format_mode6(entry.new_mode)} ${entry.new_path}\n"
+        }
+    }
+    out
+}
+
+fn fp_subject(message: str) -> str {
+    log_subject(message)
+}
+
+fn fp_body(message: str) -> str {
+    let lines = std.text.lines(message.clone())
+    if lines.len() <= 1u64 { return "" }
+    let out: Vec<str> = []
+    let i = 1u64
+    let started = false
+    while i < lines.len() {
+        let line = lines[i].clone()
+        if !started && line.len() == 0u64 { i = i + 1u64; continue }
+        started = true
+        out.push(line.clone())
+        i = i + 1u64
+    }
+    let text = ""
+    for line in out.clone() { text = "${text}${line}\n" }
+    text
+}
+
+fn fp_sanitize_subject(subject: str) -> str {
+    let out = ""
+    let i = 0u64
+    while i < subject.len() {
+        let b = subject.byte(i)
+        let alnum = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        if alnum || b == 46u8 || b == 95u8 { out = "${out}${subject[i..i + 1u64]}" }
+        else if out.len() == 0u64 || !out.ends_with("-") { out = "${out}-" }
+        i = i + 1u64
+    }
+    while out.ends_with("-") { out = out[0..out.len() - 1u64].clone() }
+    if out.len() == 0u64 { "patch".clone() } else { out }
+}
+
+fn fp_build_one(git_dir: str, oid: str, index: u64, total: u64, stat_on: bool) -> Option<str> needs { std.sys.Fs } {
+    let c = match try { Option.Some(git_core.read_commit(git_dir, oid.clone())?) } catch { _ => return Option.None } { .Some(v) => v, .None => return Option.None }
+    let old_tree: Option<str> = if c.parents.len() == 0u64 { Option.None } else {
+        match git_core.peel_to_tree_oid(git_dir, c.parents[0].clone()) { .Some(t) => Option.Some(t), .None => Option.None }
+    }
+    let entries = git_core.diff_trees(git_dir, old_tree, Option.Some(c.tree.clone()), git_core.default_diff_options())
+    let patch = git_core.diff_patch(git_dir, entries.clone(), 3u64)
+    let subject = fp_subject(c.message.clone())
+    let prefix = if total > 1u64 { "[PATCH ${index}/${total}]" } else { "[PATCH]" }
+    let head = "From ${oid} Mon Sep 17 00:00:00 2001\n"
+    head = "${head}From: ${c.author.name} <${c.author.email}>\n"
+    head = "${head}Date: ${fp_rfc_date(c.author)}\n"
+    head = "${head}Subject: ${prefix} ${subject}\n\n"
+    let body = fp_body(c.message.clone())
+    if body.len() > 0u64 { head = "${head}${body}" }
+    head = "${head}---\n"
+    if stat_on && entries.len() > 0u64 {
+        head = "${head}${git_core.diff_stat(entries.clone(), git_dir)}${fp_mode_lines(entries.clone())}\n"
+    }
+    head = "${head}${patch}"
+    if !head.ends_with("\n") { head = "${head}\n" }
+    head = "${head}-- \n2.56.1\n\n"
+    Option.Some(head)
+}
+
+pub fn run_format_patch(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let stdout_mode = false
+    let out_dir = "."
+    let max_count: Option<u64> = Option.None
+    let stat_on = true
+    let revs: Vec<str> = []
+    let i = 0u64
+    while i < opts.command_args.len() {
+        let arg = opts.command_args[i].clone()
+        if arg == "--stdout" { stdout_mode = true
+        } else if arg == "-o" || arg == "--output-directory" {
+            i = i + 1u64
+            if i >= opts.command_args.len() { write_stderr("error: option requires a value\n"); return 129 }
+            out_dir = opts.command_args[i].clone()
+        } else if arg.starts_with("--output-directory=") { out_dir = arg[19..arg.len()].clone()
+        } else if arg.starts_with("-o") && arg.len() > 2u64 { out_dir = arg[2..arg.len()].clone()
+        } else if arg == "--no-stat" { stat_on = false
+        } else if arg == "--root" || arg == "--no-numbered" || arg == "-n" || arg == "--numbered" || arg == "--no-signature" || arg == "--zero-commit" { ()
+        } else if arg.starts_with("--signature=") { ()
+        } else if arg.starts_with("-") && arg.len() > 1u64 && arg[1..2u64] != "." {
+            let num = try { std.num.parse_u64(arg[1..arg.len()].clone())? } catch { _ => 0u64 }
+            if num == 0u64 { write_stderr("error: unknown option `$arg'\n"); return 129 }
+            max_count = Option.Some(num)
+        } else { revs.push(arg.clone()) }
+        i = i + 1u64
+    }
+    let repo = match try { open_git_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } } { r => r }
+    let git_dir = repo.git_dir.clone()
+    let tips: Vec<str> = []
+    let excluded: Vec<str> = []
+    if revs.len() == 0u64 {
+        let head = match git_core.parse_revision(git_dir.clone(), "HEAD".clone()) { .Some(v) => v, .None => { write_stderr("fatal: bad revision 'HEAD'\n"); return 128 } }
+        tips.push(head)
+    }
+    for spec in revs.clone() {
+        match git_core.parse_range(spec.clone()) {
+            .Some(range) => {
+                let left = match git_core.parse_revision(git_dir.clone(), range.left.clone()) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${range.left}'\n"); return 128 } }
+                let right = match git_core.parse_revision(git_dir.clone(), range.right.clone()) { .Some(v) => v, .None => { write_stderr("fatal: bad revision '${range.right}'\n"); return 128 } }
+                tips.push(right)
+                excluded.push(left)
+            }
+            .None => {
+                match git_core.parse_revision(git_dir.clone(), spec.clone()) {
+                    .Some(v) => tips.push(v),
+                    .None => { write_stderr("fatal: bad revision '${spec}'\n"); return 128 }
+                }
+            }
+        }
+    }
+    let nodes = match try { git_core.walk_tips(git_dir.clone(), tips.clone(), excluded.clone())? } catch { _ => { write_stderr("fatal: cannot walk revisions\n"); return 128 } } { v => v }
+    let selected: Vec<str> = []
+    let limit = if nodes.len() > 0u64 { nodes.len() } else { 0u64 }
+    let take = match max_count { .Some(n) => if n > limit { limit } else { n }, .None => limit }
+    let j = 0u64
+    while j < take { selected.push(nodes[j].oid.clone()); j = j + 1u64 }
+    let rev_selected: Vec<str> = []
+    let rj = selected.len()
+    while rj > 0u64 { rj = rj - 1u64; rev_selected.push(selected[rj].clone()) }
+    selected = rev_selected
+    if selected.len() == 0u64 { return 0u8 }
+    let total = selected.len()
+    if out_dir != "." && !stdout_mode {
+        let _ = try { std.sys.Fs.make_dir_all(out_dir.clone())?; true } catch { _ => false }
+    }
+    let idx = 1u64
+    for oid in selected.clone() {
+        let built = fp_build_one(git_dir.clone(), oid.clone(), idx, total, stat_on)
+        let text = match built { .Some(v) => v, .None => { write_stderr("fatal: cannot read commit ${oid}\n"); return 128 } }
+        if stdout_mode {
+            write_stdout(text)
+            if idx < total { write_stdout("\n") }
+        } else {
+            let subject = fp_subject((try { git_core.read_commit(git_dir.clone(), oid.clone())? } catch { _ => { write_stderr("fatal: cannot read commit\n"); return 128 } }).message)
+            let pad = if idx < 10u64 { "000${idx}" } else if idx < 100u64 { "00${idx}" } else if idx < 1000u64 { "0${idx}" } else { "${idx}" }
+            let name = "${pad}-${fp_sanitize_subject(subject)}.patch"
+            let path = std.path.join(out_dir.clone(), name)
+            let _ = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(text))?; true } catch { _ => { write_stderr("fatal: cannot write ${path}\n"); return 128 } }
+            write_stdout("${name}\n")
+        }
+        idx = idx + 1u64
+    }
+    0u8
+}

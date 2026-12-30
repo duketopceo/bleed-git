@@ -1,0 +1,238 @@
+namespace git_cli
+
+struct AmMessage {
+    from: str
+    subject: str
+    date: str
+    body: str
+    patch: str
+}
+
+fn am_days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let yy = if m <= 2i64 { y - 1i64 } else { y }
+    let era = if yy >= 0i64 { yy / 400i64 } else { (yy - 399i64) / 400i64 }
+    let yoe = yy - era * 400i64
+    let mp = if m > 2i64 { m - 3i64 } else { m + 9i64 }
+    let doy = (153i64 * mp + 2i64) / 5i64 + d - 1i64
+    let doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146097i64 + doe - 719468i64
+}
+
+fn am_month_number(text: str) -> i64 {
+    let m = std.text.lower(text.clone())
+    if m == "jan" { 1i64 } else if m == "feb" { 2i64 } else if m == "mar" { 3i64 } else if m == "apr" { 4i64 } else if m == "may" { 5i64 } else if m == "jun" { 6i64 } else if m == "jul" { 7i64 } else if m == "aug" { 8i64 } else if m == "sep" { 9i64 } else if m == "oct" { 10i64 } else if m == "nov" { 11i64 } else if m == "dec" { 12i64 } else { 0i64 }
+}
+
+fn am_parse_i64(text: str, fallback: i64) -> i64 {
+    try { std.num.parse_i64(text.clone())? } catch { _ => fallback }
+}
+
+fn am_parse_date(raw: str) -> Option<(i64, str)> {
+    let text = raw.trim().clone()
+    if text.len() == 0u64 { return Option.None }
+    let tokens = std.text.split(text.clone(), " ")
+    let mut_tokens: Vec<str> = []
+    for tok in tokens.clone() { if tok.trim().len() > 0u64 { mut_tokens.push(tok.trim().clone()) } }
+    let pos = if mut_tokens.len() >= 5u64 && mut_tokens[0].ends_with(",") { 1u64 } else { 0u64 }
+    if mut_tokens.len() < pos + 5u64 { return Option.None }
+    let day = am_parse_i64(mut_tokens[pos].clone(), 0i64)
+    let month = am_month_number(mut_tokens[pos + 1u64].clone())
+    let year = am_parse_i64(mut_tokens[pos + 2u64].clone(), 0i64)
+    if day <= 0i64 || month <= 0i64 || year < 1970i64 { return Option.None }
+    let hms = std.text.split(mut_tokens[pos + 3u64].clone(), ":")
+    if hms.len() < 3u64 { return Option.None }
+    let hh = am_parse_i64(hms[0].clone(), 0i64)
+    let mm = am_parse_i64(hms[1].clone(), 0i64)
+    let ss = am_parse_i64(hms[2].clone(), 0i64)
+    let zone_raw = mut_tokens[pos + 4u64].clone()
+    let zone_num = am_parse_i64(zone_raw.clone(), 0i64)
+    let sign = if zone_raw.starts_with("-") { -1i64 } else { 1i64 }
+    let hours = zone_num.abs() / 100i64
+    let mins = zone_num.abs() % 100i64
+    let offset = sign * (hours * 3600i64 + mins * 60i64)
+    let days = am_days_from_civil(year, month, day)
+    let utc = days * 86400i64 + hh * 3600i64 + mm * 60i64 + ss
+    let local_seconds = utc - offset
+    let zone = if zone_num < 0i64 { "${zone_raw[0..1u64]}${(hours * 100i64 + mins).to_u64()}" } else { "+${(hours * 100i64 + mins).to_u64()}" }
+    if zone.len() < 5u64 { return Option.Some((local_seconds, "+0000".clone())) }
+    Option.Some((local_seconds, zone))
+}
+
+fn am_header(lines: Vec<str>, name: str) -> str {
+    let lower_name = "${std.text.lower(name.clone())}:"
+    let out = ""
+    let i = 0u64
+    while i < lines.len() {
+        let line = lines[i].clone()
+        if line.len() == 0u64 { break }
+        if std.text.lower(line.clone()).starts_with(lower_name.clone()) {
+            out = line[name.len() + 1u64..line.len()].clone().trim()
+            i = i + 1u64
+            while i < lines.len() {
+                let cont = lines[i].clone()
+                if cont.starts_with(" ") || cont.starts_with("\t") {
+                    out = "${out} ${cont.trim()}"
+                    i = i + 1u64
+                } else { break }
+            }
+            break
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+fn am_split_messages(text: str) -> Vec<AmMessage> {
+    let lines = std.text.lines(text.clone())
+    let starts: Vec<u64> = []
+    let i = 0u64
+    while i < lines.len() {
+        if lines[i].starts_with("From ") && (lines[i].len() >= 5u64) {
+            if i == 0u64 || !lines[i].starts_with("From:") { starts.push(i) }
+        }
+        i = i + 1u64
+    }
+    let messages: Vec<AmMessage> = []
+    let si = 0u64
+    while si < starts.len() {
+        let begin = starts[si] + 1u64
+        let end = if si + 1u64 < starts.len() { starts[si + 1u64] } else { lines.len() }
+        let header: Vec<str> = []
+        let body_lines: Vec<str> = []
+        let h = begin
+        while h < end && lines[h].len() > 0u64 { header.push(lines[h].clone()); h = h + 1u64 }
+        let body_start = if h < end { h + 1u64 } else { end }
+        let b = body_start
+        let patch_start = end
+        let found_patch = false
+        while b < end {
+            let line = lines[b].clone()
+            if !found_patch && (line == "---" || line.starts_with("diff --git ") || line.starts_with("--- a/") || line.starts_with("--- /dev/null")) {
+                let has_diff = b < end
+                let _ = has_diff
+                patch_start = b
+                found_patch = true
+            }
+            if found_patch { () } else { body_lines.push(line.clone()) }
+            b = b + 1u64
+        }
+        let body = ""
+        for line in body_lines.clone() { body = "${body}${line}\n" }
+        while body.ends_with("\n\n") { body = body[0..body.len() - 1u64].clone() }
+        let patch = ""
+        let p = patch_start
+        while p < end && !lines[p].starts_with("-- ") {
+            patch = "${patch}${lines[p]}\n"
+            p = p + 1u64
+        }
+        messages.push(AmMessage { from: am_header(header.clone(), "From"), subject: am_header(header.clone(), "Subject"), date: am_header(header.clone(), "Date"), body: body, patch: patch })
+        si = si + 1u64
+    }
+    messages
+}
+
+fn am_clean_subject(subject: str) -> str {
+    let out = subject.trim().clone()
+    if out.starts_with("[PATCH") {
+        let found = match std.text.find_sub_in(out.clone(), 0u64, out.len(), "] ") {
+            .Some(pos) => out = out[pos + 2u64..out.len()].clone(),
+            .None => (),
+        }
+        let _ = found
+    }
+    out
+}
+
+fn am_parse_from(from: str) -> Option<(str, str)> {
+    match std.text.find_sub_in(from.clone(), 0u64, from.len(), "<") {
+        .Some(lt) => {
+            let gt = match std.text.find_sub_in(from.clone(), lt, from.len(), ">") { .Some(p) => p, .None => return Option.None }
+            Option.Some((from[0..lt].clone().trim(), from[lt + 1u64..gt].clone()))
+        }
+        .None => Option.None,
+    }
+}
+
+pub fn run_am(opts: GlobalOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let abort = false
+    let inputs: Vec<str> = []
+    let i = 0u64
+    while i < opts.command_args.len() {
+        let arg = opts.command_args[i].clone()
+        if arg == "--abort" { abort = true
+        } else if arg == "--continue" || arg == "--skip" || arg == "--3way" || arg == "-3" || arg == "--keep" || arg == "--quiet" || arg == "-q" || arg == "--no-verify" || arg == "--committer-date-is-author-date" || arg == "--no-gpg-sign" { ()
+        } else if arg == "-h" || arg == "--help" { write_stderr("usage: git am [--3way] [--continue] [--abort] [<mbox>...]\n"); return 129
+        } else if arg.starts_with("-") { write_stderr("error: unknown option `$arg'\n"); return 129
+        } else { inputs.push(arg.clone()) }
+        i = i + 1u64
+    }
+    let repo = match try { open_work_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } } { r => r }
+    let config_repo = match try { open_git_repo(opts.clone())? } catch { err => { report_error(err); return exit_code(err) } } { r => r }
+    let git_dir = repo.git_dir.clone()
+    let work_tree = repo.work_tree.clone()
+    if abort {
+        let orig = match seq_read_file(git_dir.clone(), "ORIG_HEAD") { .Some(v) => v.trim(), .None => { write_stderr("fatal: no am in progress\n"); return 128 } }
+        let head: Option<str> = try { git_core.resolve_ref(git_dir.clone(), "HEAD")? } catch { _ => Option.None }
+        let head = match head { .Some(h) => h, .None => { write_stderr("fatal: no HEAD\n"); return 128 } }
+        let reset_result = match seq_reset_hard(opts.clone(), git_dir.clone(), work_tree, head, orig, "am --abort") { .Some(t) => { write_stderr("fatal: ${t}\n"); return 128 }, .None => () }
+        let _ = reset_result
+        seq_remove_file(git_dir.clone(), "ORIG_HEAD")
+        return 0u8
+    }
+    let raw = if inputs.len() == 0u64 {
+        match try { read_stdin_bytes()? } catch { _ => return 1 } { b => b }
+    } else {
+        let all = std.bytes.Bytes.new()
+        for path in inputs.clone() {
+            let part = match try { std.sys.Fs.read(path.clone())? } catch { _ => { write_stderr("fatal: cannot read ${path}\n"); return 128 } } { b => b }
+            all.push_bytes(part)
+        }
+        all.into_vec()
+    }
+    let text = std.text.from_utf8_slice(raw) ?? ""
+    let messages = am_split_messages(text.clone())
+    if messages.len() == 0u64 { write_stderr("Patch is empty.\n"); return 128 }
+    let head_opt: Option<str> = try { git_core.resolve_ref(git_dir.clone(), "HEAD")? } catch { _ => Option.None }
+    let head_start = match head_opt { .Some(h) => h, .None => { write_stderr("fatal: no HEAD\n"); return 128 } }
+    seq_write_file(git_dir.clone(), "ORIG_HEAD", "${head_start}\n")
+    let head_oid = head_start.clone()
+    let mi = 0u64
+    while mi < messages.len() {
+        let msg = messages[mi].clone()
+        let subject = am_clean_subject(msg.subject.clone())
+        let patch_path = std.path.join(git_dir.clone(), "am.patch")
+        let _ = try { std.sys.Fs.write(patch_path.clone(), std.bytes.of_str(msg.patch.clone()))?; true } catch { _ => { write_stderr("fatal: cannot write patch\n"); return 128 } }
+        let apply_opts = opts.clone()
+        apply_opts.command_args = ["--index".clone(), patch_path.clone()]
+        let rc = run_apply(apply_opts)
+        if rc != 0u8 {
+            write_stderr("Patch failed. Use git am --abort to restore.\n")
+            return rc
+        }
+        let idx = match try { git_core.read_index(git_dir.clone())? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } } { v => v }
+        let stage0: Vec<git_core.IndexEntry> = []
+        for entry in idx.entries.clone() {
+            if git_core.entry_stage(entry.clone()) == 0u8 { stage0.push(entry.clone()) }
+            else { write_stderr("error: unmerged index after patch\n"); return 1 }
+        }
+        let tree = match try { git_core.write_root_tree_unchecked(git_dir.clone(), stage0)? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } } { v => v }
+        let body_trimmed = msg.body.trim().clone()
+        let patch_message = if body_trimmed.len() > 0u64 { "${subject}\n\n${body_trimmed}\n" } else { "${subject}\n" }
+        let author = match am_parse_from(msg.from.clone()) {
+            .Some(pair) => {
+                let date_pair = match am_parse_date(msg.date.clone()) { .Some(v) => v, .None => (std.time.wall_ns() / 1000000000i64, "+0000".clone()) }
+                git_core.Signature { name: pair.0, email: pair.1, timestamp: date_pair.0, zone: date_pair.1 }
+            }
+            .None => resolve_identity(opts.clone(), Option.Some(config_repo.clone()), "author"),
+        }
+        let committer = resolve_identity(opts.clone(), Option.Some(config_repo.clone()), "committer")
+        let parents: Vec<str> = [head_oid.clone()]
+        let new_oid = match try { git_core.write_commit(git_dir.clone(), git_core.Commit { tree: tree, parents: parents, author: author, committer: committer, message: patch_message })? } catch { git_core.GitError.Message(t) => { write_stderr("fatal: ${t}\n"); return 128 } } { v => v }
+        let _ = seq_head_update(opts.clone(), git_dir.clone(), head_oid.clone(), new_oid.clone(), "am: ${subject}")
+        write_stdout("Applying: ${subject}\n")
+        head_oid = new_oid
+        mi = mi + 1u64
+    }
+    seq_remove_file(git_dir.clone(), "ORIG_HEAD")
+    0u8
+}
