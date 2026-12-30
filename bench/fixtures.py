@@ -137,6 +137,9 @@ def parse_time_output(text: str) -> int:
     return 0
 
 
+TIME_FLAG = "-l" if platform.system() == "Darwin" else "-v"
+
+
 def timed(
     cmd: Sequence[str],
     cwd: Path | None = None,
@@ -145,7 +148,7 @@ def timed(
     """Run cmd under /usr/bin/time, returning (wall_ms, peak_rss_bytes)."""
     t0 = time.perf_counter()
     proc = subprocess.run(
-        [TIME_BIN, "-l", *cmd],
+        [TIME_BIN, TIME_FLAG, *cmd],
         cwd=cwd,
         stdout=stdout,
         stderr=subprocess.PIPE,
@@ -166,7 +169,7 @@ def timed_with_input(
     """Like timed(), forwarding stdin and discarding stdout."""
     t0 = time.perf_counter()
     proc = subprocess.run(
-        [TIME_BIN, "-l", *cmd],
+        [TIME_BIN, TIME_FLAG, *cmd],
         cwd=cwd,
         input=input_bytes,
         stdout=subprocess.DEVNULL,
